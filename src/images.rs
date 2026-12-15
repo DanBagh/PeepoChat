@@ -1,0 +1,250 @@
+//! Remote image cache + decoder (emotes, badges, avatars, thumbnails).
+//!
+//! GPUI's built-in `img()` animates each element on its own clock, so two
+//! copies of the same emote drift apart and memory isn't shared. Instead we
+//! decode every URL once into a multi-frame `RenderImage`, and pick the frame
+//! from a single global clock at paint time. Every copy of an animated emote is
+//! therefore perfectly in sync, like Chatterino.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use gpui_kit::{
+    Bounds, Corners, Image, ImageFormat, IntoElement, ParentElement, Pixels, RenderImage, Styled,
+    SvgRenderer, Window, canvas, div, px,
+};
+use parking_lot::Mutex;
+
+/// Hard cap for a single decoded image (all frames, BGRA). Huge animated
+/// emotes are rejected rather than eating hundreds of MB.
+const MAX_DECODED_BYTES: usize = 96 * 1024 * 1024;
+/// Rough budget for the whole cache before least-recently-used eviction.
+const CACHE_BUDGET_BYTES: usize = 768 * 1024 * 1024;
+
+pub struct Loaded {
+    pub image: Arc<RenderImage>,
+    /// Cumulative frame end times in ms (empty for static images).
+    frame_ends: Vec<u64>,
+    total_ms: u64,
+    pub width: u32,
+    pub height: u32,
+    bytes: usize,
+}
+
+impl Loaded {
+    pub fn is_animated(&self) -> bool {
+        self.frame_ends.len() > 1
+    }
+
+    pub fn aspect(&self) -> f32 {
+        if self.height == 0 { 1.0 } else { self.width as f32 / self.height as f32 }
+    }
+
+    /// Frame for the shared clock.
+    pub fn frame_at(&self, elapsed: Duration) -> usize {
+        if self.frame_ends.len() <= 1 || self.total_ms == 0 {
+            return 0;
+        }
+        let t = (elapsed.as_millis() as u64) % self.total_ms;
+        self.frame_ends.partition_point(|&end| end <= t).min(self.frame_ends.len() - 1)
+    }
+}
+
+enum Entry {
+    Loading,
+    Ready(Arc<Loaded>),
+    Failed,
+}
+
+#[derive(Default)]
+struct Store {
+    entries: HashMap<String, Entry>,
+    lru: VecDeque<String>,
+    total_bytes: usize,
+}
+
+static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
+static SVG: OnceLock<SvgRenderer> = OnceLock::new();
+static EPOCH: OnceLock<Instant> = OnceLock::new();
+/// Set while painting any animated image; the UI ticker uses it to decide
+/// whether another frame is needed.
+static ANIMATING: AtomicBool = AtomicBool::new(false);
+static ANIMATIONS_ENABLED: AtomicBool = AtomicBool::new(true);
+
+fn store() -> &'static Mutex<Store> {
+    STORE.get_or_init(Default::default)
+}
+
+pub fn init(svg: SvgRenderer) {
+    let _ = SVG.set(svg);
+    let _ = EPOCH.set(Instant::now());
+}
+
+pub fn set_animations_enabled(on: bool) {
+    ANIMATIONS_ENABLED.store(on, Ordering::Relaxed);
+}
+
+/// Returns and clears the "something animated was painted" flag.
+pub fn take_animating() -> bool {
+    ANIMATING.swap(false, Ordering::Relaxed)
+}
+
+pub fn elapsed() -> Duration {
+    EPOCH.get_or_init(Instant::now).elapsed()
+}
+
+/// Get a decoded image, starting a download on first request.
+pub fn get(url: &str) -> Option<Arc<Loaded>> {
+    if url.is_empty() || url.starts_with("builtin:") {
+        return None;
+    }
+    let mut s = store().lock();
+    match s.entries.get(url) {
+        Some(Entry::Ready(l)) => {
+            let l = l.clone();
+            // Cheap LRU touch: only reorder occasionally-used entries.
+            if let Some(pos) = s.lru.iter().rposition(|u| u == url) {
+                if pos + 64 < s.lru.len() {
+                    let u = s.lru.remove(pos).unwrap();
+                    s.lru.push_back(u);
+                }
+            }
+            Some(l)
+        }
+        Some(Entry::Loading) | Some(Entry::Failed) => None,
+        None => {
+            s.entries.insert(url.to_string(), Entry::Loading);
+            drop(s);
+            start_load(url.to_string());
+            None
+        }
+    }
+}
+
+fn start_load(url: String) {
+    crate::rt::spawn(async move {
+        let result = fetch_and_decode(&url).await;
+        let mut s = store().lock();
+        match result {
+            Ok(loaded) => {
+                s.total_bytes += loaded.bytes;
+                s.lru.push_back(url.clone());
+                s.entries.insert(url, Entry::Ready(Arc::new(loaded)));
+                evict(&mut s);
+            }
+            Err(err) => {
+                log::debug!("image {url} failed: {err:#}");
+                s.entries.insert(url, Entry::Failed);
+            }
+        }
+        drop(s);
+        crate::rt::request_redraw();
+    });
+}
+
+fn evict(s: &mut Store) {
+    while s.total_bytes > CACHE_BUDGET_BYTES {
+        let Some(url) = s.lru.pop_front() else { break };
+        if let Some(Entry::Ready(l)) = s.entries.remove(&url) {
+            s.total_bytes = s.total_bytes.saturating_sub(l.bytes);
+        }
+    }
+}
+
+async fn fetch_and_decode(url: &str) -> anyhow::Result<Loaded> {
+    let resp = crate::rt::http().get(url).send().await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("HTTP {}", resp.status());
+    }
+    let bytes = resp.bytes().await?.to_vec();
+    tokio::task::spawn_blocking(move || decode(bytes)).await?
+}
+
+fn sniff(bytes: &[u8]) -> Option<ImageFormat> {
+    if bytes.starts_with(b"\x89PNG") {
+        Some(ImageFormat::Png)
+    } else if bytes.starts_with(b"GIF8") {
+        Some(ImageFormat::Gif)
+    } else if bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(ImageFormat::Webp)
+    } else if bytes.starts_with(&[0xFF, 0xD8]) {
+        Some(ImageFormat::Jpeg)
+    } else if bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml") {
+        Some(ImageFormat::Svg)
+    } else {
+        None
+    }
+}
+
+fn decode(bytes: Vec<u8>) -> anyhow::Result<Loaded> {
+    let format = sniff(&bytes).ok_or_else(|| anyhow::anyhow!("unsupported image format"))?;
+    let svg = SVG.get().ok_or_else(|| anyhow::anyhow!("image decoder not initialised"))?;
+    let image = Image::from_bytes(format, bytes).to_image_data(svg.clone())?;
+    let frames = image.frame_count().max(1);
+    let size = image.size(0);
+    let (width, height) = (size.width.0.max(1) as u32, size.height.0.max(1) as u32);
+    let bytes = width as usize * height as usize * 4 * frames;
+    if bytes > MAX_DECODED_BYTES {
+        anyhow::bail!("decoded image too large ({bytes} bytes)");
+    }
+    let mut frame_ends = Vec::with_capacity(frames);
+    let mut total = 0u64;
+    if frames > 1 {
+        for i in 0..frames {
+            let mut ms = Duration::from(image.delay(i)).as_millis() as u64;
+            // Browsers treat <=10ms delays as 100ms; match that behaviour.
+            if ms <= 10 {
+                ms = 100;
+            }
+            total += ms;
+            frame_ends.push(total);
+        }
+    }
+    Ok(Loaded { image, frame_ends, total_ms: total, width, height, bytes })
+}
+
+/// An element that paints `url` into its bounds (keeping the given size),
+/// animated from the shared clock.
+pub fn remote_image(url: impl Into<String>, width: f32, height: f32, radius: f32) -> impl IntoElement {
+    let url: String = url.into();
+    div().w(px(width)).h(px(height)).flex_none().child(
+        canvas(
+            |_, _, _| (),
+            move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
+                paint(&url, bounds, radius, window);
+            },
+        )
+        .size_full(),
+    )
+}
+
+pub fn paint(url: &str, bounds: Bounds<Pixels>, radius: f32, window: &mut Window) {
+    let Some(img) = get(url) else { return };
+    let animate = ANIMATIONS_ENABLED.load(Ordering::Relaxed);
+    let frame = if animate && img.is_animated() {
+        ANIMATING.store(true, Ordering::Relaxed);
+        img.frame_at(elapsed())
+    } else {
+        0
+    };
+    // Fit (contain) inside bounds, centered.
+    let bw: f32 = bounds.size.width.into();
+    let bh: f32 = bounds.size.height.into();
+    let aspect = img.aspect();
+    let (w, h) = if bw / bh.max(0.01) > aspect { (bh * aspect, bh) } else { (bw, bw / aspect.max(0.01)) };
+    let origin = bounds.origin + gpui_kit::point(px((bw - w) / 2.0), px((bh - h) / 2.0));
+    let image_bounds = Bounds::new(origin, gpui_kit::size(px(w), px(h)));
+    let _ = window.paint_image(image_bounds, image_bounds, Corners::all(px(radius)), img.image.clone(), frame, false);
+}
+
+/// Logical (1x) width for an image displayed at `height`, using the decoded
+/// aspect when available and `fallback_aspect` otherwise.
+pub fn width_for(url: &str, height: f32, fallback_aspect: f32) -> f32 {
+    let aspect = match store().lock().entries.get(url) {
+        Some(Entry::Ready(l)) => l.aspect(),
+        _ => fallback_aspect,
+    };
+    (height * aspect).max(1.0)
+}
