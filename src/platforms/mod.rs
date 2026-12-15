@@ -1,0 +1,98 @@
+//! Chat platform backends: connection, lookup and sending.
+pub mod kick;
+pub mod twitch;
+pub mod youtube;
+
+use std::sync::Arc;
+
+use futures::channel::mpsc::UnboundedSender;
+
+use crate::channel::ChannelState;
+use crate::model::{ChannelInfo, ChatEvent, Outgoing, Platform};
+
+/// A live chat connection. Dropping it closes the connection.
+pub struct Connection {
+    pub outgoing: tokio::sync::mpsc::UnboundedSender<Outgoing>,
+    pub task: tokio::task::AbortHandle,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+/// Connect to a channel's chat. Messages and status updates go to `tx`.
+pub fn connect(channel: Arc<ChannelState>, tx: UnboundedSender<ChatEvent>) -> Connection {
+    match channel.key.platform {
+        Platform::Twitch => twitch::connect(channel, tx),
+        Platform::Kick => kick::connect(channel, tx),
+        Platform::YouTube => youtube::connect(channel, tx),
+    }
+}
+
+/// Resolve user input (name, @handle or URL) to a channel on `platform`.
+pub async fn lookup(platform: Platform, query: &str) -> anyhow::Result<ChannelInfo> {
+    match platform {
+        Platform::Twitch => twitch::lookup(query).await,
+        Platform::Kick => kick::lookup(query).await,
+        Platform::YouTube => youtube::lookup(query).await,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers shared by the backends
+// ---------------------------------------------------------------------------
+
+/// Lower-case logins / display names of every logged-in account, used for
+/// mention detection.
+pub(crate) fn my_logins() -> Vec<String> {
+    let cfg = crate::config::config().read();
+    let mut out = Vec::new();
+    for p in Platform::ALL {
+        if let Some(a) = cfg.accounts.get(p) {
+            for name in [&a.login, &a.display_name] {
+                let n = name.trim_start_matches('@').to_lowercase();
+                if !n.is_empty() && !out.contains(&n) {
+                    out.push(n);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Reconnect delay: 1s, 2s, 4s … capped at 60s, plus a little jitter.
+pub(crate) fn backoff(attempt: u32) -> std::time::Duration {
+    let base = 1u64 << attempt.min(6);
+    let jitter = rand::random::<u64>() % 750;
+    std::time::Duration::from_millis(base.min(60) * 1000 + jitter)
+}
+
+/// Send an event; returns false when the receiver is gone (task should stop).
+pub(crate) fn emit(tx: &UnboundedSender<ChatEvent>, ev: ChatEvent) -> bool {
+    tx.unbounded_send(ev).is_ok()
+}
+
+pub(crate) fn emit_status(tx: &UnboundedSender<ChatEvent>, channel: &crate::model::ChannelKey, status: crate::model::ConnStatus) -> bool {
+    emit(tx, ChatEvent::Status { channel: channel.clone(), status })
+}
+
+pub(crate) fn emit_system(tx: &UnboundedSender<ChatEvent>, channel: &crate::model::ChannelKey, text: impl Into<String>) -> bool {
+    let text: String = text.into();
+    emit(tx, ChatEvent::Message(Arc::new(crate::model::ChatMessage::system(channel.clone(), text))))
+}
+
+/// Parse a pasted URL into (platform, query) if it is a known channel URL.
+pub fn parse_channel_url(input: &str) -> Option<(Platform, String)> {
+    let s = input.trim();
+    let url = url::Url::parse(s).or_else(|_| url::Url::parse(&format!("https://{s}"))).ok()?;
+    let host = url.host_str()?.trim_start_matches("www.").trim_start_matches("m.");
+    let first = url.path_segments()?.find(|p| !p.is_empty())?.to_string();
+    match host {
+        "twitch.tv" => Some((Platform::Twitch, first)),
+        "kick.com" => Some((Platform::Kick, first)),
+        "youtube.com" | "youtu.be" => Some((Platform::YouTube, s.to_string())),
+        _ => None,
+    }
+}
