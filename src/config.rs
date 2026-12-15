@@ -1,0 +1,216 @@
+//! Persistent settings, saved rooms and accounts.
+//!
+//! Stored as JSON in the platform config dir
+//! (`%APPDATA%\PeepoChat\config.json` on Windows). Developer credentials can
+//! also come from environment variables so they never need to be committed.
+
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+
+use crate::model::{ChannelInfo, Platform};
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub rooms: Vec<SavedRoom>,
+    pub settings: Settings,
+    pub credentials: Credentials,
+    pub accounts: Accounts,
+    /// Saved split arrangements, restorable from the sidebar.
+    pub layouts: Vec<SavedLayout>,
+}
+
+/// A saved arrangement of chats side by side.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedLayout {
+    pub name: String,
+    /// Room keys (see `Room::key`), left to right.
+    pub rooms: Vec<String>,
+    /// Relative widths, same order as `rooms`.
+    pub weights: Vec<f32>,
+}
+
+/// A room is one chat view; it can merge channels from several platforms.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedRoom {
+    pub name: String,
+    pub channels: Vec<ChannelInfo>,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub show_timestamps: bool,
+    pub show_platform_icons: bool,
+    pub animate_emotes: bool,
+    /// Fetch titles / metadata for links. Contacts the linked site.
+    pub link_previews: bool,
+    /// Inline audio players for .mp3/.ogg/.wav links.
+    pub inline_audio: bool,
+    pub seventv_paints: bool,
+    pub seventv_live_updates: bool,
+    pub max_messages: usize,
+    pub emote_scale: f32,
+    pub sidebar_expanded: bool,
+    /// Name of the active theme (built-in or a file in the themes folder).
+    pub theme: String,
+    /// Only list rooms that are live (pinned rooms always show).
+    pub live_only: bool,
+    /// Rooms shown side by side, as indices into `rooms`.
+    pub panes: Vec<usize>,
+    /// Relative widths of the panes.
+    pub pane_weights: Vec<f32>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            show_timestamps: true,
+            show_platform_icons: true,
+            animate_emotes: true,
+            link_previews: true,
+            inline_audio: true,
+            seventv_paints: true,
+            seventv_live_updates: true,
+            max_messages: 1000,
+            emote_scale: 1.0,
+            sidebar_expanded: true,
+            theme: crate::ui::theme::SYSTEM_THEME.to_string(),
+            live_only: false,
+            panes: Vec::new(),
+            pane_weights: Vec::new(),
+        }
+    }
+}
+
+/// Developer application credentials. These identify *the app* to each
+/// platform (not the user). Env vars take precedence:
+/// `PEEPOCHAT_TWITCH_CLIENT_ID`, `PEEPOCHAT_KICK_CLIENT_ID`,
+/// `PEEPOCHAT_KICK_CLIENT_SECRET`, `PEEPOCHAT_YOUTUBE_API_KEY`,
+/// `PEEPOCHAT_GOOGLE_CLIENT_ID`, `PEEPOCHAT_GOOGLE_CLIENT_SECRET`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Credentials {
+    pub twitch_client_id: String,
+    pub kick_client_id: String,
+    pub kick_client_secret: String,
+    pub youtube_api_key: String,
+    pub google_client_id: String,
+    pub google_client_secret: String,
+}
+
+impl Credentials {
+    pub fn resolved(&self) -> Credentials {
+        fn pick(env: &str, v: &str) -> String {
+            std::env::var(env).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| v.to_string())
+        }
+        Credentials {
+            twitch_client_id: pick("PEEPOCHAT_TWITCH_CLIENT_ID", &self.twitch_client_id),
+            kick_client_id: pick("PEEPOCHAT_KICK_CLIENT_ID", &self.kick_client_id),
+            kick_client_secret: pick("PEEPOCHAT_KICK_CLIENT_SECRET", &self.kick_client_secret),
+            youtube_api_key: pick("PEEPOCHAT_YOUTUBE_API_KEY", &self.youtube_api_key),
+            google_client_id: pick("PEEPOCHAT_GOOGLE_CLIENT_ID", &self.google_client_id),
+            google_client_secret: pick("PEEPOCHAT_GOOGLE_CLIENT_SECRET", &self.google_client_secret),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Account {
+    pub platform: Platform,
+    pub user_id: String,
+    pub login: String,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+    pub access_token: String,
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    /// Unix seconds.
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Accounts {
+    pub twitch: Option<Account>,
+    pub kick: Option<Account>,
+    pub youtube: Option<Account>,
+}
+
+impl Accounts {
+    pub fn get(&self, p: Platform) -> Option<&Account> {
+        match p {
+            Platform::Twitch => self.twitch.as_ref(),
+            Platform::Kick => self.kick.as_ref(),
+            Platform::YouTube => self.youtube.as_ref(),
+        }
+    }
+
+    pub fn set(&mut self, p: Platform, account: Option<Account>) {
+        match p {
+            Platform::Twitch => self.twitch = account,
+            Platform::Kick => self.kick = account,
+            Platform::YouTube => self.youtube = account,
+        }
+    }
+}
+
+static CONFIG: OnceLock<RwLock<Config>> = OnceLock::new();
+
+pub fn config_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("PEEPOCHAT_CONFIG_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
+    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("PeepoChat")
+}
+
+fn config_path() -> PathBuf {
+    config_dir().join("config.json")
+}
+
+/// Global config, loaded lazily from disk.
+pub fn config() -> &'static RwLock<Config> {
+    CONFIG.get_or_init(|| {
+        let cfg = std::fs::read_to_string(config_path())
+            .ok()
+            .and_then(|s| serde_json::from_str::<Config>(&s).ok())
+            .unwrap_or_default();
+        RwLock::new(cfg)
+    })
+}
+
+/// Snapshot of the resolved credentials.
+pub fn credentials() -> Credentials {
+    config().read().credentials.resolved()
+}
+
+pub fn account(p: Platform) -> Option<Account> {
+    config().read().accounts.get(p).cloned()
+}
+
+/// Write the config to disk (atomically via a temp file).
+pub fn save() {
+    let snapshot = config().read().clone();
+    let dir = config_dir();
+    if let Err(err) = std::fs::create_dir_all(&dir) {
+        log::error!("could not create config dir: {err}");
+        return;
+    }
+    match serde_json::to_string_pretty(&snapshot) {
+        Ok(json) => {
+            let tmp = dir.join("config.json.tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, config_path());
+            }
+        }
+        Err(err) => log::error!("could not serialize config: {err}"),
+    }
+}

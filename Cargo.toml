@@ -1,0 +1,39 @@
+[package]
+name = "peepochat"
+version = "0.1.0"
+edition = "2024"
+description = "A fast, native, multi-platform live chat client (Twitch, Kick, YouTube) built on GPUI"
+license = "MIT"
+
+[dependencies]
+gpui-kit = "1"
+anyhow = "1"
+futures = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
+tokio-tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "brotli", "http2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+linkify = "0.10"
+parking_lot = "0.12"
+dirs = "6"
+rand = "0.9"
+log = "0.4"
+env_logger = "0.11"
+rodio = { version = "0.21", default-features = false, features = ["symphonia-mp3", "symphonia-vorbis", "symphonia-ogg", "symphonia-wav", "symphonia-pcm", "symphonia-flac", "symphonia-isomp4", "symphonia-aac", "playback"] }
+open = "5"
+chrono = { version = "0.4", features = ["serde"] }
+bytes = "1"
+base64 = "0.22"
+sha2 = "0.10"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
