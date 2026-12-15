@@ -78,7 +78,7 @@ impl SettingsPanel {
         config::save();
     }
 
-    fn login(&mut self, platform: Platform, cx: &mut Context<Self>) {
+    pub fn login(&mut self, platform: Platform, cx: &mut Context<Self>) {
         self.save_credentials(cx);
         self.login_state = Some((platform, LoginState::Waiting));
         cx.notify();

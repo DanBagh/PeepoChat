@@ -61,10 +61,39 @@ pub struct Settings {
     pub theme: String,
     /// Only list rooms that are live (pinned rooms always show).
     pub live_only: bool,
+    /// Order of the chat list (pinned rooms always come first).
+    pub sort: RoomSort,
     /// Rooms shown side by side, as indices into `rooms`.
     pub panes: Vec<usize>,
     /// Relative widths of the panes.
     pub pane_weights: Vec<f32>,
+}
+
+/// How the sidebar orders chats.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RoomSort {
+    /// The order they were added in.
+    #[default]
+    Added,
+    /// Live chats first, then the rest in the order added.
+    LiveFirst,
+    /// Most viewers first; offline chats last.
+    Viewers,
+    /// Alphabetical.
+    Name,
+}
+
+impl RoomSort {
+    pub const ALL: [RoomSort; 4] = [RoomSort::Added, RoomSort::LiveFirst, RoomSort::Viewers, RoomSort::Name];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            RoomSort::Added => "Order added",
+            RoomSort::LiveFirst => "Live first",
+            RoomSort::Viewers => "Most viewers",
+            RoomSort::Name => "Name",
+        }
+    }
 }
 
 impl Default for Settings {
@@ -82,6 +111,7 @@ impl Default for Settings {
             sidebar_expanded: true,
             theme: crate::ui::theme::SYSTEM_THEME.to_string(),
             live_only: false,
+            sort: RoomSort::Added,
             panes: Vec::new(),
             pane_weights: Vec::new(),
         }

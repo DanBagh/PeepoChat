@@ -22,7 +22,8 @@ use gpui_kit::{
     WeakEntity, Window, deferred, div, prelude::*, px,
 };
 
-use crate::config::{self, SavedRoom};
+use crate::config::{self, RoomSort, SavedRoom};
+use crate::model::Platform;
 use crate::model::ChannelInfo;
 use add_channel::{AddChannel, AddChannelEvent};
 use pane::{DraggedRoom, DropSide, Pane, PaneEvent};
@@ -60,6 +61,8 @@ pub struct Workspace {
     settings: Option<(Entity<SettingsPanel>, Subscription)>,
     /// Layout being renamed: (index, name input).
     renaming: Option<(usize, Entity<InputState>, Subscription)>,
+    /// Open sidebar menu and where it was opened.
+    menu: Option<(SideMenu, gpui_kit::Point<gpui_kit::Pixels>)>,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -126,6 +129,7 @@ impl Workspace {
             add_dialog: None,
             settings: None,
             renaming: None,
+            menu: None,
             _subs: vec![appearance_sub],
             _tasks: vec![redraw, ticker],
         };
@@ -528,6 +532,29 @@ impl Workspace {
         cx.notify();
     }
 
+    fn sign_in(&mut self, platform: Platform, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_none() {
+            self.open_settings(window, cx);
+        }
+        if let Some((panel, _)) = &self.settings {
+            panel.update(cx, |s, cx| s.login(platform, cx));
+        }
+    }
+
+    fn sign_out(&mut self, platform: Platform, cx: &mut Context<Self>) {
+        config::config().write().accounts.set(platform, None);
+        config::save();
+        for room in self.rooms.clone() {
+            room.update(cx, |r, cx| r.reconnect(cx));
+        }
+        cx.notify();
+    }
+
+    fn open_menu(&mut self, menu: SideMenu, at: gpui_kit::Point<gpui_kit::Pixels>, cx: &mut Context<Self>) {
+        self.menu = if self.menu.as_ref().is_some_and(|(m, _)| *m == menu) { None } else { Some((menu, at)) };
+        cx.notify();
+    }
+
     // -----------------------------------------------------------------------
     // Rendering
     // -----------------------------------------------------------------------
@@ -584,12 +611,6 @@ impl Workspace {
                                 cx.notify();
                             })),
                     )
-                    .child(
-                        icon_button("tb-settings", "settings", 15.)
-                            .on_mouse_down(MouseButton::Left, stop)
-                            .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Settings, accounts & themes".into()), cx))
-                            .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
-                    ),
             )
             .into_any_element()
     }
@@ -597,15 +618,35 @@ impl Workspace {
     fn render_sidebar(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let l = lay();
-        let live_only = config::config().read().settings.live_only;
+        let (live_only, sort) = {
+            let cfg = config::config().read();
+            (cfg.settings.live_only, cfg.settings.sort)
+        };
         let width = if compact { l.sidebar_compact_width } else { l.sidebar_width };
         let avatar = l.avatar_size;
         let visible: Vec<Entity<Room>> = self.panes.iter().filter_map(|(pn, _)| pn.read(cx).room.clone()).collect();
         let focused_room = self.panes.get(self.focused).and_then(|(pn, _)| pn.read(cx).room.clone());
 
-        // Pinned rooms first, then the rest in the order they were added.
+        // Pinned rooms first, then the rest in the chosen order (stable, so ties keep the order added).
+        let keys: Vec<(bool, bool, u64, String)> = self
+            .rooms
+            .iter()
+            .map(|r| {
+                let r = r.read(cx);
+                let viewers = r.channels.iter().filter_map(|c| c.info.read().live.as_ref().and_then(|lv| lv.viewers)).sum();
+                (r.pinned, r.is_live(), viewers, r.name.to_lowercase())
+            })
+            .collect();
         let mut order: Vec<usize> = (0..self.rooms.len()).collect();
-        order.sort_by_key(|i| !self.rooms[*i].read(cx).pinned);
+        order.sort_by(|a, b| {
+            let (ka, kb) = (&keys[*a], &keys[*b]);
+            kb.0.cmp(&ka.0).then_with(|| match sort {
+                RoomSort::Added => std::cmp::Ordering::Equal,
+                RoomSort::LiveFirst => kb.1.cmp(&ka.1),
+                RoomSort::Viewers => kb.1.cmp(&ka.1).then(kb.2.cmp(&ka.2)),
+                RoomSort::Name => ka.3.cmp(&kb.3),
+            })
+        });
 
         let mut items = div().id("rooms").flex().flex_col().gap(px(2.)).px(px(4.)).py_1().flex_1().overflow_y_scroll();
         let mut hidden = 0;
@@ -803,42 +844,35 @@ impl Workspace {
             items = items.child(div().px_2().py_1().text_size(px(11.5)).text_color(c(p.faint)).child(format!("{hidden} offline hidden")));
         }
 
-        let filter = if compact {
-            div().flex().justify_center().py_1().child(
-                icon_button("live-only", "radio", 15.)
-                    .when(live_only, |d| d.bg(c(p.accent_soft)))
-                    .tooltip(move |_, cx| {
-                        TooltipView::build(
-                            TooltipContent::Text(if live_only { "Showing live only. Click to show all".into() } else { "Show only live channels".into() }),
-                            cx,
-                        )
-                    })
-                    .on_click(cx.listener(|_, _, _, cx| toggle_live_only(cx))),
-            )
+        // Chat list header: filter/sort menu and add button. More filters can go in the menu later.
+        let filtered = live_only || sort != RoomSort::Added;
+        let filter_btn = icon_button("chat-filter", "list-filter", 14.)
+            .when(filtered, |d| d.bg(c(p.accent_soft)))
+            .tooltip(move |_, cx| {
+                TooltipView::build(
+                    TooltipContent::Text(
+                        format!("Filter & sort\n{} · {}", if live_only { "Live only" } else { "All chats" }, sort.label()).into(),
+                    ),
+                    cx,
+                )
+            })
+            .on_click(cx.listener(|this, ev: &gpui_kit::ClickEvent, _, cx| this.open_menu(SideMenu::Filter, ev.position(), cx)));
+        let add_btn = icon_button("add-room", "plus", 14.)
+            .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Add a channel (Twitch, Kick or YouTube)".into()), cx))
+            .on_click(cx.listener(|this, _, window, cx| this.open_add_dialog(None, window, cx)));
+        let header = if compact {
+            div().flex().flex_col().items_center().gap(px(2.)).py_1().child(filter_btn).child(add_btn)
         } else {
-            let seg = |id: &'static str, label: &'static str, on: bool| {
-                div()
-                    .id(id)
-                    .flex_1()
-                    .flex()
-                    .justify_center()
-                    .py(px(3.))
-                    .rounded(px(l.radius - 3.))
-                    .text_size(px(11.5))
-                    .cursor_pointer()
-                    .when(on, |d| d.bg(c(p.elevated_2)).text_color(c(p.text)))
-                    .when(!on, |d| d.text_color(c(p.muted)).hover(|s| s.text_color(c(p.text_dim))))
-                    .child(label)
-            };
-            div().px(px(6.)).pt(px(6.)).child(
-                div()
-                    .flex()
-                    .p(px(2.))
-                    .rounded(px(l.radius - 1.))
-                    .bg(c(p.elevated))
-                    .child(seg("filter-all", "All", !live_only).when(live_only, |d| d.on_click(cx.listener(|_, _, _, cx| toggle_live_only(cx)))))
-                    .child(seg("filter-live", "Live only", live_only).when(!live_only, |d| d.on_click(cx.listener(|_, _, _, cx| toggle_live_only(cx))))),
-            )
+            div()
+                .flex()
+                .items_center()
+                .h(px(28.))
+                .pl(px(10.))
+                .pr(px(4.))
+                .child(div().flex_1().text_size(px(10.5)).font_weight(FontWeight::BOLD).text_color(c(p.faint)).child("CHATS"))
+                .when(live_only, |d| d.child(div().mr_1().text_size(px(10.5)).text_color(c(p.live_text)).child("LIVE")))
+                .child(filter_btn)
+                .child(add_btn)
         };
 
         div()
@@ -850,31 +884,251 @@ impl Workspace {
             .bg(c(p.panel))
             .border_r_1()
             .border_color(c(p.border_soft))
-            .child(filter)
             .children(self.render_layouts(compact, cx))
+            .child(header)
             .child(items)
-            .child(
-                div().p(px(6.)).border_t_1().border_color(c(p.border_soft)).child(
-                    div()
-                        .id("add-room")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap_1p5()
-                        .h(px(30.))
-                        .rounded(px(l.radius))
-                        .bg(c(p.elevated))
-                        .border_1()
-                        .border_color(c(p.border))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(c(p.elevated_2)))
-                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Add a channel (Twitch, Kick or YouTube)".into()), cx))
-                        .on_click(cx.listener(|this, _, window, cx| this.open_add_dialog(None, window, cx)))
-                        .child(icon("plus", 14., p.text))
-                        .when(!compact, |d| d.child(div().text_size(px(12.5)).text_color(c(p.text)).child("Add channel"))),
-                ),
-            )
+            .child(self.render_account(compact, cx))
             .into_any_element()
+    }
+
+    /// Signed-in profiles at the bottom of the sidebar; opens the account menu (sign in/out, settings).
+    fn render_account(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let l = lay();
+        let accounts: Vec<(Platform, String, Option<String>)> = {
+            let cfg = config::config().read();
+            Platform::ALL
+                .iter()
+                .filter_map(|pl| cfg.accounts.get(*pl).map(|a| (*pl, a.display_name.clone(), a.avatar_url.clone())))
+                .collect()
+        };
+        let size = 28.;
+        let avatar = |platform: Option<Platform>, name: &str, url: Option<String>| {
+            let inner = match url {
+                Some(u) => crate::images::remote_image(u, size, size, size / 2.).into_any_element(),
+                None if platform.is_some() => div()
+                    .size(px(size))
+                    .rounded_full()
+                    .bg(c(p.elevated_2))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(name.chars().next().unwrap_or('?').to_uppercase().to_string())
+                    .into_any_element(),
+                None => div()
+                    .size(px(size))
+                    .rounded_full()
+                    .bg(c(p.elevated_2))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("user-round", 15., p.muted))
+                    .into_any_element(),
+            };
+            div()
+                .relative()
+                .flex_none()
+                .size(px(size + 4.))
+                .p(px(2.))
+                .rounded_full()
+                .bg(c(p.panel))
+                .child(inner)
+                .children(platform.map(|pl| {
+                    div().absolute().bottom(px(-2.)).right(px(-3.)).child(platform_glyph(pl, 11.).p(px(1.5)).rounded(px(4.)).bg(c(p.panel)))
+                }))
+        };
+
+        // Overlapping avatars, one per signed-in platform.
+        let stack = if accounts.is_empty() {
+            div().flex().child(avatar(None, "", None))
+        } else {
+            let shown: Vec<_> = if compact { accounts.iter().take(1).collect() } else { accounts.iter().collect() };
+            div().flex().children(shown.into_iter().enumerate().map(|(i, (pl, name, url))| {
+                avatar(Some(*pl), name, url.clone()).when(i > 0, |d| d.ml(px(-10.)))
+            }))
+        };
+        let (title, subtitle) = match accounts.as_slice() {
+            [] => ("Not signed in".to_string(), "Sign in to chat".to_string()),
+            [(pl, name, _)] => (name.clone(), pl.label().to_string()),
+            [(_, name, _), rest @ ..] => (name.clone(), format!("+{} more account{}", rest.len(), if rest.len() == 1 { "" } else { "s" })),
+        };
+        let open = self.menu.as_ref().is_some_and(|(m, _)| *m == SideMenu::Account);
+
+        let trigger = div()
+            .id("account")
+            .flex()
+            .items_center()
+            .when(compact, |d| d.justify_center())
+            .gap_2()
+            .flex_1()
+            .min_w_0()
+            .p(px(4.))
+            .rounded(px(l.radius))
+            .cursor_pointer()
+            .when(open, |d| d.bg(c(p.elevated_2)))
+            .hover(|s| s.bg(c(p.hover)))
+            .on_click(cx.listener(|this, ev: &gpui_kit::ClickEvent, _, cx| this.open_menu(SideMenu::Account, ev.position(), cx)))
+            .child(stack);
+        let trigger = if compact {
+            trigger.tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(format!("{title}\n{subtitle}").into()), cx))
+        } else {
+            trigger.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .flex_1()
+                    .child(div().truncate().text_size(px(l.ui_font_size - 0.5)).font_weight(FontWeight::SEMIBOLD).text_color(c(p.text)).child(title))
+                    .child(div().truncate().text_size(px(l.ui_font_size - 2.)).text_color(c(p.faint)).child(subtitle)),
+            )
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .p(px(5.))
+            .border_t_1()
+            .border_color(c(p.border_soft))
+            .child(trigger)
+            .when(!compact, |d| {
+                d.child(
+                    icon_button("sidebar-settings", "settings", 15.)
+                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Settings & themes".into()), cx))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.menu = None;
+                            this.open_settings(window, cx);
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (menu, mut at) = self.menu?;
+        // Open just below the filter button, or just above the account area.
+        match menu {
+            SideMenu::Filter => at.y += px(12.),
+            SideMenu::Account => at = gpui_kit::point(px(6.), at.y - px(24.)),
+        }
+        let p = pal();
+        let l = lay();
+        let row = |id: SharedString| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(l.radius - 3.))
+                .cursor_pointer()
+                .text_size(px(l.ui_font_size - 0.5))
+                .hover(|s| s.bg(c(p.hover)))
+        };
+        let check = |on: bool| div().size(px(14.)).flex_none().when(on, |d| d.child(icon("check", 14., p.accent)));
+        let heading = |t: &'static str| div().px(px(8.)).pt(px(6.)).pb(px(2.)).text_size(px(10.5)).font_weight(FontWeight::BOLD).text_color(c(p.faint)).child(t);
+        let sep = || div().my_1().h(px(1.)).bg(c(p.border_soft));
+
+        let mut body = div().flex().flex_col().p(px(4.)).min_w(px(210.));
+        let anchor;
+        match menu {
+            SideMenu::Filter => {
+                anchor = gpui_kit::Anchor::TopLeft;
+                let (live_only, sort) = {
+                    let cfg = config::config().read();
+                    (cfg.settings.live_only, cfg.settings.sort)
+                };
+                body = body.child(heading("SHOW"));
+                for (label, value) in [("All chats", false), ("Live only", true)] {
+                    body = body.child(
+                        row(format!("show-{value}").into())
+                            .child(check(live_only == value))
+                            .child(label)
+                            .when(value, |d| d.child(div().flex_1()).child(div().text_size(px(10.5)).text_color(c(p.faint)).child("pinned still show")))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if config::config().read().settings.live_only != value {
+                                    toggle_live_only(cx);
+                                }
+                                this.menu = None;
+                                cx.notify();
+                            })),
+                    );
+                }
+                body = body.child(sep()).child(heading("SORT BY"));
+                for option in RoomSort::ALL {
+                    body = body.child(
+                        row(format!("sort-{option:?}").into()).child(check(sort == option)).child(option.label()).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                config::config().write().settings.sort = option;
+                                config::save();
+                                this.menu = None;
+                                cx.notify();
+                            },
+                        )),
+                    );
+                }
+            }
+            SideMenu::Account => {
+                anchor = gpui_kit::Anchor::BottomLeft;
+                let accounts = config::config().read().accounts.clone();
+                body = body.child(heading("ACCOUNTS"));
+                for platform in Platform::ALL {
+                    let item = match accounts.get(platform) {
+                        Some(a) => row(format!("acct-{platform:?}").into())
+                            .group("acct-row")
+                            .child(platform_glyph(platform, 14.))
+                            .child(div().flex_1().min_w_0().truncate().text_color(c(p.text)).child(a.display_name.clone()))
+                            .child(div().text_size(px(11.)).text_color(c(p.faint)).group_hover("acct-row", |s| s.text_color(c(p.danger))).child("Sign out"))
+                            .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(format!("Sign out of {}", platform.label()).into()), cx))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.menu = None;
+                                this.sign_out(platform, cx);
+                            })),
+                        None => row(format!("acct-{platform:?}").into())
+                            .child(platform_glyph(platform, 14.))
+                            .child(div().flex_1().text_color(c(p.text_dim)).child(format!("Sign in to {}", platform.label())))
+                            .child(icon("log-in", 13., p.faint))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.menu = None;
+                                this.sign_in(platform, window, cx);
+                            })),
+                    };
+                    body = body.child(item);
+                }
+                body = body.child(sep()).child(
+                    row("menu-settings".into())
+                        .child(icon("settings", 14., p.muted))
+                        .child("Settings")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.menu = None;
+                            this.open_settings(window, cx);
+                        })),
+                );
+            }
+        }
+
+        let panel = div()
+            .id("side-menu")
+            .occlude()
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.border))
+            .rounded(px(l.radius))
+            .shadow_lg()
+            .text_color(c(p.text))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .child(body);
+        Some(
+            deferred(gpui_kit::anchored().position(at).anchor(anchor).snap_to_window_with_margin(px(8.)).child(panel))
+                .with_priority(2)
+                .into_any_element(),
+        )
     }
 
     fn render_layouts(&self, compact: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1132,6 +1386,9 @@ impl Render for Workspace {
             .child(titlebar)
             .child(div().flex().flex_1().min_h_0().child(sidebar).child(main));
 
+        if let Some(menu) = self.render_menu(cx) {
+            root = root.child(menu);
+        }
         if let Some((dialog, _)) = &self.add_dialog {
             root = root.child(modal_backdrop(dialog.clone().into_any_element()));
         }
@@ -1140,6 +1397,12 @@ impl Render for Workspace {
         }
         root
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SideMenu {
+    Filter,
+    Account,
 }
 
 fn modal_backdrop(child: AnyElement) -> impl IntoElement {
