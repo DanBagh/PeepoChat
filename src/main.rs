@@ -33,7 +33,12 @@ fn main() {
         let bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitlebarOptions { title: Some("PeepoChat".into()), ..gpui_kit::component::TitleBar::title_bar_options() }),
+            titlebar: Some(TitlebarOptions {
+                title: Some("PeepoChat".into()),
+                // Centre the macOS traffic lights in our bar, whose height comes from the theme.
+                traffic_light_position: Some(gpui::point(px(9.), px(9. + (ui::theme::lay().titlebar_height - 34.) / 2.))),
+                ..gpui_kit::component::TitleBar::title_bar_options()
+            }),
             app_owns_titlebar_drag: true,
             window_min_size: Some(size(px(300.), px(320.))),
             ..Default::default()

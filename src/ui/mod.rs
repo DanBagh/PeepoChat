@@ -542,7 +542,8 @@ impl Workspace {
         let expanded = config::config().read().settings.sidebar_expanded;
         TitleBar::new()
             .h(px(l.titlebar_height))
-            .pl(px(6.))
+            // macOS keeps the bar's own left padding, which leaves room for the traffic lights.
+            .when(!cfg!(target_os = "macos"), |t| t.pl(px(6.)))
             .bg(c(p.panel))
             .border_color(c(p.border_soft))
             .child(
