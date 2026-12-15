@@ -1,0 +1,286 @@
+//! "Add channel" dialog with cross-platform sister-channel detection.
+
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::{
+    Context, Entity, EventEmitter, Focusable, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    WeakEntity, Window, div, prelude::*, px,
+};
+
+use crate::model::{ChannelInfo, Platform};
+use crate::platforms;
+use crate::sister::{SisterCandidate, SisterSource};
+use crate::ui::room::Room;
+use crate::ui::theme::*;
+use crate::ui::widgets::{button, icon, pill, platform_glyph};
+
+pub enum AddChannelEvent {
+    Cancel,
+    Open { channels: Vec<ChannelInfo>, merge_into: Option<WeakEntity<Room>> },
+}
+
+enum Phase {
+    Idle,
+    Searching,
+    Error(String),
+    Found { main: ChannelInfo, sisters: Vec<(SisterCandidate, bool)>, detecting: bool },
+}
+
+pub struct AddChannel {
+    input: Entity<InputState>,
+    /// `None` = detect from URL, default Twitch.
+    platform: Option<Platform>,
+    phase: Phase,
+    merge_into: Option<WeakEntity<Room>>,
+    merge_name: Option<String>,
+    _sub: Subscription,
+    _task: Option<Task<()>>,
+}
+
+impl EventEmitter<AddChannelEvent> for AddChannel {}
+
+impl AddChannel {
+    pub fn new(merge_into: Option<WeakEntity<Room>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Channel name, @handle or link — e.g. xqc, kick.com/xqc"));
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                match &this.phase {
+                    Phase::Found { detecting: false, .. } => this.confirm(cx),
+                    _ => this.search(cx),
+                }
+            }
+        });
+        input.focus_handle(cx).focus(window, cx);
+        let merge_name = merge_into.as_ref().and_then(|w| w.upgrade()).map(|r| r.read(cx).name.clone());
+        Self { input, platform: None, phase: Phase::Idle, merge_into, merge_name, _sub: sub, _task: None }
+    }
+
+    pub fn prefill_and_search(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |input, cx| input.set_value(query.to_string(), window, cx));
+        self.search(cx);
+    }
+
+    fn search(&mut self, cx: &mut Context<Self>) {
+        let raw = self.input.read(cx).value().trim().to_string();
+        if raw.is_empty() {
+            return;
+        }
+        let (platform, query) = match platforms::parse_channel_url(&raw) {
+            Some((p, q)) if self.platform.is_none() || self.platform == Some(p) => (p, q),
+            _ => (self.platform.unwrap_or(Platform::Twitch), raw.clone()),
+        };
+        self.phase = Phase::Searching;
+        cx.notify();
+        self._task = Some(cx.spawn(async move |this, cx| {
+            let q = query.clone();
+            let found = crate::rt::run(async move { platforms::lookup(platform, &q).await }).await;
+            let main = match found {
+                Ok(info) => info,
+                Err(err) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.phase = Phase::Error(format!("{err:#}"));
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+            let main2 = main.clone();
+            let _ = this.update(cx, |this, cx| {
+                this.phase = Phase::Found { main: main2, sisters: Vec::new(), detecting: true };
+                cx.notify();
+            });
+            let main3 = main.clone();
+            let sisters = crate::rt::spawn(async move { crate::sister::detect(&main3).await }).await.unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                if let Phase::Found { sisters: s, detecting, .. } = &mut this.phase {
+                    *s = sisters.into_iter().map(|c| {
+                        let on = c.source == SisterSource::SevenTvLinked;
+                        (c, on)
+                    }).collect();
+                    *detecting = false;
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        if let Phase::Found { main, sisters, .. } = &self.phase {
+            let mut channels = vec![main.clone()];
+            channels.extend(sisters.iter().filter(|(_, on)| *on).map(|(c, _)| c.info.clone()));
+            cx.emit(AddChannelEvent::Open { channels, merge_into: self.merge_into.clone() });
+        }
+    }
+
+    fn channel_card(info: &ChannelInfo) -> gpui_kit::Div {
+        let avatar = info.avatar_url.clone().unwrap_or_default();
+        div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(
+                div().relative().size(px(40.)).flex_none().child(if avatar.is_empty() {
+                    div().size_full().rounded_full().bg(c(pal().elevated_2)).into_any_element()
+                } else {
+                    crate::images::remote_image(avatar, 40., 40., 20.).into_any_element()
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(platform_glyph(info.platform, 14.))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(pal().text)).child(info.display_name.clone()))
+                            .when(info.live.is_some(), |d| {
+                                d.child(div().px_1().rounded(px(3.)).bg(c(pal().live)).text_size(px(10.)).font_weight(FontWeight::BOLD).child("LIVE"))
+                            }),
+                    )
+                    .child(
+                        div().truncate().text_size(px(12.)).text_color(c(pal().muted)).child(
+                            info.live.as_ref().map(|l| l.title.clone()).unwrap_or_else(|| format!("{} · {}", info.platform.label(), info.login)),
+                        ),
+                    ),
+            )
+    }
+}
+
+impl Render for AddChannel {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title: SharedString = match &self.merge_name {
+            Some(n) => format!("Merge a channel into {n}").into(),
+            None => "Add a channel".into(),
+        };
+
+        let mut platform_row = div().flex().gap_1p5().child(
+            pill("p-auto", "Auto", self.platform.is_none()).on_click(cx.listener(|this, _, _, cx| {
+                this.platform = None;
+                cx.notify();
+            })),
+        );
+        for p in Platform::ALL {
+            platform_row = platform_row.child(
+                pill(SharedString::from(format!("p-{}", p.label())), p.label(), self.platform == Some(p)).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.platform = Some(p);
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+
+        let mut body = div().flex().flex_col().gap_3();
+        match &self.phase {
+            Phase::Idle => {
+                body = body.child(div().text_size(px(12.5)).text_color(c(pal().muted)).child(
+                    "PeepoChat checks 7TV-linked accounts and same-name channels on the other platforms, so you can merge them into one chat.",
+                ));
+            }
+            Phase::Searching => {
+                body = body.child(div().flex().items_center().gap_2().text_color(c(pal().muted)).child(icon("loader-circle", 16., pal().muted)).child("Looking up channel…"));
+            }
+            Phase::Error(e) => {
+                body = body.child(div().flex().items_center().gap_2().text_size(px(13.)).text_color(c(pal().danger)).child(icon("circle-alert", 16., pal().danger)).child(e.clone()));
+            }
+            Phase::Found { main, sisters, detecting } => {
+                body = body.child(div().p_3().rounded(px(10.)).bg(c(pal().elevated_2)).child(Self::channel_card(main)));
+                body = body.child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c(pal().text_dim)).child("Also streams on"));
+                if *detecting {
+                    body = body.child(div().flex().items_center().gap_2().text_size(px(12.5)).text_color(c(pal().muted)).child(icon("loader-circle", 14., pal().muted)).child("Searching Twitch, Kick and YouTube…"));
+                } else if sisters.is_empty() {
+                    body = body.child(div().text_size(px(12.5)).text_color(c(pal().faint)).child("No matching channels found on other platforms."));
+                } else {
+                    for (i, (cand, on)) in sisters.iter().enumerate() {
+                        let (label, color) = match cand.source {
+                            SisterSource::SevenTvLinked => ("Linked on 7TV", pal().success),
+                            SisterSource::SameName => ("Same name — verify", pal().warning),
+                        };
+                        let on = *on;
+                        body = body.child(
+                            div()
+                                .id(("sister", i))
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .p_2()
+                                .rounded(px(10.))
+                                .border_1()
+                                .border_color(if on { c(pal().accent) } else { c(pal().border) })
+                                .bg(if on { c(pal().accent_soft) } else { c(pal().elevated) })
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Phase::Found { sisters, .. } = &mut this.phase {
+                                        if let Some(s) = sisters.get_mut(i) {
+                                            s.1 = !s.1;
+                                        }
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .size(px(18.))
+                                        .flex_none()
+                                        .rounded(px(5.))
+                                        .border_1()
+                                        .border_color(if on { c(pal().accent) } else { c(pal().muted) })
+                                        .bg(if on { c(pal().accent) } else { c(0x00000000) })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .when(on, |d| d.child(icon("check", 12., pal().on_accent))),
+                                )
+                                .child(div().flex_1().min_w_0().child(Self::channel_card(&cand.info)))
+                                .child(div().flex_none().text_size(px(11.)).text_color(c(color)).child(label)),
+                        );
+                    }
+                }
+            }
+        }
+
+        let selected = match &self.phase {
+            Phase::Found { sisters, .. } => 1 + sisters.iter().filter(|(_, on)| *on).count(),
+            _ => 0,
+        };
+        let primary_label: SharedString = match (&self.phase, selected) {
+            (Phase::Found { .. }, n) if n > 1 => format!("Open merged chat ({n})").into(),
+            (Phase::Found { .. }, _) if self.merge_into.is_some() => "Merge".into(),
+            (Phase::Found { .. }, _) => "Open chat".into(),
+            _ => "Search".into(),
+        };
+        let found = matches!(self.phase, Phase::Found { detecting: false, .. });
+
+        div()
+            .id("add-channel")
+            .w(px(500.))
+            .bg(c(pal().panel))
+            .border_1()
+            .border_color(c(pal().border))
+            .rounded(px(14.))
+            .shadow_lg()
+            .p_4()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(AddChannelEvent::Cancel)))
+            .child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).text_color(c(pal().text)).child(title))
+            .child(platform_row)
+            .child(Input::new(&self.input))
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(button("add-cancel", "Cancel", false).on_click(cx.listener(|_, _, _, cx| cx.emit(AddChannelEvent::Cancel))))
+                    .child(button("add-primary", primary_label, true).on_click(cx.listener(move |this, _, _, cx| {
+                        if found { this.confirm(cx) } else { this.search(cx) }
+                    }))),
+            )
+    }
+}

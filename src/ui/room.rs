@@ -1,0 +1,292 @@
+//! A room: one chat view that can merge channels from several platforms.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::StreamExt;
+use gpui_kit::{Context, ListAlignment, ListState, Task, px};
+
+use crate::channel::ChannelState;
+use crate::config::{self, SavedRoom};
+use crate::model::{ChannelInfo, ChannelKey, ChatEvent, ChatMessage, ConnStatus, Outgoing, Platform};
+use crate::platforms::{self, Connection};
+
+pub struct Room {
+    pub name: String,
+    pub pinned: bool,
+    pub channels: Vec<Arc<ChannelState>>,
+    pub status: HashMap<ChannelKey, ConnStatus>,
+    pub messages: VecDeque<Arc<ChatMessage>>,
+    pub list: ListState,
+    /// Messages received while the room was not visible.
+    pub unread: usize,
+    pub unread_mention: bool,
+    pub is_active: bool,
+    /// Platform used for sending (must be one of the room's platforms).
+    pub send_platform: Option<Platform>,
+    pub reply_to: Option<Arc<ChatMessage>>,
+    /// Open user card: chatter + click position.
+    pub user_card: Option<(crate::model::Author, gpui_kit::Point<gpui_kit::Pixels>)>,
+    connections: HashMap<ChannelKey, Connection>,
+    tx: futures::channel::mpsc::UnboundedSender<ChatEvent>,
+    _tasks: Vec<Task<()>>,
+}
+
+impl Room {
+    pub fn new(saved: SavedRoom, cx: &mut Context<Self>) -> Self {
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<ChatEvent>();
+
+        // Receive loop: drain bursts in one update so busy chats stay cheap.
+        let recv = cx.spawn(async move |this, cx| {
+            while let Some(first) = rx.next().await {
+                let mut batch = vec![first];
+                while let Ok(ev) = rx.try_recv() {
+                    batch.push(ev);
+                    if batch.len() >= 256 {
+                        break;
+                    }
+                }
+                if this.update(cx, |room, cx| room.handle_batch(batch, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        // Periodically refresh live status / titles.
+        let live = cx.spawn(async move |this, cx| {
+            let mut first = true;
+            loop {
+                let wait = if first { 2 } else { 90 };
+                first = false;
+                cx.background_executor().timer(Duration::from_secs(wait)).await;
+                let Ok(infos) = this.update(cx, |room, _| room.channels.iter().map(|c| c.info()).collect::<Vec<_>>()) else {
+                    break;
+                };
+                for info in infos {
+                    let query = if info.platform == Platform::YouTube { info.id.clone() } else { info.login.clone() };
+                    let res = crate::rt::run(async move { platforms::lookup(info.platform, &query).await }).await;
+                    if let Ok(fresh) = res {
+                        let _ = this.update(cx, |room, cx| room.apply_channel_update(fresh, cx));
+                    }
+                }
+            }
+        });
+
+        let mut room = Self {
+            name: saved.name,
+            pinned: saved.pinned,
+            channels: Vec::new(),
+            status: HashMap::new(),
+            messages: VecDeque::new(),
+            list: ListState::new(0, ListAlignment::Bottom, px(600.)),
+            unread: 0,
+            unread_mention: false,
+            is_active: false,
+            send_platform: None,
+            reply_to: None,
+            user_card: None,
+            connections: HashMap::new(),
+            tx,
+            _tasks: vec![recv, live],
+        };
+        room.list.set_follow_mode(gpui_kit::FollowMode::Tail);
+        for info in saved.channels {
+            room.add_channel(info, cx);
+        }
+        room.pick_send_platform();
+        room
+    }
+
+    /// Stable identity used by saved layouts: the first channel's platform and id.
+    pub fn key(&self) -> String {
+        self.channels.first().map(|c| format!("{}:{}", c.key.platform.label(), c.key.id)).unwrap_or_else(|| self.name.clone())
+    }
+
+    pub fn to_saved(&self) -> SavedRoom {
+        SavedRoom { name: self.name.clone(), channels: self.channels.iter().map(|c| c.info()).collect(), pinned: self.pinned }
+    }
+
+    pub fn platforms(&self) -> Vec<Platform> {
+        let mut p: Vec<Platform> = self.channels.iter().map(|c| c.key.platform).collect();
+        p.sort();
+        p.dedup();
+        p
+    }
+
+    pub fn channel(&self, key: &ChannelKey) -> Option<&Arc<ChannelState>> {
+        self.channels.iter().find(|c| &c.key == key)
+    }
+
+    pub fn primary(&self) -> Option<&Arc<ChannelState>> {
+        self.channels.first()
+    }
+
+    pub fn is_live(&self) -> bool {
+        self.channels.iter().any(|c| c.info.read().live.is_some())
+    }
+
+    pub fn has_channel(&self, platform: Platform, id: &str) -> bool {
+        self.channels.iter().any(|c| c.key.platform == platform && c.key.id == id)
+    }
+
+    pub fn add_channel(&mut self, info: ChannelInfo, cx: &mut Context<Self>) {
+        if self.has_channel(info.platform, &info.id) {
+            return;
+        }
+        let channel = ChannelState::new(info);
+        self.status.insert(channel.key.clone(), ConnStatus::Connecting);
+        let conn = platforms::connect(channel.clone(), self.tx.clone());
+        self.connections.insert(channel.key.clone(), conn);
+        let (ch, tx) = (channel.clone(), self.tx.clone());
+        crate::rt::spawn(crate::emotes::load_channel(ch, tx));
+        self.channels.push(channel);
+        self.pick_send_platform();
+        cx.notify();
+    }
+
+    pub fn remove_channel(&mut self, key: &ChannelKey, cx: &mut Context<Self>) {
+        self.connections.remove(key);
+        self.channels.retain(|c| &c.key != key);
+        self.status.remove(key);
+        crate::emotes::seventv::events::unsubscribe_channel(key);
+        self.pick_send_platform();
+        cx.notify();
+    }
+
+    /// Reconnect every channel (e.g. after logging in or out).
+    pub fn reconnect(&mut self, cx: &mut Context<Self>) {
+        self.connections.clear();
+        for ch in &self.channels {
+            self.status.insert(ch.key.clone(), ConnStatus::Connecting);
+            let conn = platforms::connect(ch.clone(), self.tx.clone());
+            self.connections.insert(ch.key.clone(), conn);
+        }
+        self.pick_send_platform();
+        cx.notify();
+    }
+
+    /// Choose a sensible default send platform: keep the current one if still
+    /// valid, else the first platform in the room we're logged into.
+    pub fn pick_send_platform(&mut self) {
+        let platforms = self.platforms();
+        if let Some(p) = self.send_platform {
+            if platforms.contains(&p) && config::account(p).is_some() {
+                return;
+            }
+        }
+        self.send_platform = platforms
+            .iter()
+            .copied()
+            .find(|p| config::account(*p).is_some())
+            .or_else(|| platforms.first().copied());
+    }
+
+    pub fn set_send_platform(&mut self, p: Platform, cx: &mut Context<Self>) {
+        self.send_platform = Some(p);
+        cx.notify();
+    }
+
+    pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
+        let Some(platform) = self.send_platform else { return };
+        let Some(channel) = self.channels.iter().find(|c| c.key.platform == platform) else { return };
+        let reply_to = self
+            .reply_to
+            .take()
+            .filter(|m| m.channel.platform == platform && !m.id.is_empty())
+            .map(|m| m.id.clone());
+        if let Some(conn) = self.connections.get(&channel.key) {
+            let _ = conn.outgoing.send(Outgoing::Say { text, reply_to });
+        }
+        cx.notify();
+    }
+
+    fn apply_channel_update(&mut self, fresh: ChannelInfo, cx: &mut Context<Self>) {
+        if let Some(ch) = self.channels.iter().find(|c| c.key == fresh.key()) {
+            let mut info = ch.info.write();
+            info.live = fresh.live;
+            info.display_name = fresh.display_name;
+            if fresh.avatar_url.is_some() {
+                info.avatar_url = fresh.avatar_url;
+            }
+            if fresh.kick_chatroom_id.is_some() {
+                info.kick_chatroom_id = fresh.kick_chatroom_id;
+            }
+        }
+        cx.notify();
+    }
+
+    fn handle_batch(&mut self, batch: Vec<ChatEvent>, cx: &mut Context<Self>) {
+        for ev in batch {
+            match ev {
+                ChatEvent::Message(msg) => self.push(msg),
+                ChatEvent::Status { channel, status } => {
+                    self.status.insert(channel, status);
+                }
+                ChatEvent::ClearUser { channel, user_id } => {
+                    for m in self.messages.iter().rev().take(2000) {
+                        if m.channel == channel && m.author.as_ref().is_some_and(|a| a.id == user_id) {
+                            m.mark_deleted();
+                        }
+                    }
+                }
+                ChatEvent::DeleteMessage { channel, message_id } => {
+                    if let Some(m) = self.messages.iter().rev().find(|m| m.channel == channel && m.id == message_id) {
+                        m.mark_deleted();
+                    }
+                }
+                ChatEvent::ClearChat { channel } => {
+                    for m in self.messages.iter().filter(|m| m.channel == channel) {
+                        m.mark_deleted();
+                    }
+                    self.push(Arc::new(ChatMessage::system(channel, "Chat was cleared by a moderator")));
+                }
+                ChatEvent::ChannelUpdated(info) => self.apply_channel_update(info, cx),
+            }
+        }
+        cx.notify();
+    }
+
+    fn push(&mut self, msg: Arc<ChatMessage>) {
+        if !self.is_active && msg.author.is_some() {
+            self.unread += 1;
+            if msg.mentions_me {
+                self.unread_mention = true;
+            }
+        }
+        let len = self.messages.len();
+        self.messages.push_back(msg);
+        self.list.splice(len..len, 1);
+        let max = config::config().read().settings.max_messages.max(100);
+        if self.messages.len() > max {
+            // Trim in chunks so the list isn't spliced on every message.
+            let n = (self.messages.len() - max).max(max / 10).min(self.messages.len());
+            self.messages.drain(..n);
+            self.list.splice(0..n, 0);
+        }
+    }
+
+    pub fn push_local(&mut self, msg: ChatMessage, cx: &mut Context<Self>) {
+        self.push(Arc::new(msg));
+        cx.notify();
+    }
+
+    pub fn mark_read(&mut self) {
+        self.unread = 0;
+        self.unread_mention = false;
+    }
+
+    /// Recent messages from one chatter (for the user card).
+    pub fn messages_from(&self, platform: Platform, user_id: &str, limit: usize) -> Vec<Arc<ChatMessage>> {
+        let mut out: Vec<_> = self
+            .messages
+            .iter()
+            .rev()
+            .filter(|m| m.author.as_ref().is_some_and(|a| a.platform == platform && a.id == user_id))
+            .take(limit)
+            .cloned()
+            .collect();
+        out.reverse();
+        out
+    }
+}

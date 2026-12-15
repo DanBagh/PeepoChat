@@ -1,0 +1,314 @@
+//! Rendering of a single chat message row.
+
+use std::sync::Arc;
+
+use gpui_kit::{
+    AnyElement, ClipboardItem, Div, FontWeight, HighlightStyle, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText,
+    WeakEntity, div, prelude::*, px,
+};
+
+use crate::config::Settings;
+use crate::model::{Author, ChatMessage, MessageKind, Segment, fallback_name_color};
+use crate::ui::embed::render_link;
+use crate::ui::room::Room;
+use crate::ui::theme::*;
+use crate::ui::widgets::{TooltipContent, TooltipView, builtin_badge, icon, platform_glyph};
+
+pub struct RowCtx {
+    pub room: WeakEntity<Room>,
+    pub settings: Settings,
+    pub multi_platform: bool,
+    pub layout: Layout,
+    pub chat_font: SharedString,
+}
+
+pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyElement {
+    let l = &ctx.layout;
+    let fs = l.chat_font_size;
+    let emote_h = l.emote_height * ctx.settings.emote_scale;
+    let deleted = msg.is_deleted();
+
+    // --- inline content row ------------------------------------------------
+    let mut row = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(l.inline_gap))
+        .gap_y(px(1.))
+        .min_h(px(fs * l.line_height));
+
+    if ctx.settings.show_timestamps {
+        row = row.child(
+            div()
+                .flex_none()
+                .text_size(px(fs * 0.78))
+                .text_color(c(pal().timestamp))
+                .child(msg.received_at.format(l.timestamp_format()).to_string()),
+        );
+    }
+    if ctx.multi_platform && ctx.settings.show_platform_icons {
+        row = row.child(platform_glyph(msg.channel.platform, fs * 0.95));
+    }
+
+    let mut name_color = c(pal().text);
+    if let Some(author) = &msg.author {
+        for (bi, badge) in author.badges.iter().enumerate() {
+            row = row.child(render_badge(badge, ix, bi));
+        }
+        name_color = name_color_of(author).into();
+        row = row.child(render_name(author, ix, msg.kind == MessageKind::Action, ctx));
+        if msg.kind != MessageKind::Action && l.colon_after_name {
+            row = row.child(div().ml(px(-4.)).text_color(c(pal().text_dim)).child(":"));
+        }
+    }
+
+    let text_color = match msg.kind {
+        MessageKind::Action => name_color,
+        MessageKind::System => c(pal().muted),
+        _ => c(pal().text),
+    };
+
+    for (si, seg) in msg.segments.iter().enumerate() {
+        match seg {
+            Segment::Text(t) => {
+                for word in t.split(' ').filter(|w| !w.is_empty()) {
+                    row = row.child(div().text_color(text_color).child(SharedString::from(word.to_string())));
+                }
+            }
+            Segment::Emote { base, overlays } => {
+                row = row.child(render_emote_stack(base.as_ref(), overlays, emote_h, ("emote", ix * 1000 + si)));
+            }
+            Segment::Mention(name) => {
+                row = row.child(
+                    div()
+                        .px(px(3.))
+                        .rounded(px(3.))
+                        .bg(c(pal().accent_soft))
+                        .text_color(c(pal().mention_text))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(name.clone()),
+                );
+            }
+            Segment::Link(url) => {
+                row = row.child(render_link(url, ix * 1000 + si, &ctx.settings));
+            }
+        }
+    }
+    if deleted {
+        row = row.child(div().text_size(px(fs * 0.8)).text_color(c(pal().faint)).child("(deleted)"));
+    }
+
+    // --- container with reply header / event header -------------------------
+    let mut col = div().flex().flex_col().gap(px(1.)).w_full();
+    if let Some(reply) = &msg.reply {
+        col = col.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .pl(px(18.))
+                .text_size(px(fs * 0.82))
+                .text_color(c(pal().muted))
+                .child(icon("reply", fs * 0.85, pal().faint))
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(pal().text_dim)).child(format!("@{}", reply.author)))
+                .child(div().truncate().max_w(px(520.)).child(reply.text.clone())),
+        );
+    }
+    if let Some(sys) = &msg.system_text {
+        col = col.child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(pal().text)).child(sys.clone()));
+    }
+    let has_body = msg.author.is_some() || !msg.segments.is_empty();
+    if has_body {
+        col = col.child(row);
+    }
+
+    let plain = msg.plain_text.clone();
+    let reply_target = msg.clone();
+    let room = ctx.room.clone();
+    let room2 = ctx.room.clone();
+    let can_reply = msg.author.is_some() && !msg.id.is_empty();
+
+    let mut outer = div()
+        .id(("msg-row", ix))
+        .group("msg")
+        .relative()
+        .w_full()
+        .px(px(l.row_padding_x))
+        .py(px(l.row_padding_y))
+        .text_size(px(fs))
+        .line_height(px(fs * l.line_height))
+        .font_family(ctx.chat_font.clone())
+        .border_l_2()
+        .border_color(gpui_kit::transparent_black())
+        .hover(|s| s.bg(c(pal().hover)))
+        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(plain.clone()));
+        })
+        .child(col);
+
+    outer = match &msg.kind {
+        MessageKind::FirstMessage => outer.bg(c(pal().first_msg_bg)).border_color(c(pal().first_msg_bar)),
+        MessageKind::Event { accent } => {
+            let mut bg = *accent;
+            bg.a = 0.10;
+            outer.bg(gpui_kit::Hsla::from(bg)).border_color(gpui_kit::Hsla::from(*accent)).py(px(5.))
+        }
+        _ if msg.mentions_me => outer.bg(c(pal().mention_bg)).border_color(c(pal().mention_bar)),
+        _ if l.alternate_rows && ix % 2 == 1 => outer.bg(c(pal().row_alt)),
+        _ => outer,
+    };
+    if l.row_separators {
+        outer = outer.border_b_1().border_color(c(pal().row_separator));
+    }
+    if deleted {
+        outer = outer.opacity(0.45);
+    }
+
+    // Hover actions (reply, copy).
+    if can_reply {
+        let plain2 = msg.plain_text.clone();
+        outer = outer.child(
+            div()
+                .absolute()
+                .top(px(-10.))
+                .right(px(10.))
+                .flex()
+                .gap(px(2.))
+                .p(px(2.))
+                .rounded(px(6.))
+                .bg(c(pal().elevated))
+                .border_1()
+                .border_color(c(pal().border))
+                .shadow_md()
+                .opacity(0.)
+                .group_hover("msg", |s| s.opacity(1.))
+                .child(
+                    div()
+                        .id(("reply", ix))
+                        .p(px(3.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(pal().hover)))
+                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Reply".into()), cx))
+                        .on_click(move |_, _, cx| {
+                            let target = reply_target.clone();
+                            let _ = room.update(cx, |room, cx| {
+                                room.reply_to = Some(target);
+                                cx.notify();
+                            });
+                        })
+                        .child(icon("reply", 14., pal().text_dim)),
+                )
+                .child(
+                    div()
+                        .id(("copy", ix))
+                        .p(px(3.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(pal().hover)))
+                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Copy text (or right-click the message)".into()), cx))
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(plain2.clone()));
+                            let _ = room2.update(cx, |_, _| {});
+                        })
+                        .child(icon("copy", 14., pal().text_dim)),
+                ),
+        );
+    }
+
+    outer.into_any_element()
+}
+
+fn render_badge(badge: &Arc<crate::model::Badge>, ix: usize, bi: usize) -> AnyElement {
+    let b = badge.clone();
+    let inner: AnyElement = builtin_badge(&badge.url, lay().badge_size)
+        .unwrap_or_else(|| crate::images::remote_image(badge.url.clone(), lay().badge_size, lay().badge_size, 2.).into_any_element());
+    div()
+        .id(("badge", ix * 64 + bi))
+        .flex_none()
+        .child(inner)
+        .tooltip(move |_, cx| TooltipView::build(TooltipContent::Badge(b.clone()), cx))
+        .into_any_element()
+}
+
+fn name_color_of(author: &Author) -> gpui_kit::Rgba {
+    name_color(author.color.unwrap_or_else(|| fallback_name_color(&author.login)))
+}
+
+fn render_name(author: &Author, ix: usize, is_action: bool, ctx: &RowCtx) -> AnyElement {
+    let name = author.display_name.clone();
+    let base_color = name_color_of(author);
+    let text: AnyElement = match (&author.paint, ctx.settings.seventv_paints) {
+        (Some(paint), true) => {
+            // Approximate gradient text by colouring each glyph from the gradient.
+            let n = name.chars().count().max(1);
+            let mut highlights = Vec::with_capacity(n);
+            let mut offset = 0;
+            for (i, ch) in name.chars().enumerate() {
+                let t = if n == 1 { 0.5 } else { i as f32 / (n - 1) as f32 };
+                let color = name_color(paint.sample(t));
+                let len = ch.len_utf8();
+                highlights.push((offset..offset + len, HighlightStyle { color: Some(color.into()), ..Default::default() }));
+                offset += len;
+            }
+            StyledText::new(name.clone()).with_highlights(highlights).into_any_element()
+        }
+        _ => div().text_color(gpui_kit::Hsla::from(base_color)).child(name.clone()).into_any_element(),
+    };
+    let room = ctx.room.clone();
+    let author2 = author.clone();
+    div()
+        .id(("name", ix))
+        .flex_none()
+        .font_weight(match (ctx.layout.bold_names, is_action) {
+            (false, _) => FontWeight::NORMAL,
+            (true, true) => FontWeight::BOLD,
+            (true, false) => FontWeight::SEMIBOLD,
+        })
+        .cursor_pointer()
+        .hover(|s| s.underline())
+        .on_click(move |ev, _, cx| {
+            let pos = ev.position();
+            let author = author2.clone();
+            let _ = room.update(cx, |room, cx| {
+                room.user_card = Some((author, pos));
+                cx.notify();
+            });
+        })
+        .child(text)
+        .into_any_element()
+}
+
+pub fn render_emote_stack(
+    base: Option<&Arc<crate::model::Emote>>,
+    overlays: &[Arc<crate::model::Emote>],
+    h: f32,
+    id: (&'static str, usize),
+) -> AnyElement {
+    let w_of = |e: &crate::model::Emote| crate::images::width_for(&e.url, h, e.width / e.height.max(1.0));
+    let base_w = base.map(|b| w_of(b)).unwrap_or(0.0);
+    let width = overlays.iter().map(|o| w_of(o)).fold(base_w, f32::max).max(h * 0.5);
+    let mut all: Vec<Arc<crate::model::Emote>> = Vec::new();
+    if let Some(b) = base {
+        all.push(b.clone());
+    }
+    all.extend(overlays.iter().cloned());
+
+    let mut el: Div = div().relative().flex_none().w(px(width)).h(px(h));
+    if let Some(b) = base {
+        el = el.child(
+            div().absolute().inset_0().flex().justify_center().child(crate::images::remote_image(b.url.clone(), base_w, h, 0.)),
+        );
+    }
+    for o in overlays {
+        let ow = w_of(o);
+        el = el.child(div().absolute().inset_0().flex().justify_center().child(crate::images::remote_image(o.url.clone(), ow, h, 0.)));
+    }
+    div()
+        .id(id)
+        .flex_none()
+        .child(el)
+        .tooltip(move |_, cx| TooltipView::build(TooltipContent::Emotes(all.clone()), cx))
+        .into_any_element()
+}

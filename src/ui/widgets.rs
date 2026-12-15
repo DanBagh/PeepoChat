@@ -1,0 +1,229 @@
+//! Small shared building blocks: icons, platform glyphs, tooltips, buttons.
+
+use std::sync::Arc;
+
+use gpui_kit::{
+    AnyElement, App, Context, Div, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled,
+    Window, div, prelude::*, px, svg,
+};
+
+use crate::model::{Badge, Emote, EmoteScope, Platform};
+use crate::ui::theme::*;
+
+/// A Lucide icon from the bundled asset set.
+pub fn icon(name: &str, size: f32, color: u32) -> impl IntoElement {
+    svg().path(SharedString::from(format!("icons/{name}.svg"))).size(px(size)).flex_none().text_color(c(color))
+}
+
+/// Tiny coloured platform marker shown next to chatters in merged rooms.
+/// Brand logos are Simple Icons (CC0), drawn in the platform's brand colour.
+pub fn platform_glyph(platform: Platform, size: f32) -> Div {
+    let path = match platform {
+        Platform::Twitch => "brand/twitch.svg",
+        Platform::Kick => "brand/kick.svg",
+        Platform::YouTube => "brand/youtube.svg",
+    };
+    div().flex_none().size(px(size)).flex().items_center().justify_center().child(
+        svg()
+            .path(path)
+            .size(px(size * 0.92))
+            .flex_none()
+            .text_color(gpui_kit::Hsla::from(platform.color())),
+    )
+}
+
+/// Built-in badge icons (Kick / YouTube roles) for `builtin:` badge URLs.
+pub fn builtin_badge(url: &str, size: f32) -> Option<AnyElement> {
+    let kind = url.strip_prefix("builtin:")?;
+    let (icon_name, bg) = match kind.rsplit('/').next().unwrap_or("") {
+        "broadcaster" | "owner" => ("radio", 0xE91916FF),
+        "moderator" => ("sword", 0x00AD03FF),
+        "vip" => ("gem", 0xE005B9FF),
+        "og" => ("star", 0x1B8BFFFF),
+        "founder" => ("crown", 0xD9A000FF),
+        "verified" => ("badge-check", 0x1D9BF0FF),
+        "staff" => ("wrench", 0x8B5CF6FF),
+        "sub_gifter" | "gifter" => ("gift", 0x2CA58DFF),
+        "member" | "subscriber" => ("star", 0x2BA640FF),
+        _ => ("star", 0x5B5F69FF),
+    };
+    Some(
+        div()
+            .flex_none()
+            .size(px(size))
+            .rounded(px(3.))
+            .bg(c(bg))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(icon(icon_name, size * 0.7, 0xFFFFFFFF))
+            .into_any_element(),
+    )
+}
+
+/// What a tooltip shows.
+pub enum TooltipContent {
+    Text(SharedString),
+    Emotes(Vec<Arc<Emote>>),
+    Badge(Arc<Badge>),
+    Link(Arc<crate::embeds::LinkPreview>),
+    Image { url: String, caption: SharedString },
+}
+
+pub struct TooltipView {
+    content: TooltipContent,
+}
+
+impl TooltipView {
+    pub fn build(content: TooltipContent, cx: &mut App) -> gpui_kit::AnyView {
+        cx.new(|_| TooltipView { content }).into()
+    }
+}
+
+fn scope_label(e: &Emote) -> String {
+    let scope = match e.scope {
+        EmoteScope::Global => "Global",
+        EmoteScope::Channel => "Channel",
+        EmoteScope::Personal => "Personal",
+        EmoteScope::Native => "",
+    };
+    let zw = if e.zero_width { " · Zero-width" } else { "" };
+    if scope.is_empty() {
+        format!("{} Emote{zw}", e.provider.label())
+    } else {
+        format!("{} {} Emote{zw}", e.provider.label(), scope)
+    }
+}
+
+impl Render for TooltipView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = div()
+            .bg(c(0x1C1E23F2))
+            .border_1()
+            .border_color(c(pal().border))
+            .rounded(px(8.))
+            .shadow_lg()
+            .p_2()
+            .text_size(px(12.))
+            .text_color(c(pal().text));
+        match &self.content {
+            TooltipContent::Text(t) => panel.max_w(px(320.)).child(t.clone()),
+            TooltipContent::Emotes(emotes) => {
+                // Stacked preview (like the chat) followed by one line per emote.
+                let h = 84.0;
+                let base_w = emotes
+                    .iter()
+                    .map(|e| crate::images::width_for(&e.preview_url, h, e.width / e.height.max(1.0)))
+                    .fold(h, f32::max);
+                let stack = div().relative().w(px(base_w)).h(px(h)).children(emotes.iter().map(|e| {
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .justify_center()
+                        .child(crate::images::remote_image(
+                            e.preview_url.clone(),
+                            crate::images::width_for(&e.preview_url, h, e.width / e.height.max(1.0)),
+                            h,
+                            0.0,
+                        ))
+                }));
+                panel.flex().flex_col().items_center().gap_2().max_w(px(360.)).child(stack).children(emotes.iter().map(|e| {
+                    let mut lines = div().flex().flex_col().items_center().child(
+                        div().font_weight(FontWeight::SEMIBOLD).child(e.name.clone()),
+                    );
+                    lines = lines.child(div().text_color(c(pal().muted)).text_size(px(11.)).child(scope_label(e)));
+                    if let Some(owner) = &e.owner {
+                        lines = lines.child(div().text_color(c(pal().faint)).text_size(px(11.)).child(format!("by {owner}")));
+                    }
+                    lines
+                }))
+            }
+            TooltipContent::Badge(b) => panel
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1()
+                .child(crate::images::remote_image(b.preview_url.clone(), 54., 54., 4.))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(b.title.clone()))
+                .child(div().text_color(c(pal().muted)).text_size(px(11.)).child(format!("{} badge", b.provider.label()))),
+            TooltipContent::Image { url, caption } => {
+                let h = 220.0;
+                let w = crate::images::width_for(url, h, 16.0 / 9.0).min(400.0);
+                panel
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(crate::images::remote_image(url.clone(), w, h, 6.))
+                    .child(div().text_color(c(pal().muted)).max_w(px(w)).truncate().child(caption.clone()))
+            }
+            TooltipContent::Link(p) => {
+                let mut col = panel.flex().flex_col().gap_1().w(px(360.));
+                if let Some(thumb) = &p.thumbnail {
+                    col = col.child(crate::images::remote_image(thumb.clone(), 344., 194., 6.));
+                }
+                col = col.child(div().text_color(c(pal().muted)).text_size(px(11.)).child(p.site.clone()));
+                if let Some(t) = &p.title {
+                    col = col.child(div().font_weight(FontWeight::SEMIBOLD).line_clamp(3).child(t.clone()));
+                }
+                if let Some(a) = &p.author {
+                    col = col.child(div().text_color(c(pal().text_dim)).child(a.clone()));
+                }
+                if let Some(d) = &p.description {
+                    col = col.child(div().text_color(c(pal().text_dim)).line_clamp(4).child(d.clone()));
+                }
+                if !p.facts.is_empty() {
+                    col = col.child(div().text_color(c(pal().muted)).child(p.facts.join(" · ")));
+                }
+                col.child(div().text_color(c(pal().faint)).text_size(px(11.)).truncate().child(p.url.clone()))
+            }
+        }
+    }
+}
+
+/// A compact pill-shaped toggle used in dialogs and settings.
+pub fn pill(id: impl Into<gpui_kit::ElementId>, label: impl Into<SharedString>, active: bool) -> gpui_kit::Stateful<Div> {
+    div()
+        .id(id.into())
+        .px_2p5()
+        .py_1()
+        .rounded_full()
+        .text_size(px(12.))
+        .cursor_pointer()
+        .border_1()
+        .when(active, |d| d.bg(c(pal().accent_soft)).border_color(c(pal().accent)).text_color(c(pal().text)))
+        .when(!active, |d| d.bg(c(pal().elevated)).border_color(c(pal().border)).text_color(c(pal().text_dim)))
+        .hover(|s| s.bg(c(pal().elevated_2)))
+        .child(label.into())
+}
+
+/// Primary / secondary buttons.
+pub fn button(id: impl Into<gpui_kit::ElementId>, label: impl Into<SharedString>, primary: bool) -> gpui_kit::Stateful<Div> {
+    div()
+        .id(id.into())
+        .px_3()
+        .py(px(6.))
+        .rounded(px(6.))
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .when(primary, |d| d.bg(c(pal().accent)).text_color(c(pal().on_accent)).hover(|s| s.opacity(0.9)))
+        .when(!primary, |d| {
+            d.bg(c(pal().elevated_2)).text_color(c(pal().text)).border_1().border_color(c(pal().border)).hover(|s| s.bg(c(pal().border)))
+        })
+        .child(label.into())
+}
+
+pub fn icon_button(id: impl Into<gpui_kit::ElementId>, icon_name: &str, size: f32) -> gpui_kit::Stateful<Div> {
+    div()
+        .id(id.into())
+        .flex_none()
+        .p_1()
+        .rounded(px(5.))
+        .cursor_pointer()
+        .hover(|s| s.bg(c(pal().hover)))
+        .child(icon(icon_name, size, pal().muted))
+}

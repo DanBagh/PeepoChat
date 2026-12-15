@@ -1,0 +1,49 @@
+#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+
+mod assets;
+mod audio;
+mod auth;
+mod channel;
+mod config;
+mod embeds;
+mod emotes;
+mod images;
+mod model;
+mod platforms;
+mod rt;
+mod sister;
+mod tokenize;
+mod ui;
+
+use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::*;
+
+fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("peepochat=info")).init();
+    let _ = rt::runtime();
+    let _ = config::config();
+
+    gpui_kit::application().with_assets(assets::Assets).run(move |cx| {
+        gpui_kit::init(cx);
+        Theme::change(ThemeMode::Dark, None, cx);
+        ui::theme::init();
+        ui::theme::sync_kit(cx);
+        images::init(cx.svg_renderer());
+
+        let bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions { title: Some("PeepoChat".into()), ..gpui_kit::component::TitleBar::title_bar_options() }),
+            app_owns_titlebar_drag: true,
+            window_min_size: Some(size(px(300.), px(320.))),
+            ..Default::default()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| ui::Workspace::new(window, cx)))
+            .detach_and_log_err(cx);
+        cx.on_app_quit(|_| async {
+            config::save();
+        })
+        .detach();
+        cx.activate(true);
+    });
+}
