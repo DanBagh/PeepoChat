@@ -180,9 +180,13 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
             move |ev, window, cx| match &menu {
                 Some(open) => {
                     cx.stop_propagation();
+                    crate::ui::msg_menu::arm();
                     open(msg.clone(), ev.position, window, cx);
                 }
-                None => cx.write_to_clipboard(ClipboardItem::new_string(plain.clone())),
+                None => {
+                    crate::ui::msg_menu::arm();
+                    cx.write_to_clipboard(ClipboardItem::new_string(plain.clone()))
+                }
             }
         })
         .child(col);
@@ -355,10 +359,13 @@ pub fn render_emote_stack(
         let ow = w_of(o);
         el = el.child(div().absolute().inset_0().flex().justify_center().child(crate::images::remote_image(o.url.clone(), ow, h, 0.)));
     }
+    let clicked = all.clone();
     div()
         .id(id)
         .flex_none()
         .child(el)
+        // Remembered for the message menu the row opens right after.
+        .on_mouse_down(MouseButton::Right, move |_, _, _| crate::ui::msg_menu::emotes_clicked(clicked.clone()))
         .tooltip(move |_, cx| TooltipView::build(TooltipContent::Emotes(all.clone()), cx))
         .into_any_element()
 }
