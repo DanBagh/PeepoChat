@@ -27,8 +27,23 @@ Always go through `bun run`, which puts `wasm-opt` from node_modules on the PATH
 
 ## Deploy
 
-`wrangler.jsonc` serves `dist/` as static assets, and `worker.ts` answers
-`/api/*` (only the Kick token exchange so far). The code lives under
+`wrangler.jsonc` serves `dist/` as static assets, and the Worker in `worker/`
+answers `/api/*`:
+
+| Route | What for |
+| --- | --- |
+| `/api/auth/kick/token`, `/refresh` (`auth.ts`) | Kick sign-in, with the client secret the wasm never sees |
+| `/api/kick/*` (`kick.ts`) | kick.com's API (bot protection, no CORS): channel, videos, history, user cards, emotes and the chat server lookup. Only those exact paths, no query strings, small POST bodies, short edge caching |
+| `/api/preview?url=` (`proxy.ts`) | link previews: the page (512 KiB at most), with its final address in `X-Final-Url`; for a file only its size, in `X-Upstream-Length` |
+| `/api/image?url=` | images from hosts without CORS (BetterTTV's CDN, link thumbnails): images only, 20 MiB, cached a day |
+| `/api/media?url=` | audio that only plays on its own site (Vocaroo), streamed with Range requests |
+
+The fetching routes go through `safe_fetch.ts`. It allows only http(s) on the
+usual ports, resolves the host over DNS-over-HTTPS, and refuses private,
+loopback, link-local and other reserved addresses, checking again after every
+redirect. Requests are rate-limited per client (`ratelimits` in
+`wrangler.jsonc`), time out after 15 s, and answers are kept in the edge
+cache. `bun run typecheck` checks the Worker. The code lives under
 `pkg/<hash>/` and is cached for a year; `index.html` is always revalidated
 (see `_headers`). Workers allow 25 MiB per file, and the release wasm is well under that.
 
@@ -70,8 +85,11 @@ The desktop code is shared. Only what a browser can't do is split, with `cfg(tar
 | Icons | embedded | fetched from `/assets/icons/` on first use (copied there by `build.ts`) |
 | Sign-in (`src/auth.rs`, `auth::web`) | device code (Twitch), loopback redirect (Kick, YouTube) | a pop-up that redirects to `/auth/<platform>` (`auth.html`), which hands the result back over a `BroadcastChannel`. Twitch: implicit flow. Kick: code + PKCE, exchanged and refreshed by `worker.ts`. YouTube: not offered yet |
 | Tokens (`src/web/secrets.rs`) | OS credential store | stored with the config for now |
-| Audio (`src/web/audio.rs`) | rodio | stand-in that says "Not in the browser yet" |
-| Notifications, OBS detection, updater | OS | off (a page reload is the update) |
+| Kick API, link previews, images without CORS (`rt::kick_url`, `rt::page_url`, `rt::image_url`) | straight to the site, with a browser user agent | through the Worker's `/api/*` routes (see Deploy). No user agent is set: Firefox would turn that into a CORS preflight |
+| Audio (`src/web/audio.rs`) | rodio, after downloading the file | an `<audio>` element streaming it (Vocaroo through `/api/media`) |
+| Custom themes (`ui::theme::files`) | JSON files in the themes folder, reloaded when edited | `localStorage` entries (`peepochat/themes/<name>.json`); share them with Copy / Paste theme |
+| Notifications, OBS detection, updater | OS | off, and their settings hidden (a page reload is the update) |
+| YouTube, TikTok | yes | not offered: their pages send no CORS headers |
 | Links | `open` | `window.open` in a new tab |
 | Title bar | update button | also "Download for desktop" (the newest release's file for the visitor's OS, `src/web/download.rs`) and a GitHub link |
 | Right-click | the OS sends a right-button press | also a lone `contextmenu` (Ctrl+click on a Mac, long press), turned into one by `index.html` |
@@ -86,9 +104,10 @@ cargo check --target wasm32-unknown-unknown
 
 ## What works now
 
-Twitch chat (history, badges, 7TV/BTTV/FFZ emotes, replies, live messages over
-IRC on wss) with 7TV sister detection, and signing in to Twitch and Kick to
-send. The channel list and accounts are kept across reloads.
+Twitch and Kick chat (history, badges, 7TV/BTTV/FFZ emotes, replies, live
+messages) with sister detection, link previews, the inline audio player,
+custom themes, and signing in to Twitch and Kick to send. The channel list,
+accounts and themes are kept across reloads.
 
 ## Plan for the rest
 
@@ -118,10 +137,8 @@ the Worker (`wrangler secret put`), never in the wasm.
    - Tokens are in `localStorage` with the config. Better later: the Worker
      keeps refresh tokens in an HttpOnly cookie session, and the page only
      ever holds short-lived access tokens.
-3. **Kick.** The Pusher chat socket works from a page. kick.com's JSON API
-   doesn't send CORS headers and sits behind bot protection, so channel lookup,
-   history and sending go through a Worker proxy (`/api/kick/*`) limited to
-   the endpoints the app uses.
+3. **Kick.** Done for reading chat (see the table). Sending goes to
+   api.kick.com, which allows CORS; untested with a real account.
 4. **YouTube.** The Data API (`googleapis.com`) allows CORS, so polling live
    chat works directly. Resolving `@handle` pages and finding the live video
    scrape www.youtube.com, which doesn't allow CORS: move that to a Worker
@@ -129,20 +146,11 @@ the Worker (`wrangler secret put`), never in the wasm.
 5. **TikTok.** Its chat socket needs cookies and an Origin header that a page
    can't set. It would need the Worker to relay the socket (a Durable Object),
    so it comes last, if at all.
-6. **Link previews.** A Worker route (`/api/preview?url=…`) fetches the page
-   with the desktop's limits (size cap, timeout, a browser user agent), returns
-   the parsed metadata, and caches it. It must refuse private and loopback
-   addresses (SSRF) and rate-limit per client. Preview images from hosts
-   without CORS go through the same route (`/api/image?url=…`).
-7. **Audio.** Replace `src/web/audio.rs` with an `HTMLAudioElement` player:
-   play, pause, seek and position map straight onto the `AudioState` the UI
-   already draws. `<audio>` needs no CORS; the `media_url` lookups for sites
-   like voca.ro go through the preview route.
-8. **Settings storage.** The config and mentions already persist. Still to do:
-   custom themes (today they are files in a themes folder; keep them in
-   `localStorage` through `store.rs` with a list/delete API), notifications
-   through the Notification API (asked for from Settings), and hiding the
-   desktop-only settings (OBS detection, the themes folder, update channel).
+6. **Link previews, images, audio, themes.** Done (see the table).
+7. **Notifications.** Live notifications through the Notification API, asked
+   for from Settings.
+8. **Pop-outs.** The page has one window, so user cards, pop-out chats and
+   other windows need in-page versions, as Settings has.
 9. **Polish.** Preload the icons the first screen uses, since the kit's web
    loader only shows a fetched icon on the next repaint. Make the window title
    set `document.title`. Handle the page being hidden (throttle the animation
