@@ -1300,8 +1300,8 @@ impl Pane {
         let can_cycle = platforms.len() > 1;
         let signed_in = account.is_some();
 
-        // Platform switcher, only for merged chats.
-        let selector = (can_cycle && signed_in).then(|| {
+        // Platform switcher, only for merged chats. Shown even when you aren't signed in on the chosen platform, so you can switch back to one you are.
+        let selector = can_cycle.then(|| {
             div()
                 .id("send-platform")
                 .flex()
@@ -1394,13 +1394,16 @@ impl Pane {
         if !signed_in {
             // Greyed-out box: clicking it opens the sign-in menu, like the profile button.
             let label: SharedString = match send {
-                Some(pl) if !can_cycle => format!("Sign in to {} to chat", pl.label()).into(),
-                _ => "Sign in to chat".into(),
+                Some(pl) => format!("Sign in to {} to chat", pl.label()).into(),
+                None => "Sign in to chat".into(),
             };
             return col
                 .child(
+                    div().flex().items_center().gap_1p5().children(selector).child(
                     div()
                         .id("signin-to-chat")
+                        .flex_1()
+                        .min_w_0()
                         .flex()
                         .items_center()
                         .gap_2()
@@ -1416,6 +1419,7 @@ impl Pane {
                         .on_click(cx.listener(|_, ev: &gpui_kit::ClickEvent, _, cx| cx.emit(PaneEvent::SignIn(ev.position() - gpui_kit::point(px(0.), px(8.))))))
                         .child(icon("lock", 13., p.faint))
                         .child(div().flex_1().truncate().text_size(px(12.5)).text_color(c(p.faint)).child(label)),
+                    ),
                 )
                 .into_any_element();
         }
