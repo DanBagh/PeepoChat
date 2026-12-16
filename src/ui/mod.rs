@@ -103,6 +103,8 @@ pub struct Workspace {
     add_dialog: Option<(Entity<AddChannel>, Subscription)>,
     /// The settings window, while open.
     settings: Option<(gpui_kit::WeakEntity<SettingsPanel>, gpui_kit::AnyWindowHandle, Subscription)>,
+    /// Chats popped out into windows of their own.
+    popouts: Vec<(WeakEntity<Room>, gpui_kit::AnyWindowHandle, Subscription)>,
     /// Layout being renamed: (index, name input).
     renaming: Option<(Rename, Entity<InputState>, Subscription)>,
     /// Channel search popup input.
@@ -205,6 +207,7 @@ impl Workspace {
             focused: 0,
             add_dialog: None,
             settings: None,
+            popouts: Vec::new(),
             renaming: None,
             search: None,
             menu: None,
@@ -339,9 +342,66 @@ impl Workspace {
         self.persist(cx);
     }
 
+    /// Open a chat in a window of its own (or bring that window forward).
+    fn pop_out(&mut self, room_ix: usize, cx: &mut Context<Self>) {
+        let Some(room) = self.rooms.get(room_ix).cloned() else { return };
+        if self.focus_popout(&room, cx) {
+            return;
+        }
+        // One chat can't scroll in two places at once, so it leaves the main window.
+        for (p, _) in &self.panes {
+            if p.read(cx).room.as_ref() == Some(&room) {
+                p.update(cx, |p, cx| p.set_room(None, cx));
+            }
+        }
+        let name = room.read(cx).name.clone();
+        let size = gpui_kit::size(px(420.), px(720.));
+        let options = gpui_kit::WindowOptions {
+            window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(None, size, cx))),
+            window_min_size: Some(gpui_kit::size(px(260.), px(240.))),
+            titlebar: Some(gpui_kit::TitlebarOptions { title: Some(format!("{name} - PeepoChat").into()), ..TitleBar::title_bar_options() }),
+            ..TitleBar::window_options()
+        };
+        let weak = room.downgrade();
+        let title: SharedString = name.into();
+        let task = gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| {
+                let pane = cx.new(|cx| {
+                    let mut p = Pane::new(Some(room.clone()), window, cx);
+                    p.focused = true;
+                    p
+                });
+                Popout { pane, title }
+            })
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok((handle, view)) = task.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                let sub = cx.observe_release(&view, move |this, _, cx| {
+                    this.popouts.retain(|(_, h, _)| *h != handle);
+                    this.sync_active(cx);
+                    cx.notify();
+                });
+                this.popouts.push((weak, handle, sub));
+                this.sync_active(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Bring forward the window a chat is popped out into, if it is.
+    fn focus_popout(&self, room: &Entity<Room>, cx: &mut App) -> bool {
+        let Some((_, handle, _)) = self.popouts.iter().find(|(r, _, _)| r.upgrade().as_ref() == Some(room)) else { return false };
+        handle.update(cx, |_, window, _| window.activate_window()).is_ok()
+    }
+
     /// Show a room in the focused pane, or focus the pane already showing it.
     fn show_room(&mut self, room_ix: usize, cx: &mut Context<Self>) {
         let Some(room) = self.rooms.get(room_ix).cloned() else { return };
+        if self.focus_popout(&room, cx) {
+            return;
+        }
         // Picking a chat leaves the Mentions page.
         self.mentions_page = None;
         if let Some(i) = self.panes.iter().position(|(p, _)| p.read(cx).room.as_ref() == Some(&room)) {
@@ -419,7 +479,8 @@ impl Workspace {
 
     /// Rooms visible in any pane count as read.
     fn sync_active(&mut self, cx: &mut Context<Self>) {
-        let visible: Vec<Entity<Room>> = self.panes.iter().filter_map(|(p, _)| p.read(cx).room.clone()).collect();
+        let mut visible: Vec<Entity<Room>> = self.panes.iter().filter_map(|(p, _)| p.read(cx).room.clone()).collect();
+        visible.extend(self.popouts.iter().filter_map(|(r, _, _)| r.upgrade()));
         for room in &self.rooms {
             let on = visible.contains(room);
             room.update(cx, |r, _| {
@@ -1719,6 +1780,10 @@ impl Workspace {
                         this.show_room(ix, cx);
                     })));
                 }
+                body = body.child(row("rm-popout".into()).child(icon("external-link", 14., p.muted)).child("Pop out").on_click(cx.listener(move |this, _, _, cx| {
+                    close(this);
+                    this.pop_out(ix, cx);
+                })));
                 if !shown && others_open {
                     body = body.child(row("rm-split".into()).child(icon("columns-2", 14., p.muted)).child("Open side by side").on_click(cx.listener(
                         move |this, _, window, cx| {
@@ -2406,5 +2471,42 @@ pub fn compact_number(n: u64) -> String {
         0..=999 => n.to_string(),
         1_000..=999_999 => format!("{:.1}K", n as f64 / 1_000.0).replace(".0K", "K"),
         _ => format!("{:.1}M", n as f64 / 1_000_000.0).replace(".0M", "M"),
+    }
+}
+
+/// A chat in a window of its own.
+struct Popout {
+    pane: Entity<Pane>,
+    title: SharedString,
+}
+
+impl Render for Popout {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal();
+        let l = lay();
+        let t = th();
+        let titlebar = TitleBar::new()
+            .h(px(32.))
+            .when(!cfg!(target_os = "macos"), |t| t.pl(px(12.)))
+            .bg(c(p.panel))
+            .border_color(c(p.border_soft))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(gpui_kit::img("logo.png").size(px(16.)).flex_none())
+                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c(p.muted)).child(self.title.clone())),
+            );
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(c(p.bg))
+            .text_color(c(p.text))
+            .text_size(px(l.ui_font_size))
+            .font_family(SharedString::from(t.fonts.ui.clone()))
+            .child(titlebar)
+            .child(div().flex().flex_1().min_h_0().child(self.pane.clone()))
     }
 }
