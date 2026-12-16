@@ -363,7 +363,7 @@ impl SettingsPanel {
                                     .child(div().flex().items_center().gap_2().child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.5)).child(a.display_name.clone())).when(active && several, |d| {
                                         d.child(div().px_1p5().rounded(px(4.)).bg(c(p.accent_soft)).text_color(c(p.accent)).text_size(px(10.5)).child("CHATTING AS"))
                                     }))
-                                    .child(div().text_size(px(11.5)).text_color(c(p.muted)).child(format!("{} · @{}", a.platform.label(), a.login))),
+                                    .child(div().text_size(px(11.5)).text_color(c(p.muted)).child(format!("{} · @{}", a.platform.label(), a.login.trim_start_matches('@')))),
                             )
                             .when(!active, |d| {
                                 d.child(button(SharedString::from(format!("use-{}-{}", platform.label(), uid)), "Chat as this account", false).on_click(cx.listener(move |_, _, _, cx| {
