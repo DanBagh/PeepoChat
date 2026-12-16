@@ -2005,8 +2005,16 @@ impl Workspace {
                     body = body.child(
                         row(format!("rm-ch-{}-{}", info.platform.label(), info.id).into())
                             .child(platform_glyph(info.platform, 14.))
-                            .child(div().flex_1().min_w_0().truncate().child(info.display_name.clone()))
-                            .when(info.live.is_some(), |d| d.child(div().size(px(6.)).rounded_full().bg(c(p.live))))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(div().min_w_0().truncate().child(info.display_name.clone()))
+                                    .when(info.live.is_some(), |d| d.child(div().flex_none().size(px(6.)).rounded_full().bg(c(p.live)))),
+                            )
                             .child(icon("external-link", 12., p.faint))
                             .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(format!("Open on {}", info.platform.label()).into()), cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -2167,9 +2175,17 @@ impl Workspace {
                         row(format!("search-{ix}").into())
                             .when(n == 0 && !query.is_empty(), |d| d.bg(c(p.hover)))
                             .child(room_avatar(&url, &r.name, 20.))
-                            .child(div().flex_1().min_w_0().truncate().child(r.name.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(div().min_w_0().truncate().child(r.name.clone()))
+                                    .when(r.is_live(), |d| d.child(div().flex_none().size(px(6.)).rounded_full().bg(c(p.live)))),
+                            )
                             .children(r.platforms().into_iter().map(|pl| platform_glyph(pl, 12.)))
-                            .when(r.is_live(), |d| d.child(div().size(px(6.)).rounded_full().bg(c(p.live))))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.close_search();
                                 this.show_room(ix, cx);
