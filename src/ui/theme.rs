@@ -434,7 +434,8 @@ fn merge(base: &mut Value, over: Value) {
 /// Parse a theme document. `"base"` picks the theme it extends (default:
 /// PeepoChat Dark, or Daylight when `"light": true`).
 pub fn parse(json: &str) -> anyhow::Result<Theme> {
-    let over: Value = serde_json::from_str(json)?;
+    // Notepad and PowerShell can save files with a byte-order mark, which JSON parsers reject.
+    let over: Value = serde_json::from_str(json.trim_start_matches('\u{feff}'))?;
     let base_name = over.get("base").and_then(Value::as_str).map(str::to_string).unwrap_or_else(|| {
         if over.get("light").and_then(Value::as_bool) == Some(true) { "Daylight".into() } else { DEFAULT_THEME.into() }
     });
@@ -452,7 +453,14 @@ pub fn parse(json: &str) -> anyhow::Result<Theme> {
 }
 
 fn load_file(path: &Path) -> anyhow::Result<Theme> {
-    parse(&std::fs::read_to_string(path)?)
+    let json = std::fs::read_to_string(path)?;
+    let mut t = parse(&json)?;
+    // A custom theme's own author and description only, not the ones of the theme it builds on.
+    let own: Value = serde_json::from_str(json.trim_start_matches('\u{feff}'))?;
+    let field = |k: &str| own.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    t.author = field("author");
+    t.description = field("description");
+    Ok(t)
 }
 
 fn mtime(path: &Path) -> Option<SystemTime> {

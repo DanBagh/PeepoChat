@@ -80,6 +80,8 @@ pub struct SettingsPanel {
     account_words: HashMap<(Platform, String), Entity<InputState>>,
     /// Result of the last theme action, shown under the theme list.
     theme_note: Option<(bool, String)>,
+    /// Custom theme whose delete button was pressed once (press again to delete).
+    confirm_delete: Option<String>,
     editor: Option<(Entity<ThemeEditor>, Subscription)>,
     login_state: Option<(Platform, LoginState)>,
     /// One pattern box per highlight rule (rebuilt when rules are added or removed).
@@ -131,6 +133,7 @@ impl SettingsPanel {
             mention_words,
             account_words: HashMap::new(),
             theme_note: None,
+            confirm_delete: None,
             editor: None,
             login_state: None,
             hl_inputs: Vec::new(),
@@ -498,7 +501,44 @@ impl SettingsPanel {
                             .child(div().truncate().text_size(px(13.)).text_color(c(p.text)).child(entry.name.clone()))
                             .when(!sub.is_empty(), |d| d.child(div().truncate().text_size(px(11.)).text_color(c(p.muted)).child(sub))),
                     )
-                    .when(selected, |d| d.child(icon("check", 15., p.accent))),
+                    .when(selected, |d| d.child(icon("check", 15., p.accent)))
+                    .when_some(entry.path.clone(), |d, path| {
+                        // Custom themes (files in the themes folder) can be deleted: first press asks, second deletes.
+                        let confirming = self.confirm_delete.as_deref() == Some(entry.name.as_str());
+                        let (tname, tname2) = (entry.name.clone(), entry.name.clone());
+                        d.on_mouse_down(gpui_kit::MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                            this.confirm_delete = Some(tname2.clone());
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .id(("theme-del", i))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .px_1p5()
+                                .h(px(24.))
+                                .rounded(px(5.))
+                                .text_size(px(11.5))
+                                .text_color(c(p.danger))
+                                .when(confirming, |d| d.bg(c(p.danger)).text_color(c(p.on_accent)))
+                                .when(!confirming, |d| d.hover(|s| s.bg(c(p.hover))))
+                                .tooltip(|_, cx| crate::ui::widgets::TooltipView::build(crate::ui::widgets::TooltipContent::Text("Delete this theme".into()), cx))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if this.confirm_delete.as_deref() != Some(tname.as_str()) {
+                                        this.confirm_delete = Some(tname.clone());
+                                    } else {
+                                        this.confirm_delete = None;
+                                        this.delete_theme(&tname, &path, cx);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(icon("trash", 13., if confirming { p.on_accent } else { p.danger }))
+                                .when(confirming, |d| d.child("Delete?")),
+                        )
+                    }),
             );
         }
         let theme_note = self.theme_note.clone();
@@ -539,6 +579,20 @@ impl SettingsPanel {
             .when_some(theme_note, |d, (ok, text)| d.child(div().text_size(px(12.)).text_color(if ok { c(p.muted) } else { c(p.danger) }).child(text)))
             .child(note("Themes are JSON files in the themes folder covering colours, fonts and spacing; edits to a file there show up live. A theme can start with \"base\": \"Classic Compact\" and list only what it changes."))
             .into_any_element()
+    }
+
+    /// Delete a custom theme's file; if it was in use, switch to the System theme.
+    fn delete_theme(&mut self, name: &str, path: &std::path::Path, cx: &mut Context<Self>) {
+        match std::fs::remove_file(path) {
+            Ok(()) => {
+                self.theme_note = Some((true, format!("Deleted {name}.")));
+                if config::config().read().settings.theme == name {
+                    self.set_theme(crate::ui::theme::SYSTEM_THEME.to_string(), cx);
+                }
+            }
+            Err(e) => self.theme_note = Some((false, format!("Could not delete {name}: {e}"))),
+        }
+        cx.notify();
     }
 
     fn page_chat(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -815,6 +869,8 @@ impl Render for SettingsPanel {
 
         div()
             .id("settings-window")
+            // Clicking anywhere first lets go of the focused text box; a click on a box focuses it again right after, so clicking empty space leaves nothing focused.
+            .capture_any_mouse_down(|_, window, cx| window.blur(cx))
             .size_full()
             .flex()
             .flex_col()
