@@ -358,11 +358,12 @@ fn render_name(author: &Author, ix: usize, is_action: bool, ctx: &RowCtx) -> Any
             if shadows.is_empty() {
                 main.into_any_element()
             } else {
-                let mut wrap = div().relative();
+                // No wrapping: an offset copy is a little narrower than the name's box and would push its last letter onto a new line.
+                let mut wrap = div().relative().whitespace_nowrap();
                 for sh in shadows {
                     // A small blur reads as a fainter shadow.
                     let color = gpui_kit::Rgba { a: sh.color.a * if sh.radius > 0. { 0.7 } else { 1.0 }, ..sh.color };
-                    wrap = wrap.child(div().absolute().left(px(sh.x)).top(px(sh.y)).text_color(gpui_kit::Hsla::from(color)).child(name.clone()));
+                    wrap = wrap.child(div().absolute().left(px(sh.x)).top(px(sh.y)).whitespace_nowrap().text_color(gpui_kit::Hsla::from(color)).child(name.clone()));
                 }
                 wrap.child(div().relative().child(main)).into_any_element()
             }
