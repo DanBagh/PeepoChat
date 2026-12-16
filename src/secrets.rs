@@ -1,4 +1,6 @@
 //! Account tokens live in the OS credential store (Windows Credential Manager, the macOS keychain) instead of config.json. Elsewhere, or if the store refuses, they stay in the config file as before.
+//!
+//! Windows keeps one entry per account (an entry holds at most 2560 bytes). macOS keeps every account in one keychain item, because each item asks for the keychain password separately whenever the app's signature changes; older per-account items are moved into it.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -17,22 +19,38 @@ struct Tokens {
     refresh_token: Option<String>,
 }
 
-/// What was last written for each entry, so saving the config doesn't rewrite unchanged tokens.
-fn written() -> &'static Mutex<HashMap<String, Tokens>> {
-    static W: OnceLock<Mutex<HashMap<String, Tokens>>> = OnceLock::new();
-    W.get_or_init(Default::default)
+#[derive(Default)]
+struct State {
+    /// What was last written for each account, so saving the config doesn't rewrite unchanged tokens.
+    written: HashMap<String, Tokens>,
+    /// Per-account entries still to delete once their tokens are safely stored elsewhere (macOS migration).
+    legacy: Vec<String>,
+    /// The keychain item exists but couldn't be read (e.g. access denied): don't overwrite it this session.
+    blocked: bool,
+}
+
+fn state() -> &'static Mutex<State> {
+    static S: OnceLock<Mutex<State>> = OnceLock::new();
+    S.get_or_init(Default::default)
 }
 
 pub fn supported() -> bool {
     cfg!(any(windows, target_os = "macos"))
 }
 
-/// One entry per account. Test profiles (PEEPOCHAT_CONFIG_DIR) get their own entries so they never touch the real ones.
+const SHARED: bool = cfg!(target_os = "macos");
+
+/// One key per account. Test profiles (PEEPOCHAT_CONFIG_DIR) get their own keys so they never touch the real ones.
 fn key(platform: &str, user_id: &str) -> String {
     match std::env::var("PEEPOCHAT_CONFIG_DIR").ok().filter(|d| !d.is_empty()) {
         Some(dir) => format!("{platform}:{user_id}@{dir}"),
         None => format!("{platform}:{user_id}"),
     }
+}
+
+/// The macOS keychain item holding every account.
+fn shared_key() -> String {
+    key("accounts", "all")
 }
 
 fn platform_name(a: &Account) -> String {
@@ -43,24 +61,77 @@ fn entry(k: &str) -> keyring::Result<keyring::Entry> {
     keyring::Entry::new(SERVICE, k)
 }
 
+fn read(k: &str) -> keyring::Result<String> {
+    entry(k).and_then(|e| e.get_password())
+}
+
+fn write(k: &str, value: &impl Serialize) -> keyring::Result<()> {
+    let json = serde_json::to_string(value).map_err(|e| keyring::Error::PlatformFailure(Box::new(e)))?;
+    entry(k).and_then(|e| e.set_password(&json))
+}
+
+fn delete(k: &str) -> keyring::Result<()> {
+    match entry(k).and_then(|e| e.delete_credential()) {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 /// Fill in tokens from the credential store for accounts whose tokens aren't in the config file.
 pub fn load(accounts: &mut [Account]) {
     if !supported() {
         return;
     }
+    let mut st = state().lock();
+    let mut shared: HashMap<String, Tokens> = HashMap::new();
+    if SHARED && accounts.iter().any(|a| a.access_token.is_empty()) {
+        match read(&shared_key()) {
+            Ok(json) => match serde_json::from_str(&json) {
+                Ok(map) => shared = map,
+                Err(err) => log::warn!("stored tokens are unreadable: {err}"),
+            },
+            Err(keyring::Error::NoEntry) => {}
+            Err(err) => {
+                log::warn!("could not read stored tokens: {err}");
+                st.blocked = true;
+                return;
+            }
+        }
+    }
     for a in accounts.iter_mut().filter(|a| a.access_token.is_empty()) {
         let k = key(&platform_name(a), &a.user_id);
-        match entry(&k).and_then(|e| e.get_password()) {
-            Ok(json) => match serde_json::from_str::<Tokens>(&json) {
-                Ok(t) => {
-                    a.access_token = t.access_token.clone();
-                    a.refresh_token = t.refresh_token.clone();
-                    written().lock().insert(k, t);
+        let found = match shared.remove(&k) {
+            Some(t) => Some(t),
+            None => match read(&k) {
+                Ok(json) => match serde_json::from_str::<Tokens>(&json) {
+                    Ok(t) => {
+                        if SHARED {
+                            st.legacy.push(k.clone());
+                        }
+                        Some(t)
+                    }
+                    Err(err) => {
+                        log::warn!("stored tokens for {} are unreadable: {err}", a.login);
+                        None
+                    }
+                },
+                Err(keyring::Error::NoEntry) => {
+                    log::warn!("no stored tokens for {} ({}); sign in again", a.login, platform_name(a));
+                    None
                 }
-                Err(err) => log::warn!("stored tokens for {} are unreadable: {err}", a.login),
+                Err(err) => {
+                    log::warn!("could not read stored tokens for {}: {err}", a.login);
+                    None
+                }
             },
-            Err(keyring::Error::NoEntry) => log::warn!("no stored tokens for {} ({}); sign in again", a.login, platform_name(a)),
-            Err(err) => log::warn!("could not read stored tokens for {}: {err}", a.login),
+        };
+        if let Some(t) = found {
+            a.access_token = t.access_token.clone();
+            a.refresh_token = t.refresh_token.clone();
+            // Migrated tokens aren't in the shared item yet, so leave them out to have the next save write it.
+            if !st.legacy.contains(&k) {
+                st.written.insert(k, t);
+            }
         }
     }
 }
@@ -70,36 +141,63 @@ pub fn store(accounts: &mut [Account]) {
     if !supported() {
         return;
     }
-    let mut written = written().lock();
-    let mut live = Vec::new();
-    for a in accounts.iter_mut() {
-        if a.access_token.is_empty() {
-            continue;
-        }
-        let k = key(&platform_name(a), &a.user_id);
-        live.push(k.clone());
+    let mut st = state().lock();
+    let mut live: HashMap<String, Tokens> = HashMap::new();
+    for a in accounts.iter().filter(|a| !a.access_token.is_empty()) {
         let t = Tokens { access_token: a.access_token.clone(), refresh_token: a.refresh_token.clone() };
-        if written.get(&k) != Some(&t) {
-            let res = serde_json::to_string(&t).map_err(|e| keyring::Error::PlatformFailure(Box::new(e))).and_then(|json| entry(&k).and_then(|e| e.set_password(&json)));
-            match res {
+        live.insert(key(&platform_name(a), &a.user_id), t);
+    }
+    if SHARED {
+        if st.blocked {
+            // Writing now would replace the unread item with only some accounts; tokens stay in memory and config.json.
+            return;
+        }
+        if live != st.written || !st.legacy.is_empty() {
+            let res = if live.is_empty() { delete(&shared_key()) } else { write(&shared_key(), &live) };
+            if let Err(err) = res {
+                log::warn!("could not store tokens in the keychain, keeping them in config.json: {err}");
+                return;
+            }
+            st.written = live;
+            for k in std::mem::take(&mut st.legacy) {
+                if let Err(err) = delete(&k) {
+                    log::warn!("could not delete old stored tokens: {err}");
+                }
+            }
+        }
+        for a in accounts.iter_mut() {
+            a.access_token.clear();
+            a.refresh_token = None;
+        }
+        return;
+    }
+    let mut stored = Vec::new();
+    for (k, t) in &live {
+        if st.written.get(k) != Some(t) {
+            match write(k, t) {
                 Ok(()) => {
-                    written.insert(k, t);
+                    st.written.insert(k.clone(), t.clone());
                 }
                 Err(err) => {
-                    log::warn!("could not store tokens for {} in the credential store, keeping them in config.json: {err}", a.login);
+                    log::warn!("could not store tokens in the credential store, keeping them in config.json: {err}");
                     continue;
                 }
             }
         }
-        a.access_token.clear();
-        a.refresh_token = None;
+        stored.push(k.clone());
+    }
+    for a in accounts.iter_mut() {
+        if stored.contains(&key(&platform_name(a), &a.user_id)) {
+            a.access_token.clear();
+            a.refresh_token = None;
+        }
     }
     // Signed out: remove their tokens too.
-    let gone: Vec<String> = written.keys().filter(|k| !live.contains(k)).cloned().collect();
+    let gone: Vec<String> = st.written.keys().filter(|k| !live.contains_key(*k)).cloned().collect();
     for k in gone {
-        match entry(&k).and_then(|e| e.delete_credential()) {
-            Ok(()) | Err(keyring::Error::NoEntry) => {
-                written.remove(&k);
+        match delete(&k) {
+            Ok(()) => {
+                st.written.remove(&k);
             }
             Err(err) => log::warn!("could not delete stored tokens: {err}"),
         }
