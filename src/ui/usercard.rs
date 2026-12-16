@@ -372,7 +372,17 @@ impl UserCard {
                 }))
                 .child(widgets::button("uc-open", format!("Open on {}", author.platform.label()), false).on_click(move |_, _, _| {
                     let _ = open::that(&channel_url);
-                })),
+                }))
+                .child({
+                    let login = author.login.clone();
+                    let ignored = crate::highlights::is_user_ignored(&login);
+                    widgets::button("uc-ignore", if ignored { "Unignore" } else { "Ignore" }, false)
+                        .tooltip(move |_, cx| widgets::TooltipView::build(widgets::TooltipContent::Text(if ignored { "Show this chatter's new messages again".into() } else { "Hide this chatter's messages from now on, in every chat".into() }), cx))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            crate::highlights::set_user_ignored(&login, !ignored);
+                            cx.notify();
+                        }))
+                }),
         );
         if can_mod {
             let tile = |id: SharedString, label: String, tip: String, action: ModAction, danger: bool, cx: &mut Context<Self>| {

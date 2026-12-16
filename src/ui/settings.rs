@@ -27,11 +27,13 @@ pub enum Page {
     Appearance,
     Chat,
     Mentions,
+    Highlights,
+    Ignored,
     SevenTv,
 }
 
 impl Page {
-    const ALL: [Page; 5] = [Page::Accounts, Page::Appearance, Page::Chat, Page::Mentions, Page::SevenTv];
+    const ALL: [Page; 7] = [Page::Accounts, Page::Appearance, Page::Chat, Page::Mentions, Page::Highlights, Page::Ignored, Page::SevenTv];
 
     fn label(self) -> &'static str {
         match self {
@@ -39,6 +41,8 @@ impl Page {
             Page::Appearance => "Appearance",
             Page::Chat => "Chat",
             Page::Mentions => "Mentions",
+            Page::Highlights => "Highlights",
+            Page::Ignored => "Ignored",
             Page::SevenTv => "7TV",
         }
     }
@@ -49,6 +53,8 @@ impl Page {
             Page::Appearance => "palette",
             Page::Chat => "message-square",
             Page::Mentions => "at-sign",
+            Page::Highlights => "highlighter",
+            Page::Ignored => "eye-off",
             Page::SevenTv => "sparkles",
         }
     }
@@ -76,6 +82,11 @@ pub struct SettingsPanel {
     theme_note: Option<(bool, String)>,
     editor: Option<(Entity<ThemeEditor>, Subscription)>,
     login_state: Option<(Platform, LoginState)>,
+    /// One pattern box per highlight rule (rebuilt when rules are added or removed).
+    hl_inputs: Vec<Entity<InputState>>,
+    hl_subs: Vec<Subscription>,
+    ignored_users: Entity<InputState>,
+    ignored_phrases: Entity<InputState>,
     _subs: Vec<Subscription>,
     _task: Option<Task<()>>,
 }
@@ -102,7 +113,33 @@ impl SettingsPanel {
                 this.save_inputs(cx);
             }
         }));
-        let mut this = Self { page, mention_words, account_words: HashMap::new(), theme_note: None, editor: None, login_state: None, _subs: subs, _task: None };
+        let (users, phrases) = {
+            let s = &config::config().read().settings;
+            (s.ignored_users.join(", "), s.ignored_phrases.join(", "))
+        };
+        let ignored_users = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. nightbot, streamelements").default_value(users));
+        let ignored_phrases = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. spoiler, !gamble").default_value(phrases));
+        for input in [&ignored_users, &ignored_phrases] {
+            subs.push(cx.subscribe(input, |this, _, ev: &InputEvent, cx| {
+                if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. } | InputEvent::Change) {
+                    this.save_inputs(cx);
+                }
+            }));
+        }
+        let mut this = Self {
+            page,
+            mention_words,
+            account_words: HashMap::new(),
+            theme_note: None,
+            editor: None,
+            login_state: None,
+            hl_inputs: Vec::new(),
+            hl_subs: Vec::new(),
+            ignored_users,
+            ignored_phrases,
+            _subs: subs,
+            _task: None,
+        };
         if let Some(p) = login {
             this.login(p, cx);
         }
@@ -118,9 +155,16 @@ impl SettingsPanel {
     fn save_inputs(&self, cx: &mut Context<Self>) {
         let words = split_words(&self.mention_words.read(cx).value());
         let per_account: Vec<((Platform, String), Vec<String>)> = self.account_words.iter().map(|(k, i)| (k.clone(), split_words(&i.read(cx).value()))).collect();
+        let ignored_users = split_words(&self.ignored_users.read(cx).value());
+        let ignored_phrases: Vec<String> = self.ignored_phrases.read(cx).value().split(',').map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect();
         {
             let mut cfg = config::config().write();
             cfg.settings.mention_words = words;
+            if cfg.settings.ignored_users != ignored_users || cfg.settings.ignored_phrases != ignored_phrases {
+                cfg.settings.ignored_users = ignored_users;
+                cfg.settings.ignored_phrases = ignored_phrases;
+                crate::highlights::changed();
+            }
             for ((platform, id), words) in per_account {
                 if let Some(a) = cfg.accounts.list.iter_mut().find(|a| a.platform == platform && a.user_id == id) {
                     a.mention_words = words;
@@ -513,6 +557,175 @@ impl SettingsPanel {
             .child(note("Your account names count automatically, but only on their own platform: your Twitch name isn't a mention in a Kick chat. Each account can have its own extra words on the Accounts page."))
     }
 
+    /// Change highlight rule `ix` and apply it everywhere.
+    fn edit_rule(ix: usize, f: impl FnOnce(&mut crate::highlights::HighlightRule), cx: &mut App) {
+        if let Some(r) = config::config().write().settings.highlights.get_mut(ix) {
+            f(r);
+        }
+        config::save();
+        crate::highlights::changed();
+        cx.refresh_windows();
+    }
+
+    fn page_highlights(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::highlights::{COLORS, HighlightRule};
+        let p = pal();
+        let rules = config::config().read().settings.highlights.clone();
+        if self.hl_inputs.len() != rules.len() {
+            self.hl_subs.clear();
+            self.hl_inputs = rules
+                .iter()
+                .enumerate()
+                .map(|(ix, r)| {
+                    let input = cx.new(|cx| InputState::new(window, cx).placeholder(if r.user { "Chatter name" } else { "Word or phrase" }).default_value(r.pattern.clone()));
+                    self.hl_subs.push(cx.subscribe(&input, move |_, input, ev: &InputEvent, cx| {
+                        if matches!(ev, InputEvent::Change) {
+                            let v = input.read(cx).value().to_string();
+                            Self::edit_rule(ix, |r| r.pattern = v, cx);
+                        }
+                    }));
+                    input
+                })
+                .collect();
+        }
+        let chip = |id: (&'static str, usize), label: &'static str, ico: &'static str, on: bool, tip: &'static str| {
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .h(px(26.))
+                .px_2()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_size(px(11.5))
+                .border_1()
+                .border_color(c(if on { p.accent } else { p.border_soft }))
+                .bg(c(if on { p.accent_soft } else { p.bg }))
+                .text_color(c(if on { p.text } else { p.muted }))
+                .hover(|s| s.border_color(c(p.accent)))
+                .tooltip(move |_, cx| crate::ui::widgets::TooltipView::build(crate::ui::widgets::TooltipContent::Text(tip.into()), cx))
+                .child(icon(ico, 12., if on { p.accent } else { p.muted }))
+                .when(!label.is_empty(), |d| d.child(label))
+        };
+        let mut list = div().flex().flex_col().gap_2();
+        for (ix, r) in rules.iter().enumerate() {
+            let Some(input) = self.hl_inputs.get(ix) else { continue };
+            let valid = crate::highlights::is_valid(r);
+            let mut colors = div().flex().items_center().gap_1();
+            let swatch = |id: usize, color: Option<&'static str>, current: &Option<String>| {
+                let on = current.as_deref() == color;
+                let fill = color.and_then(crate::ui::theme::hex::parse).unwrap_or(p.mention_bar);
+                div()
+                    .id(("hl-color", ix * 16 + id))
+                    .size(px(18.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(c(fill))
+                    .border_2()
+                    .border_color(c(if on { p.text } else { p.elevated }))
+                    .on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.color = color.map(str::to_string), cx))
+            };
+            colors = colors.child(swatch(0, None, &r.color).tooltip(|_, cx| crate::ui::widgets::TooltipView::build(crate::ui::widgets::TooltipContent::Text("Mention colours".into()), cx)));
+            for (i, col) in COLORS.iter().enumerate() {
+                colors = colors.child(swatch(i + 1, Some(col), &r.color));
+            }
+            list = list.child(
+                card()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .when(!r.enabled, |d| d.opacity(0.6))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(chip(("hl-kind", ix), if r.user { "Chatter" } else { "Text" }, if r.user { "user" } else { "message-square" }, false, "Match the message text or the chatter's name. Click to switch.").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.user = !r.user, cx)))
+                            .child(div().flex_1().min_w_0().child(Input::new(input)))
+                            .child(crate::ui::widgets::icon_button(("hl-del", ix), "x", 14.).tooltip(|_, cx| crate::ui::widgets::TooltipView::build(crate::ui::widgets::TooltipContent::Text("Delete this highlight".into()), cx)).on_click(cx.listener(move |this, _, _, cx| {
+                                {
+                                    let mut cfg = config::config().write();
+                                    if ix < cfg.settings.highlights.len() {
+                                        cfg.settings.highlights.remove(ix);
+                                    }
+                                }
+                                config::save();
+                                crate::highlights::changed();
+                                this.hl_inputs.clear();
+                                cx.refresh_windows();
+                            }))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1p5()
+                            .child(chip(("hl-on", ix), if r.enabled { "On" } else { "Off" }, "power", r.enabled, "Turn this highlight on or off").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.enabled = !r.enabled, cx)))
+                            .child(chip(("hl-re", ix), "Regex", "regex", r.regex, "Treat the pattern as a regular expression").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.regex = !r.regex, cx)))
+                            .child(chip(("hl-case", ix), "Match case", "case-sensitive", r.case_sensitive, "Only match the same upper and lower case").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.case_sensitive = !r.case_sensitive, cx)))
+                            .child(chip(("hl-mention", ix), "Mention", "at-sign", r.mention, "Also count as a mention: the Mentions page and the sidebar badge").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.mention = !r.mention, cx)))
+                            .child(div().flex_1())
+                            .child(colors),
+                    )
+                    .when(!valid, |d| d.child(div().text_size(px(11.5)).text_color(c(p.danger)).child("This isn't a valid regular expression, so it's skipped."))),
+            );
+        }
+        let add = |kind_user: bool| {
+            move |this: &mut Self, _: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                config::config().write().settings.highlights.push(HighlightRule { user: kind_user, ..Default::default() });
+                config::save();
+                this.hl_inputs.clear();
+                cx.notify();
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(page_title("Highlights", "Colour messages that contain a word or phrase, or that come from certain chatters. The first matching rule wins; your own mentions always use the mention colours."))
+            .when(rules.is_empty(), |d| d.child(note("No highlights yet.")))
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(button("hl-add-text", "Add phrase", true).on_click(cx.listener(add(false))))
+                    .child(button("hl-add-user", "Add chatter", false).on_click(cx.listener(add(true)))),
+            )
+            .child(note("Phrases match whole words (\"gg\" doesn't match \"eggs\") and ignore case unless Match case is on. With Regex on, the pattern is used as written."))
+    }
+
+    fn page_ignored(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let _ = cx;
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(page_title("Ignored", "Hide messages from some chatters, or that contain some words. They're dropped as they arrive, so they don't show anywhere."))
+            .child(
+                card()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(div().text_size(px(13.)).child("Ignored chatters"))
+                    .child(div().text_size(px(12.)).text_color(c(pal().muted)).child("Names on any platform, separated by commas. You can also ignore someone from their user card."))
+                    .child(Input::new(&self.ignored_users)),
+            )
+            .child(
+                card()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(div().text_size(px(13.)).child("Ignored phrases"))
+                    .child(div().text_size(px(12.)).text_color(c(pal().muted)).child("Messages containing any of these are hidden, whatever the case. Separate them with commas."))
+                    .child(Input::new(&self.ignored_phrases)),
+            )
+            .child(note("Changes apply to new messages; ones already in chat stay until they scroll away."))
+    }
+
     fn page_seventv(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let s = config::config().read().settings.clone();
         div()
@@ -566,6 +779,8 @@ impl Render for SettingsPanel {
             Page::Appearance => self.page_appearance(window, cx),
             Page::Chat => self.page_chat(cx).into_any_element(),
             Page::Mentions => self.page_mentions(cx).into_any_element(),
+            Page::Highlights => self.page_highlights(window, cx).into_any_element(),
+            Page::Ignored => self.page_ignored(cx).into_any_element(),
             Page::SevenTv => self.page_seventv(cx).into_any_element(),
         };
         let body = if editing {

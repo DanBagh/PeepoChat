@@ -326,7 +326,12 @@ impl Room {
     }
 
     fn push(&mut self, msg: Arc<ChatMessage>) {
-        if msg.mentions_me && !msg.historical {
+        if crate::highlights::ignored(&msg) {
+            return;
+        }
+        // A highlight rule can make a message count as a mention too.
+        let mention = msg.mentions_me || (msg.author.is_some() && crate::highlights::check(&msg).is_some_and(|h| h.mention));
+        if mention && !msg.historical {
             let name = self.channels.iter().find(|c| c.key == msg.channel).map(|c| c.info().display_name.clone()).unwrap_or_else(|| self.name.clone());
             if let Some(m) = crate::mentions::Mention::from_message(&msg, &name) {
                 crate::mentions::record(m);
@@ -334,7 +339,7 @@ impl Room {
         }
         if !self.is_active && msg.author.is_some() {
             self.unread += 1;
-            if msg.mentions_me {
+            if mention {
                 self.unread_mention = true;
             }
         }
@@ -353,7 +358,7 @@ impl Room {
     /// Merge loaded history into the timeline, skipping messages already shown.
     fn insert_history(&mut self, history: Vec<Arc<ChatMessage>>, cx: &mut Context<Self>) {
         let seen: std::collections::HashSet<&str> = self.messages.iter().filter(|m| !m.id.is_empty()).map(|m| m.id.as_str()).collect();
-        let fresh: Vec<Arc<ChatMessage>> = history.into_iter().filter(|m| m.id.is_empty() || !seen.contains(m.id.as_str())).collect();
+        let fresh: Vec<Arc<ChatMessage>> = history.into_iter().filter(|m| (m.id.is_empty() || !seen.contains(m.id.as_str())) && !crate::highlights::ignored(m)).collect();
         if fresh.is_empty() {
             return;
         }

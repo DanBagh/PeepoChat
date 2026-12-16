@@ -7,6 +7,7 @@ mod channel;
 mod config;
 mod embeds;
 mod emotes;
+mod highlights;
 mod images;
 mod mentions;
 mod model;

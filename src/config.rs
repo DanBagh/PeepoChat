@@ -85,6 +85,12 @@ pub struct Settings {
     pub pane_weights: Vec<f32>,
     /// Words that count as mentioning you in every chat, on any platform (credited to the active account there). Per-account words are on each account.
     pub mention_words: Vec<String>,
+    /// Messages to colour (and optionally count as mentions).
+    pub highlights: Vec<crate::highlights::HighlightRule>,
+    /// Chatters whose messages are hidden.
+    pub ignored_users: Vec<String>,
+    /// Messages containing any of these are hidden (case-insensitive).
+    pub ignored_phrases: Vec<String>,
 }
 
 /// How the sidebar orders chats.
@@ -134,6 +140,9 @@ impl Default for Settings {
             panes: Vec::new(),
             pane_weights: Vec::new(),
             mention_words: Vec::new(),
+            highlights: Vec::new(),
+            ignored_users: Vec::new(),
+            ignored_phrases: Vec::new(),
         }
     }
 }

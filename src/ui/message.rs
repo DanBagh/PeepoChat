@@ -200,6 +200,10 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
         }
         _ if ctx.flash.as_ref().is_some_and(|f| Arc::ptr_eq(f, msg)) => outer.bg(c(pal().accent_soft)).border_color(c(pal().accent)),
         _ if msg.mentions_me && ctx.tint_mentions => outer.bg(c(pal().mention_bg)).border_color(c(pal().mention_bar)),
+        _ if let Some(hit) = crate::highlights::check(msg) => match hit.color {
+            Some(rgba) => outer.bg(c((rgba & 0xFFFFFF00) | 0x2E)).border_color(c(rgba)),
+            None => outer.bg(c(pal().mention_bg)).border_color(c(pal().mention_bar)),
+        },
         _ if l.alternate_rows && ix % 2 == 1 => outer.bg(c(pal().row_alt)),
         _ => outer,
     };
