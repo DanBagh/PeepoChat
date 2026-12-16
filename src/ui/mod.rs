@@ -1601,7 +1601,7 @@ impl Workspace {
                 .hover(|s| s.bg(c(p.accent)).rounded(px(l.radius + 4.)))
                 .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Add a channel (Twitch, Kick or YouTube)".into()), cx))
                 .on_click(cx.listener(|this, _, window, cx| this.open_add_dialog(None, window, cx)))
-                .child(gpui_kit::svg().path("icons/plus.svg").size(px(18.)).text_color(c(p.success)).group_hover("add-room", |s| s.text_color(c(p.on_accent)))),
+                .child(gpui_kit::svg().path("icons/plus.svg").size(px(18.)).text_color(c(p.accent)).group_hover("add-room", |s| s.text_color(c(p.on_accent)))),
         );
 
         let filtered = live_only || sort != RoomSort::Custom;
@@ -2117,7 +2117,7 @@ impl Workspace {
                 if !query.is_empty() {
                     body = body.child(sep()).child(
                         row("search-add".into())
-                            .child(icon("plus", 14., p.success))
+                            .child(icon("plus", 14., p.accent))
                             .child(div().flex_1().truncate().text_color(c(p.text_dim)).child(format!("Add “{query}” as a new channel")))
                             .on_click(cx.listener(|this, _, window, cx| this.search_add(window, cx))),
                     );

@@ -169,7 +169,7 @@ fn scope_label(e: &Emote) -> String {
 impl Render for TooltipView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let panel = div()
-            .bg(c(0x1C1E23F2))
+            .bg(c(pal().elevated))
             .border_1()
             .border_color(c(pal().border))
             .rounded(px(8.))

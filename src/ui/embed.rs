@@ -67,7 +67,7 @@ fn chip(id: (&'static str, usize)) -> gpui_kit::Stateful<gpui_kit::Div> {
         .border_color(c(pal().chip_border))
         .text_size(px(12.5))
         .cursor_pointer()
-        .hover(|s| s.bg(c(pal().elevated_2)).border_color(c(0x3C404AFF)))
+        .hover(|s| s.bg(c(pal().elevated_2)).border_color(c(pal().border)))
 }
 
 pub fn render_link(url: &SharedString, id: usize, settings: &Settings) -> AnyElement {
@@ -79,12 +79,13 @@ pub fn render_link(url: &SharedString, id: usize, settings: &Settings) -> AnyEle
     let open_url = url.to_string();
 
     let (icon_name, accent) = match preview.as_ref().map(|p| &p.kind).unwrap_or(&kind) {
-        LinkKind::Video => ("tv", 0xFF4D5EFF),
-        LinkKind::Image => ("image", 0x4FC3F7FF),
-        LinkKind::Audio => ("music", 0xFFB74DFF),
-        LinkKind::VideoFile => ("film", 0xBA68C8FF),
-        LinkKind::Post => ("message-square-reply", 0x9FB3C8FF),
-        _ => ("link", 0x7FB2FFFF),
+        // One theme accent for every kind; the icon tells them apart.
+        LinkKind::Video => ("tv", pal().accent),
+        LinkKind::Image => ("image", pal().accent),
+        LinkKind::Audio => ("music", pal().accent),
+        LinkKind::VideoFile => ("film", pal().accent),
+        LinkKind::Post => ("message-square-reply", pal().accent),
+        _ => ("link", pal().accent),
     };
 
     let mut el = chip(("link", id)).on_click(move |_, _, _| {
@@ -180,14 +181,14 @@ fn render_audio(url: &SharedString, id: usize) -> AnyElement {
         .flex_none()
         .size(px(20.))
         .rounded_full()
-        .bg(c(0xFFB74DFF))
+        .bg(c(pal().accent))
         .flex()
         .items_center()
         .justify_center()
         .cursor_pointer()
         .hover(|s| s.opacity(0.85))
         .on_click(move |_, _, _| audio::toggle(&toggle_url))
-        .child(icon(if playing { "pause" } else { "play" }, 11., 0x1A1A1AFF));
+        .child(icon(if playing { "pause" } else { "play" }, 11., pal().on_accent));
 
     // Record the bar's bounds during paint so clicks can seek.
     let bar_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>> = Default::default();
@@ -220,7 +221,7 @@ fn render_audio(url: &SharedString, id: usize) -> AnyElement {
                 .h(px(4.))
                 .rounded_full()
                 .bg(c(0xFFFFFF1F))
-                .child(div().absolute().left_0().top_0().h_full().w(px(bar_w * frac)).rounded_full().bg(c(0xFFB74DFF))),
+                .child(div().absolute().left_0().top_0().h_full().w(px(bar_w * frac)).rounded_full().bg(c(pal().accent))),
         );
 
     let time = match duration {
@@ -254,7 +255,8 @@ fn render_audio(url: &SharedString, id: usize) -> AnyElement {
                 .on_click(move |_, _, _| {
                     let _ = open::that(&open_url);
                 })
-                .child(file_name(url)),
+                // Sites like Vocaroo and Clyp have a title; files show their name.
+                .child(embeds::preview(url).and_then(|p| p.title.clone()).unwrap_or_else(|| file_name(url))),
         )
         .child(bar)
         .when(!time.is_empty(), |d| d.child(div().flex_none().text_color(c(pal().muted)).text_size(px(11.)).child(time)))
