@@ -473,15 +473,137 @@ impl Pane {
             return;
         }
         let Some(room) = self.room.clone() else { return };
-        room.update(cx, |room, cx| room.send(text, cx));
+        if !self.run_command(&text, window, cx) {
+            room.update(cx, |room, cx| room.send(text, cx));
+        }
         self.composer.update(cx, |input, cx| input.set_value("", window, cx));
         self.completion = None;
     }
 
-    /// Tab-completion of emote names and recent chatters.
+    /// Commands handled by PeepoChat itself. Returns false for anything else, which is sent as typed.
+    fn run_command(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        use crate::platforms::users::ModAction;
+        let Some(rest) = text.strip_prefix('/') else { return false };
+        let Some(room) = self.room.clone() else { return false };
+        let mut parts = rest.splitn(2, ' ');
+        let cmd = parts.next().unwrap_or_default().to_lowercase();
+        let args = parts.next().unwrap_or_default().trim().to_string();
+        let first = args.split_whitespace().next().unwrap_or_default().trim_start_matches('@').to_string();
+        let note = |text: String, cx: &mut Context<Self>| room.update(cx, |r, cx| r.note(text, cx));
+        let need_name = |usage: &str, cx: &mut Context<Self>| {
+            note(format!("Usage: {usage}"), cx);
+        };
+        match cmd.as_str() {
+            "help" | "commands" => {
+                for (name, what) in COMMANDS {
+                    note(format!("{name} · {what}"), cx);
+                }
+            }
+            "clear" => room.update(cx, |r, cx| r.clear_local(cx)),
+            "search" | "find" => {
+                self.open_search(window, cx);
+                if !args.is_empty() {
+                    self.dev_search(&args, window, cx);
+                }
+            }
+            "user" | "usercard" => {
+                if first.is_empty() {
+                    need_name("/user name", cx);
+                } else {
+                    let platform = room.read(cx).send_platform.or_else(|| room.read(cx).platforms().first().copied());
+                    if let Some(platform) = platform {
+                        let author = room.read(cx).find_author(&first, platform);
+                        let at = window.bounds().origin + gpui_kit::point(px(120.), px(120.));
+                        crate::ui::usercard::open_user_card(room.downgrade(), author, at, cx);
+                    }
+                }
+            }
+            "ignore" | "unignore" => {
+                if first.is_empty() {
+                    need_name(&format!("/{cmd} name"), cx);
+                } else {
+                    let on = cmd == "ignore";
+                    crate::highlights::set_user_ignored(&first, on);
+                    note(if on { format!("Ignoring {first}. Their new messages are hidden; /unignore {first} to undo.") } else { format!("No longer ignoring {first}.") }, cx);
+                }
+            }
+            "ban" | "unban" => {
+                if first.is_empty() {
+                    need_name(&format!("/{cmd} name"), cx);
+                } else {
+                    let action = if cmd == "ban" { ModAction::Ban } else { ModAction::Unban };
+                    room.update(cx, |r, cx| r.moderate_name(&first, action, cx));
+                }
+            }
+            "timeout" | "to" => {
+                let secs = args.split_whitespace().nth(1).map(parse_duration).unwrap_or(Some(600));
+                match (first.is_empty(), secs) {
+                    (false, Some(secs)) => room.update(cx, |r, cx| r.moderate_name(&first, ModAction::Timeout(secs), cx)),
+                    _ => need_name("/timeout name [10m | 1h | 1d | seconds]", cx),
+                }
+            }
+            "untimeout" => {
+                if first.is_empty() {
+                    need_name("/untimeout name", cx);
+                } else {
+                    room.update(cx, |r, cx| r.moderate_name(&first, ModAction::Unban, cx));
+                }
+            }
+            "uptime" | "viewers" => {
+                let lines: Vec<String> = room
+                    .read(cx)
+                    .channels
+                    .iter()
+                    .map(|c| {
+                        let i = c.info();
+                        match &i.live {
+                            Some(l) => format!(
+                                "{} on {}: live{}{}",
+                                i.display_name,
+                                i.platform.label(),
+                                l.uptime().map(|u| format!(" for {u}")).unwrap_or_default(),
+                                l.viewers.map(|v| format!(" with {} viewers", crate::ui::compact_number(v))).unwrap_or_default()
+                            ),
+                            None => format!("{} on {}: offline", i.display_name, i.platform.label()),
+                        }
+                    })
+                    .collect();
+                for l in lines {
+                    note(l, cx);
+                }
+            }
+            "stream" | "open" => {
+                let urls: Vec<String> = room.read(cx).channels.iter().map(|c| c.info().url()).collect();
+                for u in urls.into_iter().take(1) {
+                    let _ = open::that(u);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Tab-completion of commands, emote names and recent chatters.
     fn complete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room) = self.room.clone() else { return };
         let value = self.composer.read(cx).value().to_string();
+        if value.starts_with('/') && !value.contains(' ') {
+            let cands: Vec<String> = match &self.completion {
+                Some((prefix, c, _)) if prefix.starts_with('/') => c.clone(),
+                _ => COMMANDS.iter().map(|(n, _)| n.split(' ').next().unwrap_or_default().to_string()).filter(|n| n.starts_with(&value.to_lowercase())).collect(),
+            };
+            if cands.is_empty() {
+                return;
+            }
+            let ix = match &self.completion {
+                Some((prefix, _, ix)) if prefix.starts_with('/') => (ix + 1) % cands.len(),
+                _ => 0,
+            };
+            let next = cands[ix].clone();
+            self.completion = Some((value.clone(), cands, ix));
+            self.composer.update(cx, |input, cx| input.set_value(next, window, cx));
+            return;
+        }
         let (head, word) = match value.rfind(' ') {
             Some(i) => (value[..=i].to_string(), value[i + 1..].to_string()),
             None => (String::new(), value.clone()),
@@ -1447,4 +1569,48 @@ struct ChatSearch {
     /// Chat state the results were computed for (usize::MAX: query changed).
     seen: usize,
     _sub: Subscription,
+}
+
+/// Commands PeepoChat handles itself, for /help and Tab completion.
+const COMMANDS: &[(&str, &str)] = &[
+    ("/help", "list these commands"),
+    ("/user name", "open someone's user card"),
+    ("/search words", "search this chat (also Ctrl+F)"),
+    ("/clear", "clear this chat on your screen only"),
+    ("/ignore name", "hide someone's messages everywhere"),
+    ("/unignore name", "show them again"),
+    ("/timeout name 10m", "time someone out (s, m, h, d, w; default 10m)"),
+    ("/untimeout name", "lift a timeout"),
+    ("/ban name", "ban someone"),
+    ("/unban name", "unban someone"),
+    ("/uptime", "how long each channel has been live, and viewers"),
+    ("/stream", "open the stream in your browser"),
+];
+
+/// "90", "90s", "10m", "2h", "1d", "1w" → seconds.
+fn parse_duration(s: &str) -> Option<u64> {
+    let s = s.trim().to_lowercase();
+    let (num, unit) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
+    let n: u64 = num.parse().ok()?;
+    let mult = match unit {
+        "" | "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        "w" => 604_800,
+        _ => return None,
+    };
+    Some(n * mult)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn durations() {
+        assert_eq!(super::parse_duration("90"), Some(90));
+        assert_eq!(super::parse_duration("10m"), Some(600));
+        assert_eq!(super::parse_duration("2h"), Some(7200));
+        assert_eq!(super::parse_duration("1w"), Some(604_800));
+        assert_eq!(super::parse_duration("soon"), None);
+    }
 }

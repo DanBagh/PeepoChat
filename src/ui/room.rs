@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
-use gpui_kit::{Context, ListAlignment, ListState, Task, px};
+use gpui_kit::{Context, ListAlignment, ListState, SharedString, Task, px};
 
 use crate::channel::ChannelState;
 use crate::config::{self, SavedRoom};
@@ -481,6 +481,42 @@ impl Room {
             badges: Vec::new(),
             paint: None,
         })
+    }
+
+    /// A grey note in this chat (command output and errors).
+    pub fn note(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        let key = self.send_platform.and_then(|p| self.channels.iter().find(|c| c.key.platform == p)).or(self.channels.first()).map(|c| c.key.clone());
+        if let Some(key) = key {
+            self.push(Arc::new(ChatMessage::system(key, text)));
+            cx.notify();
+        }
+    }
+
+    /// Moderate a chatter by name, looking up their id when they haven't chatted here.
+    pub fn moderate_name(&mut self, name: &str, action: platforms::users::ModAction, cx: &mut Context<Self>) {
+        let Some(platform) = self.send_platform else { return };
+        if config::account(platform).is_none() {
+            self.note(format!("Sign in to {} to moderate.", platform.label()), cx);
+            return;
+        }
+        let mut author = self.find_author(name, platform);
+        let channel = self.channel_on(platform);
+        cx.spawn(async move |this, cx| {
+            if author.id.is_empty() {
+                let (Some(channel), login) = (channel, author.login.clone()) else { return };
+                match crate::rt::run(async move { platforms::users::profile(&channel, &login).await }).await {
+                    Ok(p) if p.user_id.is_some() => author.id = p.user_id.unwrap_or_default(),
+                    _ => {
+                        let _ = this.update(cx, |room, cx| room.note(format!("Couldn't find {} on {}.", author.display_name, platform.label()), cx));
+                        return;
+                    }
+                }
+            }
+            if let Ok(task) = this.update(cx, |room, cx| room.moderate(&author, action, cx)) {
+                let _ = task.await;
+            }
+        })
+        .detach();
     }
 
     /// Run a moderation action. The outcome is shown in chat and returned
