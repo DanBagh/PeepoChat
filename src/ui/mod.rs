@@ -2115,6 +2115,14 @@ impl Render for Workspace {
             .font_family(SharedString::from(t.fonts.ui.clone()))
             .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
                 let m = &ev.keystroke.modifiers;
+                // Enter with nothing else taking keys: type in the focused split.
+                if ev.keystroke.key == "enter" && !m.modified() && this.mentions_page.is_none() && this.add_dialog.is_none() && this.settings.is_none() && this.search.is_none() {
+                    if let Some((pane, _)) = this.panes.get(this.focused) {
+                        cx.stop_propagation();
+                        pane.update(cx, |p, cx| p.focus_composer(window, cx));
+                    }
+                    return;
+                }
                 if ev.keystroke.key == "k" && (m.control || m.platform) {
                     cx.stop_propagation();
                     let x = if config::config().read().settings.sidebar_expanded { lay().sidebar_compact_width + 6. } else { 12. };

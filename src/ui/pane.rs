@@ -239,6 +239,13 @@ impl Pane {
         cx.notify();
     }
 
+    /// Put the cursor in the message box (Enter anywhere in the window).
+    pub fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.room.is_some() {
+            self.composer.update(cx, |input, cx| gpui_kit::Focusable::focus_handle(input, cx).focus(window, cx));
+        }
+    }
+
     /// Chats offered by the empty-split picker, filtered by its search box.
     fn filtered_choices(&self, cx: &gpui_kit::App) -> Vec<(usize, String, bool, Vec<Platform>)> {
         let q = self.pick_search.read(cx).value().trim().to_lowercase();
@@ -1042,6 +1049,23 @@ impl Pane {
                     div()
                         .flex_1()
                         .min_w_0()
+                        // Esc: drop the completion or reply first, then leave the message box.
+                        .capture_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
+                            if ev.keystroke.key != "escape" || ev.keystroke.modifiers.modified() {
+                                return;
+                            }
+                            cx.stop_propagation();
+                            if this.completion.take().is_some() {
+                            } else if let Some(room) = this.room.clone().filter(|r| r.read(cx).reply_to.is_some()) {
+                                room.update(cx, |r, cx| {
+                                    r.reply_to = None;
+                                    cx.notify();
+                                });
+                            } else {
+                                window.blur(cx);
+                            }
+                            cx.notify();
+                        }))
                         .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
                             if ev.keystroke.key == "tab" && !ev.keystroke.modifiers.modified() {
                                 cx.stop_propagation();
