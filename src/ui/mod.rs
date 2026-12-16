@@ -759,6 +759,44 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A folder was dropped before or after a chat or folder: move all its chats there, in order.
+    fn move_folder(&mut self, id: &str, target: DropTarget, pos: DropPos, cx: &mut Context<Self>) {
+        let folder_of = |this: &Self, ix: usize, cx: &App| this.rooms[ix].read(cx).folder.clone();
+        let members: Vec<usize> = (0..self.rooms.len()).filter(|i| folder_of(self, *i, cx).as_deref() == Some(id)).collect();
+        if members.is_empty() {
+            return;
+        }
+        // The block dropped on: a whole folder, whether the folder tile or one of its chats was the target.
+        let block_folder = match &target {
+            DropTarget::Folder(f) => Some(f.clone()),
+            DropTarget::Room(t) if *t < self.rooms.len() => folder_of(self, *t, cx),
+            _ => return,
+        };
+        if block_folder.as_deref() == Some(id) {
+            return;
+        }
+        let block: Vec<usize> = match (&block_folder, &target) {
+            (Some(f), _) => (0..self.rooms.len()).filter(|i| folder_of(self, *i, cx).as_deref() == Some(f.as_str())).collect(),
+            (None, DropTarget::Room(t)) => vec![*t],
+            _ => return,
+        };
+        let (Some(&first), Some(&last)) = (block.first(), block.last()) else { return };
+        // Middle drops count as "before", like the top edge.
+        let before = pos != DropPos::After;
+        let anchor = self.rooms[if before { first } else { last }].clone();
+        let moving: Vec<Entity<Room>> = members.iter().map(|i| self.rooms[*i].clone()).collect();
+        self.rooms.retain(|r| !moving.iter().any(|m| m == r));
+        let Some(at) = self.rooms.iter().position(|r| *r == anchor) else { return };
+        let at = if before { at } else { at + 1 };
+        for (k, r) in moving.into_iter().enumerate() {
+            self.rooms.insert(at + k, r);
+        }
+        config::config().write().settings.sort = RoomSort::Custom;
+        self.menu = None;
+        self.persist(cx);
+        cx.notify();
+    }
+
     /// Drop folders that no longer hold any chat.
     fn cleanup_folders(&mut self, cx: &App) {
         let used: Vec<String> = self.rooms.iter().filter_map(|r| r.read(cx).folder.clone()).collect();
@@ -1506,6 +1544,7 @@ impl Workspace {
                         )
                     }),
             )
+            .on_drag(DraggedFolder { id: folder.id.clone(), name: folder.name.clone(), count: members.len() }, |d, _, _, cx| cx.new(|_| d.clone()))
             .when(dragging_room, |d| d.child(drop_zones(DropTarget::Folder(folder.id.clone()), cx)));
 
         let mut col = div().flex().flex_col().items_center().gap(px(2.)).w(px(width - 6.)).rounded(px(l.radius + 2.)).when(folder.expanded, |d| d.bg(c(p.elevated)).pb(px(2.))).child(tile);
@@ -2498,6 +2537,34 @@ enum DropPos {
     After,
 }
 
+/// A sidebar folder being dragged to a new place.
+#[derive(Clone)]
+struct DraggedFolder {
+    id: String,
+    name: String,
+    count: usize,
+}
+
+impl Render for DraggedFolder {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal();
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded(px(lay().radius))
+            .bg(c(p.elevated_2))
+            .border_1()
+            .border_color(c(p.accent))
+            .shadow_lg()
+            .opacity(0.92)
+            .child(icon("folder", 16., p.accent))
+            .child(div().text_size(px(13.)).text_color(c(p.text)).child(format!("{} ({})", self.name, self.count)))
+    }
+}
+
 /// Invisible drop areas over a sidebar chat or folder while a chat is dragged:
 /// the top and bottom edges reorder, the middle groups into a folder.
 fn drop_zones(target: DropTarget, cx: &mut Context<Workspace>) -> impl IntoElement {
@@ -2514,7 +2581,19 @@ fn drop_zones(target: DropTarget, cx: &mut Context<Workspace>) -> impl IntoEleme
                 DropPos::After => s.border_b_2().border_color(c(p.accent)),
                 DropPos::Into => s.bg(c(p.accent_soft)).rounded(px(8.)),
             })
-            .on_drop(cx.listener(move |this, d: &DraggedRoom, _, cx| this.move_room(d.ix, target.clone(), pos, cx)))
+            .on_drop({
+                let target = target.clone();
+                cx.listener(move |this, d: &DraggedRoom, _, cx| this.move_room(d.ix, target.clone(), pos, cx))
+            })
+            // A dragged folder only goes before or after: the middle shows as "before".
+            .drag_over::<DraggedFolder>(move |s, _, _, _| match pos {
+                DropPos::After => s.border_b_2().border_color(c(p.accent)),
+                _ => s.border_t_2().border_color(c(p.accent)),
+            })
+            .on_drop({
+                let target = target.clone();
+                cx.listener(move |this, d: &DraggedFolder, _, cx| this.move_folder(&d.id, target.clone(), pos, cx))
+            })
     };
     div().absolute().inset_0().flex().flex_col().child(zone(DropPos::Before, cx)).child(zone(DropPos::Into, cx)).child(zone(DropPos::After, cx))
 }
