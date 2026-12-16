@@ -92,6 +92,8 @@ pub struct Pane {
     /// Right-clicked message and where.
     /// Right-click menu of the header: a channel's glyph (index) or the chat.
     header_menu: Option<(Option<usize>, gpui_kit::Point<gpui_kit::Pixels>)>,
+    /// The menu or picker on screen in a pop-up.
+    shown_popup: Option<PanePopup>,
     /// Middle-button autoscroll in progress.
     autoscroll: Option<AutoScroll>,
     autoscroll_task: Option<gpui_kit::Task<()>>,
@@ -118,6 +120,13 @@ struct EmotePicker {
     at: gpui_kit::Point<gpui_kit::Pixels>,
     search: Entity<InputState>,
     _sub: Subscription,
+}
+
+/// What a pane shows in a pop-up.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum PanePopup {
+    Header(Option<usize>, gpui_kit::Point<gpui_kit::Pixels>),
+    Picker,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -191,6 +200,7 @@ impl Pane {
             placeholder: SharedString::default(),
             picker: None,
             header_menu: None,
+            shown_popup: None,
             autoscroll: None,
             autoscroll_task: None,
             pick_search,
@@ -386,7 +396,54 @@ impl Pane {
         rows
     }
 
-    fn render_emote_picker(&self, room: &Entity<Room>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Open, swap or close the pop-up to match the header menu and emote picker.
+    fn sync_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let want = match (self.header_menu, &self.picker) {
+            (Some((target, at)), _) => Some(PanePopup::Header(target, at)),
+            (None, Some(_)) => Some(PanePopup::Picker),
+            (None, None) => None,
+        };
+        if want == self.shown_popup {
+            return;
+        }
+        self.shown_popup = want;
+        let Some(want) = want else {
+            crate::ui::popup::close_all(cx);
+            return;
+        };
+        let (at, focus) = match (want, &self.picker) {
+            (PanePopup::Header(_, at), _) => (at, None),
+            (PanePopup::Picker, Some(pk)) => (pk.at, Some(gpui_kit::Focusable::focus_handle(pk.search.read(cx), cx))),
+            (PanePopup::Picker, None) => return,
+        };
+        let pane = cx.entity().downgrade();
+        let closed = pane.clone();
+        let on_close: Box<dyn FnOnce(&mut gpui_kit::App)> = Box::new(move |cx| {
+            let _ = closed.update(cx, |this, cx| {
+                if this.shown_popup == Some(want) {
+                    this.shown_popup = None;
+                    this.header_menu = None;
+                    this.picker = None;
+                    cx.notify();
+                }
+            });
+        });
+        let options = crate::ui::popup::Options { focus, on_close: Some(on_close) };
+        crate::ui::popup::open_with(window, at, options, cx, move |place, _, cx| {
+            pane.update(cx, |this, cx| {
+                let room = this.room.clone()?;
+                match want {
+                    PanePopup::Header(..) => this.render_header_menu(&room, place.anchor, cx),
+                    PanePopup::Picker => this.render_emote_picker(&room, place.anchor, cx),
+                }
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| div().into_any_element())
+        });
+    }
+
+    fn render_emote_picker(&self, room: &Entity<Room>, at: gpui_kit::Point<gpui_kit::Pixels>, cx: &mut Context<Self>) -> Option<AnyElement> {
         let picker = self.picker.as_ref()?;
         let p = pal();
         let rows = std::rc::Rc::new(self.picker_rows(room.read(cx), picker, cx));
@@ -461,10 +518,6 @@ impl Pane {
             .flex()
             .flex_col()
             .gap_1p5()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.picker = None;
-                cx.notify();
-            }))
             .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" {
                     cx.stop_propagation();
@@ -482,11 +535,7 @@ impl Pane {
                     .child(tab_btn("pk-global", "Global", PickerTab::Global, cx)),
             )
             .child(list);
-        Some(
-            deferred(anchored().anchor(gpui_kit::Anchor::BottomRight).position(picker.at + gpui_kit::point(px(14.), px(-16.))).snap_to_window_with_margin(px(8.)).child(panel))
-                .with_priority(2)
-                .into_any_element(),
-        )
+        Some(anchored().anchor(gpui_kit::Anchor::BottomRight).position(at + gpui_kit::point(px(14.), px(-16.))).snap_to_window_with_margin(px(8.)).child(panel).into_any_element())
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1031,7 +1080,6 @@ impl Pane {
                         d.tooltip(move |_, cx| TooltipView::build(TooltipContent::Rich(tip.clone()), cx)).child(t)
                     }),
             )
-            .children(self.render_header_menu(room_entity, cx))
             .when(self.closable, |d| {
                 d.child(
                     icon_button("close-pane", "x", 14.)
@@ -1043,8 +1091,8 @@ impl Pane {
     }
 
     /// Right-click menu of the header: links for one channel, or chat actions.
-    fn render_header_menu(&self, room_entity: &Entity<Room>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (target, at) = self.header_menu?;
+    fn render_header_menu(&self, room_entity: &Entity<Room>, at: gpui_kit::Point<gpui_kit::Pixels>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (target, _) = self.header_menu?;
         let p = pal();
         let l = lay();
         let room = room_entity.read(cx);
@@ -1141,12 +1189,8 @@ impl Pane {
             .rounded(px(l.radius))
             .shadow_lg()
             .text_color(c(p.text))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.header_menu = None;
-                cx.notify();
-            }))
             .child(body);
-        Some(deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(panel)).with_priority(2).into_any_element())
+        Some(anchored().position(at).snap_to_window_with_margin(px(8.)).child(panel).into_any_element())
     }
 
     /// Open (or focus) the search bar of this chat.
@@ -1648,8 +1692,7 @@ impl Pane {
                                         this.toggle_picker(ev.position, window, cx);
                                     }),
                                 )
-                                .child(icon("face-slightly-smiling", 16., p.muted))
-                                .children(self.render_emote_picker(room_entity, cx)),
+                                .child(icon("face-slightly-smiling", 16., p.muted)),
                         ),
                 )
                 .when(!compact, |d| {
@@ -1711,6 +1754,7 @@ impl Pane {
 
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_popup(window, cx);
         // "Send message as <name>…", like Chatterino.
         let placeholder: SharedString = self
             .room

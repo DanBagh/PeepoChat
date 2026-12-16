@@ -25,7 +25,7 @@ use gpui_kit::Focusable;
 use gpui_kit::{
     AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
-    WeakEntity, Window, deferred, div, prelude::*, px,
+    WeakEntity, Window, div, prelude::*, px,
 };
 
 use crate::config::{self, RoomSort, SavedRoom};
@@ -114,6 +114,8 @@ pub struct Workspace {
     search: Option<(Entity<InputState>, Subscription)>,
     /// Open sidebar menu and where it was opened.
     menu: Option<(SideMenu, gpui_kit::Point<gpui_kit::Pixels>, gpui_kit::Anchor)>,
+    /// The menu or dialog on screen in a pop-up.
+    shown_popup: Option<WsPopup>,
     /// Sidebar width currently on screen, and the slide in progress (start, from, to).
     sidebar_shown: f32,
     sidebar_anim: Option<(std::time::Instant, f32, f32)>,
@@ -226,6 +228,7 @@ impl Workspace {
             panes: Vec::new(),
             focused: 0,
             add_dialog: None,
+            shown_popup: None,
             settings: None,
             popouts: Vec::new(),
             renaming: None,
@@ -1835,9 +1838,65 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (menu, at, anchor) = self.menu.clone()?;
-        let _ = window;
+    /// Open, swap or close the pop-up to match the add-channel dialog and the sidebar menu.
+    fn sync_popup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let want = match (&self.add_dialog, self.menu) {
+            (Some((dialog, _)), _) => Some(WsPopup::Dialog(dialog.entity_id())),
+            (None, Some((menu, at, _))) => Some(WsPopup::Menu(menu, at)),
+            (None, None) => None,
+        };
+        if want == self.shown_popup {
+            return;
+        }
+        self.shown_popup = want;
+        let Some(want) = want else {
+            popup::close_all(cx);
+            return;
+        };
+        let (at, focus) = match want {
+            WsPopup::Dialog(_) => (gpui_kit::Point::default(), self.add_dialog.as_ref().map(|(d, _)| d.read(cx).input_focus(cx))),
+            WsPopup::Menu(SideMenu::Search, at) => (at, self.search.as_ref().map(|(i, _)| i.focus_handle(cx))),
+            WsPopup::Menu(_, at) => (at, None),
+        };
+        let ws = cx.entity().downgrade();
+        let closed = ws.clone();
+        let on_close: Box<dyn FnOnce(&mut App)> = Box::new(move |cx| {
+            let _ = closed.update(cx, |this, cx| {
+                if this.shown_popup != Some(want) {
+                    return;
+                }
+                this.shown_popup = None;
+                match want {
+                    WsPopup::Dialog(_) => this.add_dialog = None,
+                    WsPopup::Menu(..) => {
+                        if this.renaming.is_some() {
+                            this.finish_rename(true, cx);
+                        }
+                        this.search = None;
+                        this.menu = None;
+                    }
+                }
+                cx.notify();
+            });
+        });
+        let options = popup::Options { focus, on_close: Some(on_close) };
+        popup::open_with(window, at, options, cx, move |place, _, cx| {
+            ws.update(cx, |this, cx| match want {
+                WsPopup::Dialog(_) => {
+                    let (dialog, _) = this.add_dialog.as_ref()?;
+                    let size = gpui_kit::size(px(516.), px(560.));
+                    Some(div().size_full().child(popup::dim(place)).child(popup::centered(place, size, dialog.clone())).into_any_element())
+                }
+                WsPopup::Menu(..) => this.render_menu(place.anchor, cx),
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| div().into_any_element())
+        });
+    }
+
+    fn render_menu(&self, at: gpui_kit::Point<gpui_kit::Pixels>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (menu, _, anchor) = self.menu.clone()?;
         let p = pal();
         let l = lay();
         let row = |id: SharedString| {
@@ -2250,16 +2309,8 @@ impl Workspace {
             .rounded(px(l.radius))
             .shadow_lg()
             .text_color(c(p.text))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                if this.renaming.is_some() {
-                    this.finish_rename(true, cx);
-                }
-                this.search = None;
-                this.menu = None;
-                cx.notify();
-            }))
             .child(body);
-        Some(deferred(gpui_kit::anchored().position(at).anchor(anchor).snap_to_window_with_margin(px(8.)).child(panel)).with_priority(2).into_any_element())
+        Some(gpui_kit::anchored().position(at).anchor(anchor).snap_to_window_with_margin(px(8.)).child(panel).into_any_element())
     }
 
     fn render_layouts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -2404,7 +2455,7 @@ impl Render for Workspace {
                 .into_any_element()
         });
         let handle = self.render_sidebar_handle(sidebar_w, full_sidebar, cx);
-        let menu = self.render_menu(window, cx);
+        self.sync_popup(window, cx);
         let main: AnyElement = if let Some((page, _)) = &self.mentions_page {
             let rooms: std::collections::HashMap<crate::model::ChannelKey, WeakEntity<Room>> =
                 self.rooms.iter().flat_map(|r| r.read(cx).channels.iter().map(|c| (c.key.clone(), r.downgrade())).collect::<Vec<_>>()).collect();
@@ -2457,7 +2508,7 @@ impl Render for Workspace {
             row.into_any_element()
         };
 
-        let mut root = div()
+        let root = div()
             .id("workspace")
             .size_full()
             .flex()
@@ -2560,18 +2611,19 @@ impl Render for Workspace {
             .child(titlebar)
             .child(div().relative().flex().flex_1().min_h_0().children(sidebar).child(main).child(handle));
 
-        if let Some(menu) = menu {
-            root = root.child(menu);
-        }
-        if let Some((dialog, _)) = &self.add_dialog {
-            root = root.child(modal_backdrop(dialog.clone().into_any_element()));
-        }
-        root
+        root.children(popup::layer(window))
     }
 }
 
 fn close(this: &mut Workspace) {
     this.menu = None;
+}
+
+/// What the workspace shows in a pop-up.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum WsPopup {
+    Dialog(gpui_kit::EntityId),
+    Menu(SideMenu, gpui_kit::Point<gpui_kit::Pixels>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2698,24 +2750,6 @@ fn room_avatar(url: &str, name: &str, size: f32) -> AnyElement {
     }
 }
 
-fn modal_backdrop(child: AnyElement) -> impl IntoElement {
-    deferred(
-        div()
-            .id("modal-backdrop")
-            .absolute()
-            .inset_0()
-            .bg(c(0x00000099))
-            .flex()
-            .items_center()
-            .justify_center()
-            .p_2()
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(child),
-    )
-    .with_priority(1)
-}
-
 pub fn compact_number(n: u64) -> String {
     match n {
         0..=999 => n.to_string(),
@@ -2731,7 +2765,7 @@ struct Popout {
 }
 
 impl Render for Popout {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal();
         let l = lay();
         let t = th();
@@ -2759,6 +2793,7 @@ impl Render for Popout {
             .capture_any_mouse_down(blur_on_click)
             .child(titlebar)
             .child(div().flex().flex_1().min_h_0().child(self.pane.clone()))
+            .children(popup::layer(window))
     }
 }
 

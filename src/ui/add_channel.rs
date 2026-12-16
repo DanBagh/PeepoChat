@@ -42,6 +42,11 @@ pub struct AddChannel {
 impl EventEmitter<AddChannelEvent> for AddChannel {}
 
 impl AddChannel {
+    /// The name box, which takes the keyboard when the dialog opens.
+    pub fn input_focus(&self, cx: &gpui_kit::App) -> gpui_kit::FocusHandle {
+        self.input.focus_handle(cx)
+    }
+
     pub fn new(merge_into: Option<WeakEntity<Room>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Channel name, @handle or link — e.g. xqc, kick.com/xqc"));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
@@ -260,6 +265,8 @@ impl Render for AddChannel {
 
         div()
             .id("add-channel")
+            // Clicks inside stay here instead of closing the pop-up behind.
+            .occlude()
             .w_full()
             .max_w(px(500.))
             .bg(c(pal().panel))

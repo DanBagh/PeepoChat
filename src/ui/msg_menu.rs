@@ -35,7 +35,7 @@ pub fn is_open() -> bool {
 /// Open the menu for `msg` at `at` in `window`, in a pop-up that can reach past the window.
 pub fn open(msg: Arc<ChatMessage>, at: Point<Pixels>, room: WeakEntity<Room>, window: &mut Window, cx: &mut App) {
     let close: Rc<dyn Fn(&mut App)> = Rc::new(crate::ui::popup::close_all);
-    crate::ui::popup::open(window, at, cx, move |anchor, window, _| render(msg.clone(), anchor, window.viewport_size().width, room.clone(), close.clone()));
+    crate::ui::popup::open(window, at, cx, move |place, window, _| render(msg.clone(), place.anchor, window.viewport_size().width, room.clone(), close.clone()));
 }
 
 fn open_sub(msg: &ChatMessage) -> Option<String> {
