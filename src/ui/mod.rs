@@ -1704,9 +1704,8 @@ impl Workspace {
                     body = body.child(
                         row(format!("rm-sug-{si}").into())
                             .child(platform_glyph(info.platform, 14.))
-                            .child(div().flex_1().min_w_0().truncate().child(info.display_name.clone()))
-                            .opacity(0.8)
-                            .hover(|s| s.opacity(1.))
+                            // Dimmer than the room's own channels (the row already has its hover style).
+                            .child(div().flex_1().min_w_0().truncate().text_color(c(p.text_dim)).child(info.display_name.clone()))
                             .child(div().text_size(px(10.5)).text_color(c(if linked { p.success } else { p.warning })).child(if linked { "7TV linked" } else { "same name" }))
                             .child(icon("plus", 13., p.accent))
                             .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(if linked { "Also streams here (linked on 7TV). Click to merge into this chat".into() } else { "A channel with the same name. Click to merge into this chat".into() }), cx))
