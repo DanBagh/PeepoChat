@@ -915,7 +915,7 @@ impl Pane {
                             state2.set_follow_mode(gpui_kit::FollowMode::Tail);
                         })
                         .child(icon("arrow-down", 13., p.on_accent))
-                        .child(if self.compact { "Latest" } else { "Chat paused · jump to latest" }),
+                        .child("Latest"),
                 ),
             );
         }
