@@ -161,7 +161,7 @@ impl Render for AddChannel {
             None => "Add a channel".into(),
         };
 
-        let mut platform_row = div().flex().gap_1p5().child(
+        let mut platform_row = div().flex().flex_wrap().gap_1p5().child(
             pill("p-auto", "Auto", self.platform.is_none()).on_click(cx.listener(|this, _, _, cx| {
                 this.platform = None;
                 cx.notify();
@@ -260,7 +260,8 @@ impl Render for AddChannel {
 
         div()
             .id("add-channel")
-            .w(px(500.))
+            .w_full()
+            .max_w(px(500.))
             .bg(c(pal().panel))
             .border_1()
             .border_color(c(pal().border))
