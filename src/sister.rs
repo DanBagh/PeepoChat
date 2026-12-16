@@ -59,7 +59,7 @@ pub async fn detect(info: &ChannelInfo) -> Vec<SisterCandidate> {
     let mut linked_probes: Vec<Probe> = Vec::new();
     let mut seen = vec![info.platform];
     for acct in linked {
-        if seen.contains(&acct.platform) {
+        if seen.contains(&acct.platform) || !crate::platforms::available(acct.platform) {
             continue;
         }
         seen.push(acct.platform);
@@ -77,7 +77,7 @@ pub async fn detect(info: &ChannelInfo) -> Vec<SisterCandidate> {
     let mut name_probes: Vec<Probe> = Vec::new();
     if simple {
         for p in Platform::ALL {
-            if p == info.platform {
+            if p == info.platform || !crate::platforms::available(p) {
                 continue;
             }
             match p {

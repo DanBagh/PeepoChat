@@ -26,6 +26,12 @@ impl Drop for Connection {
 }
 
 /// Connect to a channel's chat. Messages and status updates go to `tx`.
+/// Whether chat on `platform` works in this build. YouTube and TikTok pages
+/// send no CORS headers, so the browser build can't read them.
+pub fn available(platform: Platform) -> bool {
+    !(cfg!(target_family = "wasm") && matches!(platform, Platform::YouTube | Platform::TikTok))
+}
+
 pub fn connect(channel: Arc<ChannelState>, tx: UnboundedSender<ChatEvent>) -> Connection {
     match channel.key.platform {
         Platform::Twitch => twitch::connect(channel, tx),
