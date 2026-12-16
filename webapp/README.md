@@ -90,6 +90,7 @@ The desktop code is shared. Only what a browser can't do is split, with `cfg(tar
 | Custom themes (`ui::theme::files`) | JSON files in the themes folder, reloaded when edited | `localStorage` entries (`peepochat/themes/<name>.json`); share them with Copy / Paste theme |
 | Notifications, OBS detection, updater | OS | off, and their settings hidden (a page reload is the update) |
 | YouTube, TikTok | yes | not offered: their pages send no CORS headers |
+| User cards (`ui::usercard`) | a window of their own | a panel over the chat next to the name; closes on a click outside unless pinned |
 | Links | `open` | `window.open` in a new tab |
 | Title bar | update button | also "Download for desktop" (the newest release's file for the visitor's OS, `src/web/download.rs`) and a GitHub link |
 | Right-click | the OS sends a right-button press | also a lone `contextmenu` (Ctrl+click on a Mac, long press), turned into one by `index.html` |
@@ -149,8 +150,8 @@ the Worker (`wrangler secret put`), never in the wasm.
 6. **Link previews, images, audio, themes.** Done (see the table).
 7. **Notifications.** Live notifications through the Notification API, asked
    for from Settings.
-8. **Pop-outs.** The page has one window, so user cards, pop-out chats and
-   other windows need in-page versions, as Settings has.
+8. **Pop-outs.** The page has one window, so pop-out chats need an in-page
+   version, as Settings and user cards have.
 9. **Polish.** Preload the icons the first screen uses, since the kit's web
    loader only shows a fetched icon on the next repaint. Make the window title
    set `document.title`. Handle the page being hidden (throttle the animation
