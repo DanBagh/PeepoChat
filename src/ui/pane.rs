@@ -622,15 +622,22 @@ impl Pane {
         true
     }
 
-    /// Look at the last word of the draft: `:` and two letters suggests emotes, `@` and a letter suggests chatters from this chat.
+    /// Look at the last word of the draft: two letters (or `:` and two letters) suggest emotes, `@` and a letter suggests chatters from this chat. Case doesn't matter.
     fn update_suggest(&mut self, cx: &mut Context<Self>) {
         let value = self.composer.read(cx).value().to_string();
         let start = value.rfind(char::is_whitespace).map(|i| i + 1).unwrap_or(0);
         let word = &value[start..];
         let items: Vec<SuggestItem> = match (self.room.clone(), word.chars().next()) {
-            (Some(room), Some(':')) if word.chars().count() >= 3 => {
+            (Some(room), Some(c)) if c != '@' && c != '/' && !word.contains("://") && word.trim_start_matches(':').chars().count() >= 2 => {
                 let r = room.read(cx);
-                crate::emotes::suggest(&r.channels, &word[1..], 8).into_iter().map(SuggestItem::Emote).collect()
+                let typed = word.trim_start_matches(':');
+                let found = crate::emotes::suggest(&r.channels, typed, 8);
+                // Nothing to suggest once the word already is the only match, spelled the same.
+                if found.len() == 1 && found[0].name.as_ref() == typed {
+                    Vec::new()
+                } else {
+                    found.into_iter().map(SuggestItem::Emote).collect()
+                }
             }
             (Some(room), Some('@')) if word.chars().count() >= 2 => {
                 let q = word[1..].to_lowercase();
@@ -650,7 +657,9 @@ impl Pane {
             _ => Vec::new(),
         };
         let had = self.suggest.is_some();
-        self.suggest = (!items.is_empty()).then(|| Suggest { start, items, sel: 0 });
+        // With a `:` the list is asked for, so Enter picks from it; on a plain word Enter still sends unless you moved through the list.
+        let enter_picks = word.starts_with(':') || word.starts_with('@');
+        self.suggest = (!items.is_empty()).then(|| Suggest { start, items, sel: 0, enter_picks });
         if had || self.suggest.is_some() {
             cx.notify();
         }
@@ -679,8 +688,18 @@ impl Pane {
         let Some(sg) = self.suggest.as_mut() else { return false };
         let n = sg.items.len();
         match key {
-            "up" => sg.sel = (sg.sel + n - 1) % n,
-            "down" => sg.sel = (sg.sel + 1) % n,
+            "up" => {
+                sg.sel = (sg.sel + n - 1) % n;
+                sg.enter_picks = true;
+            }
+            "down" => {
+                sg.sel = (sg.sel + 1) % n;
+                sg.enter_picks = true;
+            }
+            "enter" if !sg.enter_picks => {
+                self.suggest = None;
+                return false;
+            }
             "tab" | "enter" => {
                 let ix = sg.sel;
                 self.accept_suggest(ix, window, cx);
@@ -743,7 +762,7 @@ impl Pane {
                     .flex()
                     .flex_col()
                     .children(rows)
-                    .child(div().px(px(6.)).pt(px(3.)).text_size(px(10.5)).text_color(c(p.faint)).child("↑↓ to choose · Tab or Enter to use · Esc to close"))
+                    .child(div().px(px(6.)).pt(px(3.)).text_size(px(10.5)).text_color(c(p.faint)).child(if sg.enter_picks { "↑↓ to choose · Tab or Enter to use · Esc to close" } else { "Tab to use · ↑↓ to choose · Esc to close" }))
                     .into_any_element(),
             );
         }
@@ -1857,6 +1876,8 @@ struct Suggest {
     start: usize,
     items: Vec<SuggestItem>,
     sel: usize,
+    /// Whether Enter picks the selection (or sends the message).
+    enter_picks: bool,
 }
 
 enum SuggestItem {
