@@ -93,8 +93,18 @@ pub async fn detect(info: &ChannelInfo) -> Vec<SisterCandidate> {
 
     // Run everything concurrently; 7TV-linked results win over name matches.
     let (linked, named) = futures::join!(futures::future::join_all(linked_probes), futures::future::join_all(name_probes));
+    // A same-name hit only counts when the channel found really carries that name: a lookup can land on an unrelated channel (youtube.com/@xqc resolved to "Flasher CS2").
+    let squash = |s: &str| s.trim_start_matches('@').chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+    let want = squash(&name);
+    let named = named.into_iter().flatten().filter(|c| {
+        let ok = squash(&c.info.login) == want || squash(&c.info.display_name) == want;
+        if !ok {
+            log::debug!("sister: dropping {:?} {:?} / {:?}, name doesn't match {name:?}", c.info.platform, c.info.login, c.info.display_name);
+        }
+        ok
+    });
     let mut out: Vec<SisterCandidate> = Vec::new();
-    for c in linked.into_iter().chain(named).flatten() {
+    for c in linked.into_iter().flatten().chain(named) {
         if c.info.platform == info.platform || out.iter().any(|o| o.info.platform == c.info.platform) {
             continue;
         }
