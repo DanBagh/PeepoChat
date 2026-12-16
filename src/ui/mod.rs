@@ -328,6 +328,8 @@ impl Workspace {
     /// Show a room in the focused pane, or focus the pane already showing it.
     fn show_room(&mut self, room_ix: usize, cx: &mut Context<Self>) {
         let Some(room) = self.rooms.get(room_ix).cloned() else { return };
+        // Picking a chat leaves the Mentions page.
+        self.mentions_page = None;
         if let Some(i) = self.panes.iter().position(|(p, _)| p.read(cx).room.as_ref() == Some(&room)) {
             self.focused = i;
         } else if let Some((pane, _)) = self.panes.get(self.focused) {
@@ -341,6 +343,8 @@ impl Workspace {
     /// Open a room in a new pane to the right of the focused one.
     fn show_room_in_split(&mut self, room_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room) = self.rooms.get(room_ix).cloned() else { return };
+        // Picking a chat leaves the Mentions page.
+        self.mentions_page = None;
         if let Some(i) = self.panes.iter().position(|(p, _)| p.read(cx).room.as_ref() == Some(&room)) {
             self.focused = i;
         } else {
