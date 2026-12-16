@@ -14,6 +14,25 @@
 </head>
 <body>
   <div id="loading">Loading PeepoChat…</div>
+  <script>
+    // Some ways of asking for a context menu never press the right button:
+    // Ctrl+click on a Mac, a long press on a touch screen, some pens and
+    // touchpads. The browser only sends `contextmenu`, which the app doesn't
+    // listen to, so turn a lone one into a right-button press and release.
+    let lastRightPress = 0;
+    addEventListener("pointerdown", (e) => { if (e.button === 2) lastRightPress = performance.now(); }, true);
+    addEventListener("contextmenu", (e) => {
+      const canvas = e.target;
+      if (!(canvas instanceof HTMLCanvasElement) || performance.now() - lastRightPress < 1000) return;
+      const init = {
+        bubbles: true, cancelable: true, composed: true,
+        clientX: e.clientX, clientY: e.clientY, screenX: e.screenX, screenY: e.screenY,
+        pointerId: 9999, pointerType: "mouse", button: 2, buttons: 2,
+      };
+      canvas.dispatchEvent(new PointerEvent("pointerdown", init));
+      canvas.dispatchEvent(new PointerEvent("pointerup", { ...init, buttons: 0 }));
+    }, true);
+  </script>
   <script type="module">
     import init from "./pkg/peepochat.js";
     try {
