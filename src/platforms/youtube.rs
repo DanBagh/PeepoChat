@@ -10,6 +10,7 @@
 //! logged-in Google account. A Data API key (`PEEPOCHAT_YOUTUBE_API_KEY`,
 //! baked in at build time) is optional and only used as a lookup fallback.
 
+use crate::rt::BrowserUa;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -134,7 +135,7 @@ fn s(v: &Value, k: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 fn web_request(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-    req.header(reqwest::header::USER_AGENT, crate::rt::BROWSER_USER_AGENT)
+    req.browser_ua()
         .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
         .header(reqwest::header::COOKIE, CONSENT_COOKIE)
 }

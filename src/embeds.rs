@@ -4,6 +4,7 @@
 //! [`preview`] is called from render code: it never blocks. The first call
 //! for a URL spawns a fetch on tokio; the result is cached and the UI is asked
 //! to redraw when it arrives.
+use crate::rt::BrowserUa;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -102,7 +103,8 @@ fn is_soundcloud(url: &str) -> bool {
 }
 
 async fn clyp_info(id: &str) -> anyhow::Result<Value> {
-    Ok(crate::rt::http().get(format!("https://api.clyp.it/{id}")).send().await?.error_for_status()?.json().await?)
+    let url = crate::rt::page_url(&format!("https://api.clyp.it/{id}"));
+    Ok(crate::rt::http().get(url).send().await?.error_for_status()?.json().await?)
 }
 
 /// The URL of the audio file itself. Audio sites without a file extension point to their media server (Vocaroo) or are looked up (Clyp's file links are signed and expire); direct links stay as they are.
@@ -571,15 +573,23 @@ async fn fetch_file(url: &str, kind: LinkKind) -> LinkPreview {
     let mut p = LinkPreview::basic(url);
     p.kind = kind;
     let media = media_url(url).await.unwrap_or_else(|_| url.to_string());
-    let mut req = crate::rt::http().head(&media).header(reqwest::header::USER_AGENT, crate::rt::BROWSER_USER_AGENT);
-    if media.contains("vocaroo.com/") {
-        req = req.header(reqwest::header::REFERER, "https://vocaroo.com/");
-    }
+    // In the browser the site's Worker looks the file up: it answers with the
+    // file's type and size but no body (see rt::page_url).
+    #[cfg(target_family = "wasm")]
+    let req = crate::rt::http().get(crate::rt::page_url(&media));
+    #[cfg(not(target_family = "wasm"))]
+    let req = {
+        let mut req = crate::rt::http().head(&media).browser_ua();
+        if media.contains("vocaroo.com/") {
+            req = req.header(reqwest::header::REFERER, "https://vocaroo.com/");
+        }
+        req
+    };
     let resp = req
         .send()
         .await;
     if let Ok(resp) = resp.and_then(|r| r.error_for_status()) {
-        if let Some(len) = resp.headers().get(reqwest::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()) {
+        if let Some(len) = upstream_length(&resp) {
             p.facts.push(format_size(len));
         }
         if let Some(k) = resp
@@ -597,24 +607,36 @@ async fn fetch_file(url: &str, kind: LinkKind) -> LinkPreview {
 
 const MAX_HTML: usize = 512 * 1024;
 
+/// The size of the file behind `resp`, if the server said. Through the
+/// browser build's proxy that's the `X-Upstream-Length` header.
+fn upstream_length(resp: &reqwest::Response) -> Option<u64> {
+    let header = if cfg!(target_family = "wasm") { "x-upstream-length" } else { "content-length" };
+    resp.headers().get(header).and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok())
+}
+
 async fn fetch_page(url: &str) -> anyhow::Result<LinkPreview> {
     #[cfg_attr(target_family = "wasm", allow(unused_mut))]
     let mut resp = crate::rt::http()
-        .get(url)
-        .header(reqwest::header::USER_AGENT, crate::rt::BROWSER_USER_AGENT)
+        .get(crate::rt::page_url(url))
+        .browser_ua()
         .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5")
         .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.8")
         .send()
         .await?
         .error_for_status()?;
-    let final_url = resp.url().to_string();
+    // Through the browser build's proxy, the page's address after redirects
+    // comes in a header.
+    let final_url = match resp.headers().get("x-final-url").and_then(|v| v.to_str().ok()) {
+        Some(u) if cfg!(target_family = "wasm") => u.to_string(),
+        _ => resp.url().to_string(),
+    };
     let content_type = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let length = resp.content_length();
+    let length = upstream_length(&resp);
 
     if !content_type.is_empty() && !content_type.contains("html") {
         let mut p = LinkPreview::basic(url);

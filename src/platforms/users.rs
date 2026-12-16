@@ -1,4 +1,5 @@
 //! User cards: profile details for a chatter, and moderation actions.
+use crate::rt::BrowserUa;
 use chrono::{DateTime, Local};
 use serde_json::{Value, json};
 
@@ -79,8 +80,8 @@ async fn twitch(channel: &str, login: &str) -> anyhow::Result<UserProfile> {
 
 async fn kick(channel: &str, login: &str) -> anyhow::Result<UserProfile> {
     let resp = crate::rt::http()
-        .get(format!("https://kick.com/api/v2/channels/{channel}/users/{}", login.to_lowercase()))
-        .header("User-Agent", crate::rt::BROWSER_USER_AGENT)
+        .get(crate::rt::kick_url(format!("https://kick.com/api/v2/channels/{channel}/users/{}", login.to_lowercase())))
+        .browser_ua()
         .header("Accept", "application/json")
         .send()
         .await?;

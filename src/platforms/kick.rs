@@ -1,6 +1,7 @@
 //! Kick chat: channel lookup via kick.com's web API, live chat via Kick's
 //! Pusher websocket, sending via the official public API.
 
+use crate::rt::BrowserUa;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -48,8 +49,8 @@ fn parse_slug(query: &str) -> anyhow::Result<String> {
 
 async fn fetch_channel(slug: &str) -> anyhow::Result<Value> {
     let resp = crate::rt::http()
-        .get(format!("https://kick.com/api/v2/channels/{slug}"))
-        .header("User-Agent", crate::rt::BROWSER_USER_AGENT)
+        .get(crate::rt::kick_url(format!("https://kick.com/api/v2/channels/{slug}")))
+        .browser_ua()
         .header("Accept", "application/json")
         .send()
         .await?;
@@ -156,8 +157,8 @@ pub async fn lookup(query: &str) -> anyhow::Result<ChannelInfo> {
 /// Title of the most recent past stream (shown while offline).
 async fn last_title(slug: &str) -> Option<String> {
     let resp = crate::rt::http()
-        .get(format!("https://kick.com/api/v2/channels/{slug}/videos"))
-        .header("User-Agent", crate::rt::BROWSER_USER_AGENT)
+        .get(crate::rt::kick_url(format!("https://kick.com/api/v2/channels/{slug}/videos")))
+        .browser_ua()
         .header("Accept", "application/json")
         .send()
         .await
@@ -171,8 +172,8 @@ pub async fn history(channel: &ChannelState) -> anyhow::Result<Vec<Arc<ChatMessa
     // Keyed by the *channel* id; the chatroom id returns nothing.
     let Some(id) = channel.info.read().kick_channel_id else { return Ok(Vec::new()) };
     let resp = crate::rt::http()
-        .get(format!("https://kick.com/api/v2/channels/{id}/messages"))
-        .header("User-Agent", crate::rt::BROWSER_USER_AGENT)
+        .get(crate::rt::kick_url(format!("https://kick.com/api/v2/channels/{id}/messages")))
+        .browser_ua()
         .header("Accept", "application/json")
         .send()
         .await?;
@@ -228,8 +229,8 @@ fn kick_emote(id: &str, name: &str) -> Arc<Emote> {
 pub async fn load_emotes(channel: Arc<ChannelState>) -> anyhow::Result<()> {
     let slug = channel.info.read().login.clone();
     let resp = crate::rt::http()
-        .get(format!("https://kick.com/emotes/{slug}"))
-        .header("User-Agent", crate::rt::BROWSER_USER_AGENT)
+        .get(crate::rt::kick_url(format!("https://kick.com/emotes/{slug}")))
+        .browser_ua()
         .header("Accept", "application/json")
         .send()
         .await?;
@@ -552,8 +553,8 @@ pub async fn fetch_pusher_creds(channel_id: Option<u64>) -> anyhow::Result<Pushe
         None => "https://web.kick.com/api/v1/realtime/connection".to_string(),
     };
     let resp = crate::rt::http()
-        .post(url)
-        .header("User-Agent", crate::rt::BROWSER_USER_AGENT)
+        .post(crate::rt::kick_url(url))
+        .browser_ua()
         .header("Accept", "application/json")
         .json(&body)
         .send()

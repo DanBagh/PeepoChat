@@ -195,7 +195,7 @@ fn evict(s: &mut Store) {
 }
 
 async fn fetch_and_decode(url: &str) -> anyhow::Result<Loaded> {
-    let resp = crate::rt::http().get(url).send().await?;
+    let resp = crate::rt::http().get(crate::rt::image_url(url).as_ref()).send().await?;
     if !resp.status().is_success() {
         anyhow::bail!("HTTP {}", resp.status());
     }

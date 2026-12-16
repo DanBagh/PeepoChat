@@ -4,6 +4,7 @@
 //! owns it and builds sinks on request. The `Sink` itself is thread-safe and
 //! lives in shared state so the UI can read the position and pause/resume
 //! without a round trip. Downloads run on tokio.
+use crate::rt::BrowserUa;
 use std::io::Cursor;
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
@@ -153,7 +154,7 @@ fn extension_hint(url: &str) -> Option<String> {
 }
 
 async fn download(url: &str) -> anyhow::Result<bytes::Bytes> {
-    let mut req = crate::rt::http().get(url).header(reqwest::header::USER_AGENT, crate::rt::BROWSER_USER_AGENT);
+    let mut req = crate::rt::http().get(url).browser_ua();
     // Vocaroo's media server refuses requests that don't come from its site.
     if url.contains("vocaroo.com/") {
         req = req.header(reqwest::header::REFERER, "https://vocaroo.com/");

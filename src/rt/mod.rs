@@ -38,6 +38,102 @@ pub const USER_AGENT: &str = concat!("PeepoChat/", env!("CARGO_PKG_VERSION"));
 /// send their own and ignore this.
 pub const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 
+/// Requests that should look like they come from a browser.
+pub trait BrowserUa {
+    /// Send a browser's user agent on the desktop. In the browser the page's
+    /// own is sent anyway, and setting one makes Firefox ask the site for
+    /// permission first (a CORS preflight), which most sites refuse.
+    fn browser_ua(self) -> Self;
+}
+
+impl BrowserUa for reqwest::RequestBuilder {
+    fn browser_ua(self) -> Self {
+        #[cfg(not(target_family = "wasm"))]
+        return self.header(reqwest::header::USER_AGENT, BROWSER_USER_AGENT);
+        #[cfg(target_family = "wasm")]
+        self
+    }
+}
+
+/// The site the browser build is served from (`https://preview.peepochat.com`).
+#[cfg(target_family = "wasm")]
+pub fn site_origin() -> String {
+    web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default()
+}
+
+#[cfg(target_family = "wasm")]
+fn site_route(route: &str, url: &str) -> String {
+    let enc: String = url::form_urlencoded::byte_serialize(url.as_bytes()).collect();
+    format!("{}/api/{route}?url={enc}", site_origin())
+}
+
+/// Where to fetch another site's page or API from. A page can only read
+/// sites that send CORS headers, so the browser build goes through the
+/// site's Worker (`/api/preview`, webapp/worker/proxy.ts). Its answer has
+/// the page's final address in `X-Final-Url`, and for files no body but
+/// their size in `X-Upstream-Length`.
+pub fn page_url(url: &str) -> String {
+    #[cfg(target_family = "wasm")]
+    return site_route("preview", url);
+    #[cfg(not(target_family = "wasm"))]
+    url.to_string()
+}
+
+/// Where to fetch an image from. Most emote and avatar hosts send CORS
+/// headers; the rest (BetterTTV's CDN, link thumbnails) go through the
+/// site's Worker in the browser build.
+pub fn image_url(url: &str) -> std::borrow::Cow<'_, str> {
+    #[cfg(target_family = "wasm")]
+    {
+        const CORS_HOSTS: &[&str] = &[
+            "cdn.7tv.app",
+            "static-cdn.jtvnw.net",
+            "cdn.frankerfacez.com",
+            "files.kick.com",
+            "i.ytimg.com",
+            "pbs.twimg.com",
+            "cdn.discordapp.com",
+            "i.imgur.com",
+        ];
+        let host = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string));
+        if host.is_some_and(|h| CORS_HOSTS.contains(&h.as_str())) || url.starts_with(&site_origin()) || url.starts_with("data:") {
+            return std::borrow::Cow::Borrowed(url);
+        }
+        return std::borrow::Cow::Owned(site_route("image", url));
+    }
+    #[cfg(not(target_family = "wasm"))]
+    std::borrow::Cow::Borrowed(url)
+}
+
+/// Where audio plays from in the browser: the file itself, or through the
+/// site's Worker for hosts that only serve their own site (Vocaroo).
+#[cfg(target_family = "wasm")]
+pub fn media_stream_url(url: &str) -> String {
+    if url.contains("vocaroo.com/") {
+        return site_route("media", url);
+    }
+    url.to_string()
+}
+
+/// Where to call a kick.com API from. kick.com is behind bot protection and
+/// web.kick.com sends no CORS headers, so the browser build goes through the
+/// site's Worker (`/api/kick/…`, webapp/worker/kick.ts).
+pub fn kick_url(url: String) -> String {
+    #[cfg(target_family = "wasm")]
+    {
+        for (from, to) in [
+            ("https://kick.com/api/v2/", "/api/kick/v2/"),
+            ("https://kick.com/emotes/", "/api/kick/emotes/"),
+            ("https://web.kick.com/api/v1/realtime/", "/api/kick/realtime/"),
+        ] {
+            if let Some(rest) = url.strip_prefix(from) {
+                return format!("{}{to}{rest}", site_origin());
+            }
+        }
+    }
+    url
+}
+
 /// `Send` on desktop, where spawned work runs on tokio's thread pool; nothing
 /// in the browser, where everything runs on the page's one thread and
 /// `fetch`/`WebSocket` futures aren't `Send`.
