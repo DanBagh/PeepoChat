@@ -315,6 +315,23 @@ fn preview(t: &Theme) -> impl IntoElement {
     let chip = |s: &str| div().px_1p5().rounded(px(l.radius.min(8.))).bg(c(k.chip_bg)).border_1().border_color(c(k.chip_border)).text_color(c(k.link)).child(s.to_string()).into_any_element();
     let mention = |s: &str| div().px_1().rounded(px(4.)).bg(c(k.accent_soft)).text_color(c(k.mention_text)).child(s.to_string()).into_any_element();
 
+    // Rounded avatar with a live dot, a platform badge and, for the open chat, the accent bar beside it.
+    let avatar = |col: u32, live: bool, open: bool, badge: u32| {
+        div()
+            .relative()
+            .w_full()
+            .flex()
+            .justify_center()
+            .when(open, |d| d.child(div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(3.)).rounded_r(px(2.)).bg(c(k.accent))))
+            .child(
+                div()
+                    .relative()
+                    .size(px(32.))
+                    .child(div().size_full().rounded(px(l.radius + 4.)).bg(c(col)).when(open, |d| d.border_2().border_color(c(k.accent))))
+                    .when(live, |d| d.child(div().absolute().top(px(-1.)).right(px(-1.)).size(px(9.)).rounded_full().bg(c(k.live)).border_2().border_color(c(k.panel))))
+                    .child(div().absolute().bottom(px(-2.)).right(px(-2.)).size(px(12.)).rounded(px(3.)).bg(c(badge)).border_2().border_color(c(k.panel))),
+            )
+    };
     let sidebar = div()
         .w(px(52.))
         .flex_none()
@@ -326,11 +343,15 @@ fn preview(t: &Theme) -> impl IntoElement {
         .flex_col()
         .items_center()
         .gap_2()
-        .pt_2()
-        .child(div().size(px(30.)).rounded_full().border_2().border_color(c(k.live)).bg(c(k.elevated_2)))
-        .child(div().size(px(30.)).rounded_full().bg(c(k.elevated_2)))
-        .child(div().size(px(30.)).rounded_full().bg(c(k.elevated_2)).border_1().border_color(c(k.border)))
-        .child(div().size(px(30.)).rounded_full().flex().items_center().justify_center().text_color(c(k.success)).child("+"));
+        .pt_1p5()
+        .pb_2()
+        .child(div().flex().gap(px(2.)).child(icon("search", 12., k.muted)).child(icon("list-filter", 12., k.muted)))
+        .child(avatar(k.elevated_2, true, true, 0x9146FFFF))
+        .child(avatar(k.elevated_2, true, false, 0x53FC18FF))
+        .child(avatar(k.elevated_2, false, false, 0x9146FFFF))
+        .child(div().size(px(32.)).rounded_full().flex().items_center().justify_center().bg(c(k.elevated)).child(icon("plus", 15., k.accent)))
+        .child(div().flex_1())
+        .child(div().pt_1().w_full().flex().justify_center().border_t_1().border_color(c(k.border_soft)).child(icon("at-sign", 15., k.muted)));
 
     let header = div()
         .flex()
@@ -338,12 +359,12 @@ fn preview(t: &Theme) -> impl IntoElement {
         .gap_2()
         .h(px(l.header_height.min(44.)))
         .px_3()
-        .border_b_1()
-        .border_color(c(k.border_soft))
+        .border_b_2()
+        .border_color(c(k.accent))
         .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(k.text)).child("peepo"))
-        .child(div().px_1().rounded(px(4.)).bg(c(k.live)).text_size(px(10.)).font_weight(FontWeight::BOLD).text_color(gpui_kit::white()).child("LIVE"))
-        .child(div().text_size(px(12.)).text_color(c(k.live_text)).child("12.4K"))
-        .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(c(k.muted)).child("Just chatting with chat"));
+        .child(div().size(px(10.)).rounded(px(2.)).bg(c(0x9146FFFF)))
+        .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(c(k.muted)).child("Just chatting with chat"))
+        .child(icon("x", 13., k.muted));
 
     let messages = div()
         .flex()
@@ -377,7 +398,7 @@ fn preview(t: &Theme) -> impl IntoElement {
     let popup = div()
         .absolute()
         .right(px(12.))
-        .bottom(px(56.))
+        .bottom(px(74.))
         .w(px(170.))
         .p_2()
         .rounded(px(l.radius + 2.))
@@ -394,15 +415,38 @@ fn preview(t: &Theme) -> impl IntoElement {
         .child(div().px_1().rounded(px(4.)).bg(c(k.hover)).text_color(c(k.text_dim)).child("Kick · 2.3K (hovered)"))
         .child(div().text_color(c(k.faint)).child("Click to open the stream"));
 
+    let latest = div()
+        .absolute()
+        .bottom(px(44.))
+        .left_0()
+        .right_0()
+        .flex()
+        .justify_center()
+        .child(div().flex().items_center().gap_1().px_2p5().py_1().rounded_full().bg(c(k.accent)).text_size(px(11.5)).text_color(c(k.on_accent)).child(icon("arrow-down", 12., k.on_accent)).child("Latest"));
+
     let composer = div()
         .flex()
         .items_center()
-        .gap_2()
-        .p_2()
-        .border_t_1()
-        .border_color(c(k.border_soft))
-        .child(div().flex_1().h(px(32.)).px_2().flex().items_center().rounded(px(l.radius)).bg(c(k.elevated)).border_1().border_color(c(k.border)).text_color(c(k.faint)).child("Send a message"))
-        .child(div().h(px(32.)).px_3().flex().items_center().rounded(px(l.radius)).bg(c(k.accent)).text_color(c(k.on_accent)).font_weight(FontWeight::SEMIBOLD).child("Chat"));
+        .gap_1p5()
+        .px_1p5()
+        .pb_1p5()
+        .pt_1()
+        .child(div().size(px(20.)).flex().items_center().justify_center().child(icon("chevrons-left", 13., k.text_dim)))
+        .child(
+            div()
+                .flex_1()
+                .h(px(32.))
+                .px_2()
+                .flex()
+                .items_center()
+                .rounded(px(l.radius))
+                .bg(c(k.elevated))
+                .border_1()
+                .border_color(c(k.accent))
+                .child(div().flex_1().truncate().text_size(px(12.)).text_color(c(k.faint)).child("Send message as you…"))
+                .child(icon("face-slightly-smiling", 15., k.muted)),
+        )
+        .child(div().p(px(7.)).child(icon("send", 15., k.muted)));
 
     div()
         .flex_1()
@@ -423,7 +467,7 @@ fn preview(t: &Theme) -> impl IntoElement {
                 .min_h_0()
                 .flex()
                 .child(sidebar)
-                .child(div().relative().flex_1().min_w_0().flex().flex_col().bg(c(k.bg)).child(header).child(messages).child(composer).child(popup)),
+                .child(div().relative().flex_1().min_w_0().flex().flex_col().bg(c(k.bg)).child(header).child(messages).child(composer).child(latest).child(popup)),
         )
         .child(
             div()
