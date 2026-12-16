@@ -210,13 +210,14 @@ impl Pane {
                 if speed != 0. {
                     if let Some(room) = &this.room {
                         let list = &room.read(cx).list;
-                        // While following new messages the list snaps back to the end on every layout, so let go of the tail first. It re-engages whenever the view is within 1px of the bottom, and the first steps out of the dead zone are smaller than that, so leave the bottom by a couple of pixels at once.
-                        let mut step = speed;
                         if speed < 0. && list.is_following_tail() {
+                            // While following new messages the list's position is "past the last message", not the real top of the view, so scroll_by from there lands below the bottom, gets clamped, and the list re-attaches. Start from the real bottom instead, and leave it by more than the 1px it re-attaches within.
+                            let bottom = list.max_offset_for_scrollbar().y;
                             list.pause_following_tail();
-                            step = step.min(-2.);
+                            list.set_offset_from_scrollbar(gpui_kit::point(px(0.), -(bottom - px((-speed).max(2.)))));
+                        } else {
+                            list.scroll_by(px(speed));
                         }
-                        list.scroll_by(px(step));
                     }
                     cx.notify();
                 }
