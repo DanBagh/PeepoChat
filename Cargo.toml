@@ -28,6 +28,9 @@ bytes = "1"
 base64 = "0.22"
 sha2 = "0.10"
 
+[build-dependencies]
+winresource = "0.1"
+
 [profile.dev]
 opt-level = 1
 
