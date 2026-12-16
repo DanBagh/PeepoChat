@@ -15,6 +15,7 @@ mod notify;
 mod platforms;
 mod rt;
 mod sister;
+mod streamer;
 mod tokenize;
 mod ui;
 

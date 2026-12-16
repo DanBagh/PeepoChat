@@ -290,7 +290,7 @@ impl Room {
                 if let Some(lv) = &fresh.live {
                     let title = lv.title.clone();
                     self.note(format!("{} went live on {}{}", fresh.display_name, fresh.platform.label(), if title.is_empty() { String::new() } else { format!(": {title}") }), cx);
-                    if config::config().read().settings.live_notifications {
+                    if config::config().read().settings.live_notifications && !crate::streamer::active() {
                         crate::notify::went_live(&fresh.display_name, fresh.platform.label(), &title);
                     }
                 }

@@ -164,7 +164,7 @@ impl Cache {
 /// Cached preview for `url`, or `None` while loading / on failure. The first
 /// call starts a background fetch and calls `rt::request_redraw()` when done.
 pub fn preview(url: &str) -> Option<Arc<LinkPreview>> {
-    let enabled = crate::config::config().read().settings.link_previews;
+    let enabled = crate::config::config().read().settings.link_previews && !crate::streamer::active();
     let mut c = cache().lock();
     if !enabled {
         if c.offline.len() > CACHE_CAP {

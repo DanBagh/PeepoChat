@@ -533,6 +533,8 @@ impl SettingsPanel {
             .child(Self::toggle("Animated emotes", "Play GIF and animated WebP emotes", s.animate_emotes, |s, v| s.animate_emotes = v, cx))
             .child(Self::toggle("Link previews", "Show titles and details for links (contacts the linked site)", s.link_previews, |s, v| s.link_previews = v, cx))
             .child(Self::toggle("Inline audio player", "Play .mp3, .ogg and .wav links right in chat", s.inline_audio, |s, v| s.inline_audio = v, cx))
+            .child(Self::toggle("Streamer mode", "Hide link previews, stream preview images and desktop notifications", s.streamer_mode, |s, v| s.streamer_mode = v, cx))
+            .child(Self::toggle("Streamer mode while OBS runs", "Turn streamer mode on by itself whenever OBS is open", s.streamer_mode_obs, |s, v| s.streamer_mode_obs = v, cx))
             .child(Self::toggle("Live notifications", "A desktop notification when one of your channels goes live (a note is always added to its chat)", s.live_notifications, |s, v| s.live_notifications = v, cx))
     }
 

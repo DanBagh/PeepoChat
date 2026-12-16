@@ -978,7 +978,26 @@ impl Workspace {
                     .items_center()
                     .gap_1p5()
                     .child(gpui_kit::img("logo.png").size(px(18.)).flex_none())
-                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c(p.muted)).child("PeepoChat")),
+                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c(p.muted)).child("PeepoChat"))
+                    .when(crate::streamer::active(), |d| {
+                        d.child(
+                            div()
+                                .id("streamer-mode")
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .ml_2()
+                                .px_1p5()
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(c(p.accent_soft))
+                                .text_size(px(11.))
+                                .text_color(c(p.text_dim))
+                                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Link previews, stream images and notifications are hidden. Change it in Settings > Chat.".into()), cx))
+                                .child(icon("eye-off", 11., p.accent))
+                                .child("Streamer mode"),
+                        )
+                    }),
             )
             .child(
                 div().flex().items_center().pr_1().child(

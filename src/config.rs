@@ -87,6 +87,10 @@ pub struct Settings {
     pub mention_words: Vec<String>,
     /// Messages to colour (and optionally count as mentions).
     pub highlights: Vec<crate::highlights::HighlightRule>,
+    /// Streamer mode: no link previews, stream preview images or desktop notifications.
+    pub streamer_mode: bool,
+    /// Turn streamer mode on while OBS is running.
+    pub streamer_mode_obs: bool,
     /// Chat zoom on top of the theme's sizes (1.0 = as the theme says).
     pub zoom: f32,
     /// A Windows notification when a channel goes live.
@@ -146,6 +150,8 @@ impl Default for Settings {
             mention_words: Vec::new(),
             highlights: Vec::new(),
             zoom: 1.0,
+            streamer_mode: false,
+            streamer_mode_obs: true,
             live_notifications: true,
             ignored_users: Vec::new(),
             ignored_phrases: Vec::new(),
