@@ -179,13 +179,20 @@ impl Room {
         let conn = platforms::connect(channel.clone(), self.tx.clone());
         self.connections.insert(channel.key.clone(), conn);
         let (ch, tx) = (channel.clone(), self.tx.clone());
-        crate::rt::spawn(crate::emotes::load_channel(ch, tx));
+        let emotes = crate::rt::spawn(crate::emotes::load_channel(ch, tx));
         // Fill in recent chat so the channel doesn't open empty.
         let ch = channel.clone();
         self._tasks.push(cx.spawn(async move |this, cx| {
-            // Let channel emotes load first so history renders them.
-            cx.background_executor().timer(Duration::from_millis(1500)).await;
-            let Ok(history) = crate::rt::run(async move { anyhow::Ok(platforms::history(ch).await) }).await else { return };
+            // History is parsed once, so wait for the channel's emotes first
+            // (a slow 7TV answer left them as plain words), but not forever.
+            let Ok(history) = crate::rt::run(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(10), emotes).await;
+                anyhow::Ok(platforms::history(ch).await)
+            })
+            .await
+            else {
+                return;
+            };
             let _ = this.update(cx, |room, cx| room.insert_history(history, cx));
         }));
         self.channels.push(channel);
