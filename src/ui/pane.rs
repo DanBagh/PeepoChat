@@ -206,11 +206,13 @@ impl Pane {
                 if speed != 0. {
                     if let Some(room) = &this.room {
                         let list = &room.read(cx).list;
-                        // While following new messages the list snaps back to the end on every layout, so let go of the tail first; it re-engages once the view reaches the bottom again.
-                        if speed < 0. {
+                        // While following new messages the list snaps back to the end on every layout, so let go of the tail first. It re-engages whenever the view is within 1px of the bottom, and the first steps out of the dead zone are smaller than that, so leave the bottom by a couple of pixels at once.
+                        let mut step = speed;
+                        if speed < 0. && list.is_following_tail() {
                             list.pause_following_tail();
+                            step = step.min(-2.);
                         }
-                        list.scroll_by(px(speed));
+                        list.scroll_by(px(step));
                     }
                     cx.notify();
                 }
