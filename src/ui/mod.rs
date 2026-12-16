@@ -10,7 +10,7 @@ pub mod settings;
 pub mod theme;
 pub mod widgets;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt;
 use gpui_kit::component::TitleBar;
@@ -84,15 +84,21 @@ impl Workspace {
             }
         });
 
-        // Shared animation clock (~40fps while animated emotes are visible),
-        // plus live reload of the active theme file.
+        // Shared animation clock: redraw when a visible animated emote reaches
+        // its next frame, at most 40 times a second, plus live reload of the
+        // active theme file.
         let ticker = cx.spawn(async move |this, cx| {
             let mut tick: u32 = 0;
+            let mut last_frame = Instant::now();
             loop {
-                cx.background_executor().timer(Duration::from_millis(25)).await;
+                cx.background_executor().timer(Duration::from_millis(10)).await;
                 tick = tick.wrapping_add(1);
-                let animate = crate::images::take_animating();
-                let reload = tick % 40 == 0 && theme::poll_reload();
+                // Never faster than 40fps, the old fixed rate.
+                let animate = last_frame.elapsed() >= Duration::from_millis(25) && crate::images::take_animating();
+                if animate {
+                    last_frame = Instant::now();
+                }
+                let reload = tick % 100 == 0 && theme::poll_reload();
                 if animate || reload {
                     let res = this.update(cx, |_, cx| {
                         if reload {

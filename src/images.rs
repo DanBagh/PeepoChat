@@ -50,6 +50,17 @@ impl Loaded {
         let t = (elapsed.as_millis() as u64) % self.total_ms;
         self.frame_ends.partition_point(|&end| end <= t).min(self.frame_ends.len() - 1)
     }
+
+    /// Shared-clock time (ms) at which the frame shown at `elapsed` ends.
+    fn next_change_ms(&self, elapsed: Duration) -> u64 {
+        let now = elapsed.as_millis() as u64;
+        if self.frame_ends.len() <= 1 || self.total_ms == 0 {
+            return u64::MAX;
+        }
+        let t = now % self.total_ms;
+        let end = self.frame_ends.iter().copied().find(|&e| e > t).unwrap_or(self.total_ms);
+        now - t + end
+    }
 }
 
 enum Entry {
@@ -71,6 +82,9 @@ static EPOCH: OnceLock<Instant> = OnceLock::new();
 /// Set while painting any animated image; the UI ticker uses it to decide
 /// whether another frame is needed.
 static ANIMATING: AtomicBool = AtomicBool::new(false);
+/// Earliest shared-clock time (ms) at which a painted animated image changes
+/// frame; redraws wait until then instead of running at a fixed rate.
+static NEXT_FRAME_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
 static ANIMATIONS_ENABLED: AtomicBool = AtomicBool::new(true);
 
 fn store() -> &'static Mutex<Store> {
@@ -86,9 +100,19 @@ pub fn set_animations_enabled(on: bool) {
     ANIMATIONS_ENABLED.store(on, Ordering::Relaxed);
 }
 
-/// Returns and clears the "something animated was painted" flag.
+/// Whether an animated image painted last frame has reached its next frame.
+/// Clears the state once it has, so the redraw records fresh deadlines.
 pub fn take_animating() -> bool {
-    ANIMATING.swap(false, Ordering::Relaxed)
+    if !ANIMATING.load(Ordering::Relaxed) {
+        return false;
+    }
+    let due = NEXT_FRAME_MS.load(Ordering::Relaxed);
+    if (elapsed().as_millis() as u64) < due {
+        return false;
+    }
+    ANIMATING.store(false, Ordering::Relaxed);
+    NEXT_FRAME_MS.store(u64::MAX, Ordering::Relaxed);
+    true
 }
 
 pub fn elapsed() -> Duration {
@@ -225,7 +249,9 @@ pub fn paint(url: &str, bounds: Bounds<Pixels>, radius: f32, window: &mut Window
     let animate = ANIMATIONS_ENABLED.load(Ordering::Relaxed);
     let frame = if animate && img.is_animated() {
         ANIMATING.store(true, Ordering::Relaxed);
-        img.frame_at(elapsed())
+        let now = elapsed();
+        NEXT_FRAME_MS.fetch_min(img.next_change_ms(now), Ordering::Relaxed);
+        img.frame_at(now)
     } else {
         0
     };
