@@ -352,7 +352,20 @@ fn render_name(author: &Author, ix: usize, is_action: bool, ctx: &RowCtx) -> Any
                 highlights.push((offset..offset + len, HighlightStyle { color: Some(color.into()), ..Default::default() }));
                 offset += len;
             }
-            StyledText::new(name.clone()).with_highlights(highlights).into_any_element()
+            let main = StyledText::new(name.clone()).with_highlights(highlights);
+            // 7TV paints carry drop shadows (often a coloured outline) that are part of the look. Sharp ones are drawn as offset copies of the name underneath; wide blurs are too soft to matter at this size.
+            let shadows: Vec<_> = paint.shadows.iter().filter(|s| s.radius <= 1.5 && s.color.a > 0.05 && (s.x.abs() >= 0.25 || s.y.abs() >= 0.25 || s.radius > 0.)).collect();
+            if shadows.is_empty() {
+                main.into_any_element()
+            } else {
+                let mut wrap = div().relative();
+                for sh in shadows {
+                    // A small blur reads as a fainter shadow.
+                    let color = gpui_kit::Rgba { a: sh.color.a * if sh.radius > 0. { 0.7 } else { 1.0 }, ..sh.color };
+                    wrap = wrap.child(div().absolute().left(px(sh.x)).top(px(sh.y)).text_color(gpui_kit::Hsla::from(color)).child(name.clone()));
+                }
+                wrap.child(div().relative().child(main)).into_any_element()
+            }
         }
         _ => div().text_color(gpui_kit::Hsla::from(base_color)).child(name.clone()).into_any_element(),
     };
