@@ -99,6 +99,8 @@ pub struct Settings {
     pub ignored_users: Vec<String>,
     /// Messages containing any of these are hidden (case-insensitive).
     pub ignored_phrases: Vec<String>,
+    /// Offer preview releases as updates, not only stable ones.
+    pub preview_updates: bool,
 }
 
 /// How the sidebar orders chats.
@@ -155,6 +157,7 @@ impl Default for Settings {
             live_notifications: true,
             ignored_users: Vec::new(),
             ignored_phrases: Vec::new(),
+            preview_updates: false,
         }
     }
 }

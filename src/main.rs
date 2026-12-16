@@ -19,6 +19,7 @@ mod sister;
 mod streamer;
 mod tokenize;
 mod ui;
+mod update;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
@@ -54,6 +55,7 @@ fn main() {
         };
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| ui::Workspace::new(window, cx)))
             .detach_and_log_err(cx);
+        update::start();
         cx.on_app_quit(|_| async {
             config::save();
         })

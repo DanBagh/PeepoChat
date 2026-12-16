@@ -1176,7 +1176,7 @@ impl Workspace {
                     }),
             )
             .child(
-                div().flex().items_center().pr_1().child(
+                div().flex().items_center().gap_1().pr_1().children(self.render_update_button(cx)).child(
                     icon_button("tb-split", "columns-2", 15.)
                         .on_mouse_down(MouseButton::Left, stop)
                         .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Add a split (several chats side by side)".into()), cx))
@@ -1189,6 +1189,57 @@ impl Workspace {
                 ),
             )
             .into_any_element()
+    }
+
+    /// Shown in the title bar when a newer release is out: install it, then restart into it.
+    fn render_update_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::update::State;
+        let p = pal();
+        let state = crate::update::current_state();
+        let (label, tip, icon_name): (String, String, &str) = match &state {
+            State::UpToDate => return None,
+            State::Available(r) => (
+                format!("Update to {}", r.version),
+                if r.asset.is_some() { "Download and install it; it runs the next time PeepoChat starts".into() } else { "Open the release page to download it".into() },
+                "download",
+            ),
+            State::Installing(r) => (format!("Installing {}…", r.version), "Downloading the update".into(), "loader"),
+            State::Ready(r) => (format!("Restart for {}", r.version), "The update is installed; restart PeepoChat to use it".into(), "refresh-cw"),
+            State::Failed(r, e) => (format!("Update to {} failed", r.version), format!("{e}\nClick to try again, or download it from the release page")
+                .into(), "triangle-alert"),
+        };
+        let ready = matches!(state, State::Ready(_));
+        let busy = matches!(state, State::Installing(_));
+        Some(
+            div()
+                .id("tb-update")
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py(px(2.))
+                .rounded(px(5.))
+                .bg(c(p.accent_soft))
+                .text_size(px(11.5))
+                .text_color(c(p.text))
+                .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(c(p.accent)).text_color(c(p.on_accent))))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                })
+                .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(tip.clone().into()), cx))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    if ready {
+                        crate::update::restart(cx);
+                    } else if !busy {
+                        crate::update::install();
+                        cx.notify();
+                    }
+                }))
+                .child(icon(icon_name, 12., p.accent))
+                .child(label)
+                .into_any_element(),
+        )
     }
 
     /// Moves the sidebar's shown width toward `target`, easing over a short slide.

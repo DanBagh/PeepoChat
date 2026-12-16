@@ -14,6 +14,8 @@ const KEYS: [&str; 6] = [
 ];
 
 fn main() {
+    // Release builds get their version from the tag (see .github/workflows/release.yml).
+    println!("cargo:rerun-if-env-changed=PEEPOCHAT_VERSION");
     credentials();
     icon();
 }

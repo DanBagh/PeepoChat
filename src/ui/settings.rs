@@ -30,10 +30,11 @@ pub enum Page {
     Highlights,
     Ignored,
     SevenTv,
+    About,
 }
 
 impl Page {
-    const ALL: [Page; 7] = [Page::Accounts, Page::Appearance, Page::Chat, Page::Mentions, Page::Highlights, Page::Ignored, Page::SevenTv];
+    const ALL: [Page; 8] = [Page::Accounts, Page::Appearance, Page::Chat, Page::Mentions, Page::Highlights, Page::Ignored, Page::SevenTv, Page::About];
 
     fn label(self) -> &'static str {
         match self {
@@ -44,6 +45,7 @@ impl Page {
             Page::Highlights => "Highlights",
             Page::Ignored => "Ignored",
             Page::SevenTv => "7TV",
+            Page::About => "About",
         }
     }
 
@@ -56,6 +58,7 @@ impl Page {
             Page::Highlights => "highlighter",
             Page::Ignored => "eye-off",
             Page::SevenTv => "sparkles",
+            Page::About => "info",
         }
     }
 }
@@ -91,6 +94,10 @@ pub struct SettingsPanel {
     ignored_phrases: Entity<InputState>,
     _subs: Vec<Subscription>,
     _task: Option<Task<()>>,
+    /// Result of the last "Check for updates" press.
+    update_note: Option<String>,
+    checking: bool,
+    update_task: Option<Task<()>>,
 }
 
 enum LoginState {
@@ -142,6 +149,9 @@ impl SettingsPanel {
             ignored_phrases,
             _subs: subs,
             _task: None,
+            update_note: None,
+            checking: false,
+            update_task: None,
         };
         if let Some(p) = login {
             this.login(p, cx);
@@ -803,6 +813,78 @@ impl SettingsPanel {
             .child(note("Changes apply to new messages; ones already in chat stay until they scroll away."))
     }
 
+    fn page_about(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::update::{self, State};
+        let p = pal();
+        let s = config::config().read().settings.clone();
+        let status: String = match update::current_state() {
+            State::UpToDate => self.update_note.clone().unwrap_or_else(|| "Updates are checked every hour.".into()),
+            State::Available(r) => format!("{} {} is available. Install it from the button in the title bar.", if r.preview { "Preview" } else { "Version" }, r.version),
+            State::Installing(r) => format!("Installing {}…", r.version),
+            State::Ready(r) => format!("{} is installed and runs the next time PeepoChat starts.", r.version),
+            State::Failed(r, e) => format!("Installing {} failed: {e}", r.version),
+        };
+        let checking = self.checking;
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(page_title("About", "Version and updates."))
+            .child(
+                card()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .p_3()
+                    .child(gpui_kit::img("logo.png").size(px(40.)).flex_none())
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(c(p.text)).child("PeepoChat"))
+                            .child(div().text_size(px(12.)).text_color(c(p.muted)).child(format!("Version {}{}", update::current(), if cfg!(debug_assertions) { " (development build)" } else { "" })))
+                            .child(div().text_size(px(12.)).text_color(c(p.text_dim)).child(status)),
+                    )
+                    .child(
+                        button("check-updates", if checking { "Checking…" } else { "Check for updates" }, false).on_click(cx.listener(|this, _, _, cx| {
+                            if this.checking {
+                                return;
+                            }
+                            this.checking = true;
+                            cx.notify();
+                            this.update_task = Some(cx.spawn(async move |this, cx| {
+                                let result = crate::rt::run(update::check()).await;
+                                let _ = this.update(cx, |this, cx| {
+                                    this.checking = false;
+                                    this.update_note = Some(match result {
+                                        Ok(State::UpToDate) => format!("You're on the latest version (checked {}).", chrono::Local::now().format("%H:%M")),
+                                        Ok(_) => String::new(),
+                                        Err(e) => format!("Couldn't check: {e:#}"),
+                                    });
+                                    cx.notify();
+                                });
+                            }));
+                        })),
+                    ),
+            )
+            .child(Self::toggle("Preview updates", "Also offer preview releases, which get new features first and may have rough edges", s.preview_updates, |s, v| s.preview_updates = v, cx))
+            .child(
+                div()
+                    .id("releases-link")
+                    .px_3()
+                    .py_2()
+                    .text_size(px(12.5))
+                    .text_color(c(p.link))
+                    .cursor_pointer()
+                    .on_click(|_, _, _| {
+                        let _ = open::that(update::RELEASES_PAGE);
+                    })
+                    .child("All releases on GitHub"),
+            )
+    }
+
     fn page_seventv(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let s = config::config().read().settings.clone();
         div()
@@ -859,6 +941,7 @@ impl Render for SettingsPanel {
             Page::Highlights => self.page_highlights(window, cx).into_any_element(),
             Page::Ignored => self.page_ignored(cx).into_any_element(),
             Page::SevenTv => self.page_seventv(cx).into_any_element(),
+            Page::About => self.page_about(cx).into_any_element(),
         };
         let body = if editing {
             // The editor scrolls its own column.
