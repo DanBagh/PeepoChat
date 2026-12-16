@@ -131,7 +131,7 @@ fn apply_token(account: &mut Account, tok: &Value) -> anyhow::Result<()> {
 async fn twitch_login(on_prompt: Box<dyn Fn(DeviceCodePrompt) + Send + Sync>) -> anyhow::Result<Account> {
     let client_id = crate::config::credentials().twitch_client_id;
     if client_id.is_empty() {
-        bail!("No Twitch client id configured. Set PEEPOCHAT_TWITCH_CLIENT_ID or add it in Settings.");
+        bail!("This build has no Twitch client id. Set PEEPOCHAT_TWITCH_CLIENT_ID in .env and rebuild.");
     }
     let (status, dev) =
         post_form("https://id.twitch.tv/oauth2/device", &[("client_id", &client_id), ("scopes", TWITCH_SCOPES)]).await?;
@@ -373,7 +373,7 @@ async fn kick_login() -> anyhow::Result<Account> {
     let creds = crate::config::credentials();
     if creds.kick_client_id.is_empty() || creds.kick_client_secret.is_empty() {
         bail!(
-            "No Kick app credentials configured. Set PEEPOCHAT_KICK_CLIENT_ID and PEEPOCHAT_KICK_CLIENT_SECRET or add them in Settings."
+            "This build has no Kick app credentials. Set PEEPOCHAT_KICK_CLIENT_ID and PEEPOCHAT_KICK_CLIENT_SECRET in .env and rebuild."
         );
     }
     let redirect = format!("http://localhost:{KICK_PORT}/callback");
@@ -443,7 +443,7 @@ async fn google_login() -> anyhow::Result<Account> {
     let creds = crate::config::credentials();
     if creds.google_client_id.is_empty() {
         bail!(
-            "No Google OAuth client configured. Set PEEPOCHAT_GOOGLE_CLIENT_ID and PEEPOCHAT_GOOGLE_CLIENT_SECRET or add them in Settings."
+            "This build has no Google OAuth client. Set PEEPOCHAT_GOOGLE_CLIENT_ID and PEEPOCHAT_GOOGLE_CLIENT_SECRET in .env and rebuild."
         );
     }
     let redirect = format!("http://localhost:{GOOGLE_PORT}/callback");

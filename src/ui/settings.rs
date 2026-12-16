@@ -28,11 +28,10 @@ pub enum Page {
     Chat,
     Mentions,
     SevenTv,
-    Advanced,
 }
 
 impl Page {
-    const ALL: [Page; 6] = [Page::Accounts, Page::Appearance, Page::Chat, Page::Mentions, Page::SevenTv, Page::Advanced];
+    const ALL: [Page; 5] = [Page::Accounts, Page::Appearance, Page::Chat, Page::Mentions, Page::SevenTv];
 
     fn label(self) -> &'static str {
         match self {
@@ -41,7 +40,6 @@ impl Page {
             Page::Chat => "Chat",
             Page::Mentions => "Mentions",
             Page::SevenTv => "7TV",
-            Page::Advanced => "Advanced",
         }
     }
 
@@ -52,7 +50,6 @@ impl Page {
             Page::Chat => "message-square",
             Page::Mentions => "at-sign",
             Page::SevenTv => "sparkles",
-            Page::Advanced => "wrench",
         }
     }
 }
@@ -69,15 +66,8 @@ pub fn open_window(page: Page, login: Option<Platform>, cx: &mut App) -> Task<an
     gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| SettingsPanel::new(page, login, window, cx)))
 }
 
-struct CredField {
-    label: &'static str,
-    hint: &'static str,
-    input: Entity<InputState>,
-}
-
 pub struct SettingsPanel {
     page: Page,
-    creds: Vec<CredField>,
     /// Shared mention words, comma separated.
     mention_words: Entity<InputState>,
     /// Each account's own mention words, by (platform, user id).
@@ -104,31 +94,7 @@ fn split_words(s: &str) -> Vec<String> {
 
 impl SettingsPanel {
     pub fn new(page: Page, login: Option<Platform>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let c = config::config().read().credentials.clone();
         let mut subs = Vec::new();
-        let mut field = |label, hint, value: String, secret: bool, subs: &mut Vec<Subscription>| {
-            let input = cx.new(|cx| {
-                let mut s = InputState::new(window, cx).placeholder(hint);
-                if secret {
-                    s = s.masked(true);
-                }
-                s.default_value(value)
-            });
-            subs.push(cx.subscribe(&input, |this, _, ev: &InputEvent, cx| {
-                if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) {
-                    this.save_inputs(cx);
-                }
-            }));
-            CredField { label, hint, input }
-        };
-        let creds = vec![
-            field("Twitch client ID", "Public client ID from dev.twitch.tv (Device Code flow)", c.twitch_client_id, false, &mut subs),
-            field("YouTube API key", "Google Cloud API key with YouTube Data API v3 enabled", c.youtube_api_key, true, &mut subs),
-            field("Google OAuth client ID", "Desktop OAuth client for sending YouTube messages", c.google_client_id, false, &mut subs),
-            field("Google OAuth client secret", "Secret for the desktop OAuth client", c.google_client_secret, true, &mut subs),
-            field("Kick client ID", "From kick.com developer settings", c.kick_client_id, false, &mut subs),
-            field("Kick client secret", "Kick app secret", c.kick_client_secret, true, &mut subs),
-        ];
         let words = config::config().read().settings.mention_words.join(", ");
         let mention_words = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. dan, danny").default_value(words));
         subs.push(cx.subscribe(&mention_words, |this, _, ev: &InputEvent, cx| {
@@ -136,7 +102,7 @@ impl SettingsPanel {
                 this.save_inputs(cx);
             }
         }));
-        let mut this = Self { page, creds, mention_words, account_words: HashMap::new(), theme_note: None, editor: None, login_state: None, _subs: subs, _task: None };
+        let mut this = Self { page, mention_words, account_words: HashMap::new(), theme_note: None, editor: None, login_state: None, _subs: subs, _task: None };
         if let Some(p) = login {
             this.login(p, cx);
         }
@@ -150,7 +116,6 @@ impl SettingsPanel {
     }
 
     fn save_inputs(&self, cx: &mut Context<Self>) {
-        let v: Vec<String> = self.creds.iter().map(|f| f.input.read(cx).value().trim().to_string()).collect();
         let words = split_words(&self.mention_words.read(cx).value());
         let per_account: Vec<((Platform, String), Vec<String>)> = self.account_words.iter().map(|(k, i)| (k.clone(), split_words(&i.read(cx).value()))).collect();
         {
@@ -161,13 +126,6 @@ impl SettingsPanel {
                     a.mention_words = words;
                 }
             }
-            let c = &mut cfg.credentials;
-            c.twitch_client_id = v[0].clone();
-            c.youtube_api_key = v[1].clone();
-            c.google_client_id = v[2].clone();
-            c.google_client_secret = v[3].clone();
-            c.kick_client_id = v[4].clone();
-            c.kick_client_secret = v[5].clone();
         }
         config::save();
     }
@@ -565,30 +523,6 @@ impl SettingsPanel {
             .child(Self::toggle("Name paints", "Show 7TV name paints, and let other 7TV users see yours when you chat", s.seventv_paints, |s, v| s.seventv_paints = v, cx))
             .child(Self::toggle("Live emote updates", "Apply 7TV emote changes in real time", s.seventv_live_updates, |s, v| s.seventv_live_updates = v, cx))
     }
-
-    fn page_advanced(&mut self) -> impl IntoElement {
-        let mut creds = div().flex().flex_col().gap_3();
-        for f in &self.creds {
-            creds = creds.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_size(px(12.5)).text_color(c(pal().text_dim)).child(f.label))
-                    .child(Input::new(&f.input))
-                    .child(div().text_size(px(11.)).text_color(c(pal().faint)).child(f.hint)),
-            );
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(page_title(
-                "Developer credentials",
-                "These identify the app to each platform. Builds can include them; anything here overrides the built-in ones, and PEEPOCHAT_* environment variables override both. Reading Twitch and Kick chat needs none.",
-            ))
-            .child(card().child(creds))
-    }
 }
 
 impl Render for SettingsPanel {
@@ -633,7 +567,6 @@ impl Render for SettingsPanel {
             Page::Chat => self.page_chat(cx).into_any_element(),
             Page::Mentions => self.page_mentions(cx).into_any_element(),
             Page::SevenTv => self.page_seventv(cx).into_any_element(),
-            Page::Advanced => self.page_advanced().into_any_element(),
         };
         let body = if editing {
             // The editor scrolls its own column.

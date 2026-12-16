@@ -1,8 +1,8 @@
 //! Persistent settings, saved rooms and accounts.
 //!
 //! Stored as JSON in the platform config dir
-//! (`%APPDATA%\PeepoChat\config.json` on Windows). Developer credentials can
-//! also come from environment variables so they never need to be committed.
+//! (`%APPDATA%\PeepoChat\config.json` on Windows). The app's developer
+//! credentials are baked in at build time (see `build.rs`).
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -18,7 +18,6 @@ pub struct Config {
     pub rooms: Vec<SavedRoom>,
     pub folders: Vec<Folder>,
     pub settings: Settings,
-    pub credentials: Credentials,
     pub accounts: Accounts,
     /// Saved split arrangements, restorable from the sidebar.
     pub layouts: Vec<SavedLayout>,
@@ -140,15 +139,10 @@ impl Default for Settings {
 }
 
 /// Developer application credentials. These identify *the app* to each
-/// platform (not the user). Resolved in this order: environment variable at
-/// run time, the value saved in Settings, then the value baked in at build
-/// time (the same variable names set while running `cargo build`), so a
-/// release build ships the app's own ids and users never see this.
-/// Variables: `PEEPOCHAT_TWITCH_CLIENT_ID`, `PEEPOCHAT_KICK_CLIENT_ID`,
-/// `PEEPOCHAT_KICK_CLIENT_SECRET`, `PEEPOCHAT_YOUTUBE_API_KEY`,
-/// `PEEPOCHAT_GOOGLE_CLIENT_ID`, `PEEPOCHAT_GOOGLE_CLIENT_SECRET`.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default)]
+/// platform (not the user) and are baked in at build time from `PEEPOCHAT_*`
+/// variables, set in the environment or in `.env` at the repo root (see
+/// `.env.example`). Users never see or enter them.
+#[derive(Clone, Debug, Default)]
 pub struct Credentials {
     pub twitch_client_id: String,
     pub kick_client_id: String,
@@ -169,21 +163,6 @@ impl Credentials {
             youtube_api_key: s(option_env!("PEEPOCHAT_YOUTUBE_API_KEY")),
             google_client_id: s(option_env!("PEEPOCHAT_GOOGLE_CLIENT_ID")),
             google_client_secret: s(option_env!("PEEPOCHAT_GOOGLE_CLIENT_SECRET")),
-        }
-    }
-
-    pub fn resolved(&self) -> Credentials {
-        fn pick(env: &str, v: &str, built: &str) -> String {
-            std::env::var(env).ok().filter(|s| !s.is_empty()).or_else(|| (!v.is_empty()).then(|| v.to_string())).unwrap_or_else(|| built.to_string())
-        }
-        let b = Self::built_in();
-        Credentials {
-            twitch_client_id: pick("PEEPOCHAT_TWITCH_CLIENT_ID", &self.twitch_client_id, &b.twitch_client_id),
-            kick_client_id: pick("PEEPOCHAT_KICK_CLIENT_ID", &self.kick_client_id, &b.kick_client_id),
-            kick_client_secret: pick("PEEPOCHAT_KICK_CLIENT_SECRET", &self.kick_client_secret, &b.kick_client_secret),
-            youtube_api_key: pick("PEEPOCHAT_YOUTUBE_API_KEY", &self.youtube_api_key, &b.youtube_api_key),
-            google_client_id: pick("PEEPOCHAT_GOOGLE_CLIENT_ID", &self.google_client_id, &b.google_client_id),
-            google_client_secret: pick("PEEPOCHAT_GOOGLE_CLIENT_SECRET", &self.google_client_secret, &b.google_client_secret),
         }
     }
 }
@@ -308,9 +287,9 @@ pub fn config() -> &'static RwLock<Config> {
     })
 }
 
-/// Snapshot of the resolved credentials.
+/// The app's credentials (baked in at build time).
 pub fn credentials() -> Credentials {
-    config().read().credentials.resolved()
+    Credentials::built_in()
 }
 
 pub fn account(p: Platform) -> Option<Account> {

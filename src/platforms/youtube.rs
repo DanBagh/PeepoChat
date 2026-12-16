@@ -7,8 +7,8 @@
 //! `youtubei/v1/live_chat/get_live_chat`. No quota is involved.
 //!
 //! Sending uses the official Data API v3 (`liveChatMessages.insert`) with the
-//! logged-in Google account. A Data API key (`PEEPOCHAT_YOUTUBE_API_KEY` /
-//! Settings) is optional and only used as a lookup fallback.
+//! logged-in Google account. A Data API key (`PEEPOCHAT_YOUTUBE_API_KEY`,
+//! baked in at build time) is optional and only used as a lookup fallback.
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
