@@ -55,6 +55,8 @@ impl Render for NoPreview {
 
 /// Size of the sidebar toggle at the bottom left.
 const SIDEBAR_BUTTON: f32 = 32.;
+/// The sidebar button is as tall as the message box but narrow.
+const SIDEBAR_BUTTON_W: f32 = 20.;
 
 /// Below this pane width a pane drops secondary details.
 const NARROW_PANE: f32 = 440.0;
@@ -1220,7 +1222,8 @@ impl Workspace {
             // Same height and bottom inset as the message box beside it.
             .left(px(shown + 6.))
             .bottom(px(5.))
-            .size(px(SIDEBAR_BUTTON))
+            .w(px(SIDEBAR_BUTTON_W))
+            .h(px(SIDEBAR_BUTTON))
             .flex()
             .items_center()
             .justify_center()
@@ -1241,7 +1244,7 @@ impl Workspace {
             .child(
                 gpui_kit::svg()
                     .path("icons/chevrons-left.svg")
-                    .size(px(16.))
+                    .size(px(14.))
                     .text_color(c(p.text_dim))
                     .with_transformation(gpui_kit::Transformation::rotate(gpui_kit::radians(std::f32::consts::PI * (1. - progress)))),
             )
@@ -1632,7 +1635,7 @@ impl Workspace {
             .border_r_1()
             .border_color(c(p.border_soft))
             .children(self.render_layouts(cx))
-            .child(div().flex().flex_col().items_center().gap(px(2.)).pt_1().child(search_btn).child(filter_btn))
+            .child(div().flex().justify_center().gap(px(2.)).pt_1().child(search_btn).child(filter_btn))
             .child(items)
             .child(self.render_mentions_button(cx))
             .child(self.render_account(cx))
@@ -2306,7 +2309,7 @@ impl Render for Workspace {
                 pn.multi = n > 1;
                 pn.choices = choices;
                 // The first split's message box leaves room for the sidebar button.
-                let gutter = if i == 0 { SIDEBAR_BUTTON + 6. } else { 0. };
+                let gutter = if i == 0 { SIDEBAR_BUTTON_W + 6. } else { 0. };
                 let changed = changed || pn.gutter != gutter;
                 pn.gutter = gutter;
                 if changed {
