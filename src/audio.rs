@@ -153,9 +153,12 @@ fn extension_hint(url: &str) -> Option<String> {
 }
 
 async fn download(url: &str) -> anyhow::Result<bytes::Bytes> {
-    let mut resp = crate::rt::http()
-        .get(url)
-        .header(reqwest::header::USER_AGENT, crate::rt::BROWSER_USER_AGENT)
+    let mut req = crate::rt::http().get(url).header(reqwest::header::USER_AGENT, crate::rt::BROWSER_USER_AGENT);
+    // Vocaroo's media server refuses requests that don't come from its site.
+    if url.contains("vocaroo.com/") {
+        req = req.header(reqwest::header::REFERER, "https://vocaroo.com/");
+    }
+    let mut resp = req
         .timeout(Duration::from_secs(120))
         .send()
         .await?
@@ -336,5 +339,15 @@ mod tests {
         assert_eq!(extension_hint("https://a.b/c/song.MP3?x=1").as_deref(), Some("mp3"));
         assert_eq!(extension_hint("https://a.b/c/track.m4a#t").as_deref(), Some("m4a"));
         assert_eq!(extension_hint("https://a.b/c/noext"), None);
+    }
+
+    #[test]
+    #[ignore]
+    fn downloads_vocaroo_and_clyp() {
+        for url in ["https://voca.ro/1kxyWzRgrkkH", "https://clyp.it/cywmbuxn"] {
+            let data = crate::rt::runtime().block_on(async { download(&crate::embeds::media_url(url).await?).await }).unwrap();
+            println!("{url}: {} bytes", data.len());
+            assert!(data.len() > 10_000);
+        }
     }
 }

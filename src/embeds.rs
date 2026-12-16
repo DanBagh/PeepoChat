@@ -497,9 +497,12 @@ async fn fetch_soundcloud(url: &str) -> anyhow::Result<LinkPreview> {
 async fn fetch_file(url: &str, kind: LinkKind) -> LinkPreview {
     let mut p = LinkPreview::basic(url);
     p.kind = kind;
-    let resp = crate::rt::http()
-        .head(media_url(url).await.unwrap_or_else(|_| url.to_string()))
-        .header(reqwest::header::USER_AGENT, crate::rt::BROWSER_USER_AGENT)
+    let media = media_url(url).await.unwrap_or_else(|_| url.to_string());
+    let mut req = crate::rt::http().head(&media).header(reqwest::header::USER_AGENT, crate::rt::BROWSER_USER_AGENT);
+    if media.contains("vocaroo.com/") {
+        req = req.header(reqwest::header::REFERER, "https://vocaroo.com/");
+    }
+    let resp = req
         .send()
         .await;
     if let Ok(resp) = resp.and_then(|r| r.error_for_status()) {
