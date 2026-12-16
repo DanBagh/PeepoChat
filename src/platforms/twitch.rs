@@ -749,10 +749,42 @@ pub async fn history(channel: &ChannelState) -> anyhow::Result<Vec<Arc<ChatMessa
         "https://recent-messages.robotty.de/api/v2/recent-messages/{login}?limit=300&hide_moderation_messages=true&hide_moderated_messages=true"
     );
     let v: serde_json::Value = crate::rt::http().get(url).send().await?.json().await?;
+    let lines = v.get("messages").and_then(|m| m.as_array()).into_iter().flatten().filter_map(|l| l.as_str());
+    Ok(parse_history(channel, lines))
+}
+
+/// Months of logs.ivr.fi logs for one chatter in a channel, newest first.
+pub async fn user_log_months(channel: &ChannelState, user_login: &str) -> anyhow::Result<Vec<(u32, u32)>> {
+    let login = channel.info.read().login.to_lowercase();
+    let url = format!("https://logs.ivr.fi/list?channel={login}&user={}", user_login.to_lowercase());
+    let resp = crate::rt::http().get(url).send().await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("This channel isn't logged by logs.ivr.fi");
+    }
+    let v: serde_json::Value = resp.json().await?;
+    let num = |x: &serde_json::Value| x.as_str().and_then(|s| s.parse().ok()).or_else(|| x.as_u64().map(|n| n as u32));
+    Ok(v.get("availableLogs")
+        .and_then(|l| l.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|m| Some((num(m.get("year")?)?, num(m.get("month")?)?)))
+        .collect())
+}
+
+/// One month of a chatter's messages in a channel from logs.ivr.fi, oldest first.
+pub async fn user_log_month(channel: &ChannelState, user_login: &str, year: u32, month: u32) -> anyhow::Result<Vec<Arc<ChatMessage>>> {
+    let login = channel.info.read().login.to_lowercase();
+    let url = format!("https://logs.ivr.fi/channel/{login}/user/{}/{year}/{month}?raw", user_login.to_lowercase());
+    let text = crate::rt::http().get(url).send().await?.error_for_status()?.text().await?;
+    Ok(parse_history(channel, text.lines()))
+}
+
+/// Turn raw IRC lines from a history or log service into faded chat messages.
+fn parse_history<'a>(channel: &ChannelState, lines: impl Iterator<Item = &'a str>) -> Vec<Arc<ChatMessage>> {
     let mine = super::my_logins();
     let mut out = Vec::new();
-    for line in v.get("messages").and_then(|m| m.as_array()).into_iter().flatten() {
-        let Some(msg) = line.as_str().and_then(parse_irc) else { continue };
+    for line in lines {
+        let Some(msg) = parse_irc(line) else { continue };
         if msg.command != "PRIVMSG" && msg.command != "USERNOTICE" {
             continue;
         }
@@ -774,7 +806,7 @@ pub async fn history(channel: &ChannelState) -> anyhow::Result<Vec<Arc<ChatMessa
             }
         }
     }
-    Ok(out)
+    out
 }
 
 /// Current live status of a Twitch channel (poll every ~60s).

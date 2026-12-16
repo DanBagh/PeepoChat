@@ -4,10 +4,13 @@
 pub mod add_channel;
 pub mod embed;
 pub mod message;
+pub mod msg_menu;
 pub mod pane;
 pub mod room;
+pub mod scrollbar;
 pub mod settings;
 pub mod theme;
+pub mod usercard;
 pub mod widgets;
 
 use std::time::{Duration, Instant};
@@ -48,10 +51,50 @@ impl Render for NoPreview {
     }
 }
 
+/// Size of the sidebar toggle at the bottom left.
+const SIDEBAR_BUTTON: f32 = 32.;
+
 /// Below this pane width a pane drops secondary details.
 const NARROW_PANE: f32 = 440.0;
 
+/// The sidebar as its own view: chat traffic and emote animation in the panes
+/// then never rebuild it. It re-renders when the workspace notifies.
+struct SidebarView {
+    ws: WeakEntity<Workspace>,
+}
+
+impl Render for SidebarView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ws.update(cx, |ws, cx| ws.render_sidebar(cx)).unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
+/// What the sidebar and menus show of a room; the workspace redraws only
+/// when this changes, not on every chat message.
+fn sidebar_fingerprint(r: &Room) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    r.name.hash(&mut h);
+    r.pinned.hash(&mut h);
+    r.folder.hash(&mut h);
+    (r.unread > 0).hash(&mut h);
+    r.unread_mention.hash(&mut h);
+    r.detecting.hash(&mut h);
+    r.suggestions.len().hash(&mut h);
+    for ch in &r.channels {
+        let i = ch.info.read();
+        i.id.hash(&mut h);
+        i.display_name.hash(&mut h);
+        i.avatar_url.hash(&mut h);
+        i.live.as_ref().map(|lv| lv.viewers).hash(&mut h);
+    }
+    h.finish()
+}
+
 pub struct Workspace {
+    sidebar: Entity<SidebarView>,
+    /// Last sidebar fingerprint of each room.
+    room_fps: std::collections::HashMap<gpui_kit::EntityId, u64>,
     rooms: Vec<Entity<Room>>,
     panes: Vec<(Entity<Pane>, Subscription)>,
     focused: usize,
@@ -74,19 +117,27 @@ impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         // Repaint when background work finishes (images, previews, emotes).
         let mut redraw_rx = crate::rt::install_redraw_channel();
+        // Only the chats (and popups) are redrawn, not the sidebar, plus any
+        // view that painted an image which was still downloading.
         let redraw = cx.spawn(async move |this, cx| {
             while redraw_rx.next().await.is_some() {
                 while redraw_rx.try_recv().is_ok() {}
-                if this.update(cx, |_, cx| cx.refresh_windows()).is_err() {
+                let res = this.update(cx, |this, cx| {
+                    for id in crate::images::take_waiting_views() {
+                        App::notify(cx, id);
+                    }
+                    this.notify_content(cx);
+                });
+                if res.is_err() {
                     break;
                 }
                 cx.background_executor().timer(Duration::from_millis(16)).await;
             }
         });
 
-        // Shared animation clock: redraw when a visible animated emote reaches
-        // its next frame, at most 40 times a second, plus live reload of the
-        // active theme file.
+        // Shared animation clock: redraw only the views whose animated emotes
+        // reached their next frame, at most 40 times a second, plus live reload
+        // of the active theme file.
         let ticker = cx.spawn(async move |this, cx| {
             let mut tick: u32 = 0;
             let mut last_frame = Instant::now();
@@ -94,17 +145,20 @@ impl Workspace {
                 cx.background_executor().timer(Duration::from_millis(10)).await;
                 tick = tick.wrapping_add(1);
                 // Never faster than 40fps, the old fixed rate.
-                let animate = last_frame.elapsed() >= Duration::from_millis(25) && crate::images::take_animating();
-                if animate {
+                let due = if last_frame.elapsed() >= Duration::from_millis(25) { crate::images::take_due_views() } else { Vec::new() };
+                if !due.is_empty() {
                     last_frame = Instant::now();
                 }
                 let reload = tick % 100 == 0 && theme::poll_reload();
-                if animate || reload {
+                if !due.is_empty() || reload {
                     let res = this.update(cx, |_, cx| {
+                        for id in due {
+                            App::notify(cx, id);
+                        }
                         if reload {
                             theme::sync_kit(cx);
+                            cx.refresh_windows();
                         }
-                        cx.refresh_windows();
                     });
                     if res.is_err() {
                         break;
@@ -131,7 +185,14 @@ impl Workspace {
             let cfg = config::config().read();
             (cfg.rooms.clone(), cfg.settings.panes.clone(), cfg.settings.pane_weights.clone())
         };
+        let ws = cx.entity();
+        let sidebar = cx.new(|cx| {
+            cx.observe(&ws, |_, _, cx| cx.notify()).detach();
+            SidebarView { ws: ws.downgrade() }
+        });
         let mut this = Self {
+            sidebar,
+            room_fps: std::collections::HashMap::new(),
             rooms: Vec::new(),
             panes: Vec::new(),
             focused: 0,
@@ -152,7 +213,7 @@ impl Workspace {
                 r.detect_sisters(Duration::from_secs(8 + 4 * i as u64), cx);
                 r
             });
-            this._subs.push(cx.observe(&room, |_, _, cx| cx.notify()));
+            this.observe_room(&room, cx);
             this.rooms.push(room);
         }
         let mut layout: Vec<Option<usize>> = saved_panes.into_iter().filter(|i| *i < this.rooms.len()).map(Some).collect();
@@ -180,6 +241,24 @@ impl Workspace {
             this.open_settings(window, cx);
         }
         this
+    }
+
+    /// Redraw the workspace when something the sidebar shows changes in a room.
+    fn observe_room(&mut self, room: &Entity<Room>, cx: &mut Context<Self>) {
+        self.room_fps.insert(room.entity_id(), sidebar_fingerprint(room.read(cx)));
+        self._subs.push(cx.observe(room, |this, room, cx| {
+            let fp = sidebar_fingerprint(room.read(cx));
+            if this.room_fps.insert(room.entity_id(), fp) != Some(fp) {
+                cx.notify();
+            }
+        }));
+    }
+
+    /// Redraw the chats and popups (not the sidebar), e.g. after link previews load.
+    fn notify_content(&self, cx: &mut App) {
+        for (pane, _) in &self.panes {
+            pane.update(cx, |_, cx| cx.notify());
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -735,7 +814,7 @@ impl Workspace {
                 }
                 r
             });
-            self._subs.push(cx.observe(&room, |_, _, cx| cx.notify()));
+            self.observe_room(&room, cx);
             self.rooms.push(room);
             self.show_room(self.rooms.len() - 1, cx);
         }
@@ -861,7 +940,8 @@ impl Workspace {
         self.sidebar_shown
     }
 
-    /// The tab on the sidebar's edge that slides it in and out of the window.
+    /// The button that slides the sidebar in and out. It sits at the bottom
+    /// left, beside the first message box, and stays there when the sidebar is hidden.
     fn render_sidebar_handle(&self, shown: f32, full: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let open = config::config().read().settings.sidebar_expanded;
@@ -869,22 +949,17 @@ impl Workspace {
         div()
             .id("sidebar-handle")
             .absolute()
-            .left(px(shown))
-            .top(gpui_kit::relative(0.5))
-            .mt(px(-20.))
-            .w(px(12.))
-            .h(px(40.))
+            // Same height and bottom inset as the message box beside it.
+            .left(px(shown + 6.))
+            .bottom(px(5.))
+            .size(px(SIDEBAR_BUTTON))
             .flex()
             .items_center()
             .justify_center()
-            .rounded_r(px(6.))
-            .bg(c(p.panel))
-            .border_1()
-            .border_l_0()
-            .border_color(c(p.border_soft))
+            .rounded(px(lay().radius))
             .cursor_pointer()
-            .opacity(0.7)
-            .hover(|s| s.opacity(1.).bg(c(p.elevated)))
+            .opacity(0.75)
+            .hover(|s| s.opacity(1.).bg(c(p.elevated_2)))
             .occlude()
             .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(if open { "Hide sidebar".into() } else { "Show sidebar".into() }), cx))
             .on_click(cx.listener(|_, _, _, cx| {
@@ -897,9 +972,9 @@ impl Workspace {
             }))
             .child(
                 gpui_kit::svg()
-                    .path("icons/chevron-left.svg")
-                    .size(px(11.))
-                    .text_color(c(p.muted))
+                    .path("icons/chevrons-left.svg")
+                    .size(px(16.))
+                    .text_color(c(p.text_dim))
                     .with_transformation(gpui_kit::Transformation::rotate(gpui_kit::radians(std::f32::consts::PI * (1. - progress)))),
             )
             .into_any_element()
@@ -1843,19 +1918,35 @@ impl Render for Workspace {
         for (i, (pane, _)) in self.panes.iter().enumerate() {
             let choices = choices.clone();
             let room_ix = pane.read(cx).room.as_ref().and_then(|r| self.rooms.iter().position(|x| x == r));
-            pane.update(cx, |pn, _| {
+            // Panes are cached views: only redraw one when what it shows changed.
+            pane.update(cx, |pn, cx| {
+                let compact = row_w * pn.weight / total_weight < NARROW_PANE;
+                let changed = pn.room_ix != room_ix || pn.compact != compact || pn.focused != (i == focused) || pn.closable != (n > 1) || pn.choices != choices;
                 pn.room_ix = room_ix;
-                pn.compact = row_w * pn.weight / total_weight < NARROW_PANE;
+                pn.compact = compact;
                 pn.focused = i == focused;
                 pn.closable = n > 1;
                 pn.multi = n > 1;
                 pn.choices = choices;
+                // The first split's message box leaves room for the sidebar button.
+                let gutter = if i == 0 { SIDEBAR_BUTTON + 6. } else { 0. };
+                let changed = changed || pn.gutter != gutter;
+                pn.gutter = gutter;
+                if changed {
+                    cx.notify();
+                }
             });
         }
 
         let titlebar = self.render_titlebar(cx);
         let sidebar = (sidebar_w > 0.5).then(|| {
-            div().flex_none().h_full().w(px(sidebar_w)).overflow_hidden().child(self.render_sidebar(cx)).into_any_element()
+            div()
+                .flex_none()
+                .h_full()
+                .w(px(sidebar_w))
+                .overflow_hidden()
+                .child(gpui_kit::AnyView::from(self.sidebar.clone()).cached(gpui_kit::StyleRefinement::default().h_full().w(px(full_sidebar))))
+                .into_any_element()
         });
         let handle = self.render_sidebar_handle(sidebar_w, full_sidebar, cx);
         let menu = self.render_menu(window, cx);
@@ -1900,7 +1991,8 @@ impl Render for Workspace {
                     );
                 }
                 let w = pane.read(cx).weight;
-                row = row.child(div().flex().h_full().min_w_0().flex_grow(w).flex_shrink(1.).flex_basis(px(0.)).child(pane.clone()));
+                // A cached view: redrawn only when the pane itself changes.
+                row = row.child(gpui_kit::AnyView::from(pane.clone()).cached(gpui_kit::StyleRefinement::default().flex().h_full().min_w_0().flex_grow(w).flex_shrink(1.).flex_basis(px(0.))));
             }
             row.into_any_element()
         };

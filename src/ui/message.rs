@@ -21,7 +21,11 @@ pub struct RowCtx {
     pub multi_platform: bool,
     pub layout: Layout,
     pub chat_font: SharedString,
+    /// Opens the right-click menu for a message at a window position.
+    pub on_menu: Option<MenuHandler>,
 }
+
+pub type MenuHandler = std::rc::Rc<dyn Fn(Arc<ChatMessage>, gpui_kit::Point<gpui_kit::Pixels>, &mut gpui_kit::Window, &mut gpui_kit::App)>;
 
 pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyElement {
     let l = &ctx.layout;
@@ -102,9 +106,10 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                         .id(("mention", ix * 1000 + si))
                         .cursor_pointer()
                         .hover(|s| s.underline())
-                        .on_click(move |ev, _, cx| {
-                            let pos = ev.position();
-                            let _ = room.update(cx, |room, cx| room.open_user_card_by_name(&name2, platform, pos, cx));
+                        .on_click(move |ev, window, cx| {
+                            let screen = window.bounds().origin + ev.position();
+                            let Some(author) = room.upgrade().map(|r| r.read(cx).find_author(&name2, platform)) else { return };
+                            crate::ui::usercard::open_user_card(room.clone(), author, screen, cx);
                         })
                         .px(px(3.))
                         .rounded(px(3.))
@@ -166,8 +171,15 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
         .border_l_2()
         .border_color(gpui_kit::transparent_black())
         .hover(|s| s.bg(c(pal().hover)))
-        .on_mouse_down(MouseButton::Right, move |_, _, cx| {
-            cx.write_to_clipboard(ClipboardItem::new_string(plain.clone()));
+        .on_mouse_down(MouseButton::Right, {
+            let (menu, msg) = (ctx.on_menu.clone(), msg.clone());
+            move |ev, window, cx| match &menu {
+                Some(open) => {
+                    cx.stop_propagation();
+                    open(msg.clone(), ev.position, window, cx);
+                }
+                None => cx.write_to_clipboard(ClipboardItem::new_string(plain.clone())),
+            }
         })
         .child(col);
 
@@ -231,7 +243,7 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                         .rounded(px(4.))
                         .cursor_pointer()
                         .hover(|s| s.bg(c(pal().hover)))
-                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Copy text (or right-click the message)".into()), cx))
+                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Copy text (right-click the message for more)".into()), cx))
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(plain2.clone()));
                             let _ = room2.update(cx, |_, _| {});
@@ -292,10 +304,9 @@ fn render_name(author: &Author, ix: usize, is_action: bool, ctx: &RowCtx) -> Any
         })
         .cursor_pointer()
         .hover(|s| s.underline())
-        .on_click(move |ev, _, cx| {
-            let pos = ev.position();
-            let author = author2.clone();
-            let _ = room.update(cx, |room, cx| room.open_user_card(author, pos, cx));
+        .on_click(move |ev, window, cx| {
+            let screen = window.bounds().origin + ev.position();
+            crate::ui::usercard::open_user_card(room.clone(), author2.clone(), screen, cx);
         })
         .child(text)
         .into_any_element()

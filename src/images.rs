@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    Bounds, Corners, Image, ImageFormat, IntoElement, ParentElement, Pixels, RenderImage, Styled,
+    Bounds, Corners, EntityId, Image, ImageFormat, IntoElement, ParentElement, Pixels, RenderImage, Styled,
     SvgRenderer, Window, canvas, div, px,
 };
 use parking_lot::Mutex;
@@ -79,12 +79,12 @@ struct Store {
 static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
 static SVG: OnceLock<SvgRenderer> = OnceLock::new();
 static EPOCH: OnceLock<Instant> = OnceLock::new();
-/// Set while painting any animated image; the UI ticker uses it to decide
-/// whether another frame is needed.
-static ANIMATING: AtomicBool = AtomicBool::new(false);
-/// Earliest shared-clock time (ms) at which a painted animated image changes
-/// frame; redraws wait until then instead of running at a fixed rate.
-static NEXT_FRAME_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+/// Views that painted an animated image, with the shared-clock time (ms) at
+/// which the earliest of them changes frame. Only those views are redrawn, so
+/// an animated emote in one chat doesn't repaint the sidebar or other chats.
+static ANIMATED_VIEWS: OnceLock<Mutex<HashMap<EntityId, u64>>> = OnceLock::new();
+/// Views that painted an image still downloading; redrawn once images arrive.
+static WAITING_VIEWS: OnceLock<Mutex<std::collections::HashSet<EntityId>>> = OnceLock::new();
 static ANIMATIONS_ENABLED: AtomicBool = AtomicBool::new(true);
 
 fn store() -> &'static Mutex<Store> {
@@ -100,19 +100,29 @@ pub fn set_animations_enabled(on: bool) {
     ANIMATIONS_ENABLED.store(on, Ordering::Relaxed);
 }
 
-/// Whether an animated image painted last frame has reached its next frame.
-/// Clears the state once it has, so the redraw records fresh deadlines.
-pub fn take_animating() -> bool {
-    if !ANIMATING.load(Ordering::Relaxed) {
-        return false;
+fn animated_views() -> &'static Mutex<HashMap<EntityId, u64>> {
+    ANIMATED_VIEWS.get_or_init(Default::default)
+}
+
+fn waiting_views() -> &'static Mutex<std::collections::HashSet<EntityId>> {
+    WAITING_VIEWS.get_or_init(Default::default)
+}
+
+/// Views whose animated images have reached their next frame. They are
+/// forgotten until they paint again, so off-screen emotes stop costing redraws.
+pub fn take_due_views() -> Vec<EntityId> {
+    let now = elapsed().as_millis() as u64;
+    let mut views = animated_views().lock();
+    let due: Vec<EntityId> = views.iter().filter(|(_, at)| **at <= now).map(|(v, _)| *v).collect();
+    for v in &due {
+        views.remove(v);
     }
-    let due = NEXT_FRAME_MS.load(Ordering::Relaxed);
-    if (elapsed().as_millis() as u64) < due {
-        return false;
-    }
-    ANIMATING.store(false, Ordering::Relaxed);
-    NEXT_FRAME_MS.store(u64::MAX, Ordering::Relaxed);
-    true
+    due
+}
+
+/// Views that painted an image which was still downloading.
+pub fn take_waiting_views() -> Vec<EntityId> {
+    waiting_views().lock().drain().collect()
 }
 
 pub fn elapsed() -> Duration {
@@ -245,12 +255,17 @@ pub fn remote_image(url: impl Into<String>, width: f32, height: f32, radius: f32
 }
 
 pub fn paint(url: &str, bounds: Bounds<Pixels>, radius: f32, window: &mut Window) {
-    let Some(img) = get(url) else { return };
+    let Some(img) = get(url) else {
+        waiting_views().lock().insert(window.current_view());
+        return;
+    };
     let animate = ANIMATIONS_ENABLED.load(Ordering::Relaxed);
     let frame = if animate && img.is_animated() {
-        ANIMATING.store(true, Ordering::Relaxed);
         let now = elapsed();
-        NEXT_FRAME_MS.fetch_min(img.next_change_ms(now), Ordering::Relaxed);
+        let next = img.next_change_ms(now);
+        let mut views = animated_views().lock();
+        let at = views.entry(window.current_view()).or_insert(u64::MAX);
+        *at = (*at).min(next);
         img.frame_at(now)
     } else {
         0

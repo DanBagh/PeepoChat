@@ -86,7 +86,26 @@ pub struct Pane {
     placeholder: SharedString,
     /// Open emote picker.
     picker: Option<EmotePicker>,
+    /// Right-clicked message and where.
+    msg_menu: Option<(std::sync::Arc<crate::model::ChatMessage>, gpui_kit::Point<gpui_kit::Pixels>)>,
+    /// Right-click menu of the header: a channel's glyph (index) or the chat.
+    header_menu: Option<(Option<usize>, gpui_kit::Point<gpui_kit::Pixels>)>,
+    /// Middle-button autoscroll in progress.
+    autoscroll: Option<AutoScroll>,
+    autoscroll_task: Option<gpui_kit::Task<()>>,
+    /// Search box of the empty-split chat picker.
+    pick_search: Entity<InputState>,
+    /// Room on the left for the sidebar button over the message box.
+    pub gutter: f32,
     _subs: Vec<Subscription>,
+}
+
+struct AutoScroll {
+    anchor: gpui_kit::Point<gpui_kit::Pixels>,
+    current_y: gpui_kit::Pixels,
+    started: std::time::Instant,
+    /// Started by a quick click: keeps scrolling until the next click.
+    sticky: bool,
 }
 
 struct EmotePicker {
@@ -123,6 +142,16 @@ impl Pane {
             InputEvent::Change => this.completion = None,
             _ => {}
         });
+        let pick_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats…"));
+        let pick_sub = cx.subscribe(&pick_search, |this: &mut Self, _, ev: &InputEvent, cx| match ev {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => {
+                if let Some(ix) = this.filtered_choices(cx).first().map(|c| c.0) {
+                    cx.emit(PaneEvent::Show(ix));
+                }
+            }
+            _ => {}
+        });
         let mut this = Self {
             room: None,
             composer,
@@ -137,7 +166,13 @@ impl Pane {
             room_sub: None,
             placeholder: SharedString::default(),
             picker: None,
-            _subs: vec![sub],
+            msg_menu: None,
+            header_menu: None,
+            autoscroll: None,
+            autoscroll_task: None,
+            pick_search,
+            gutter: 0.,
+            _subs: vec![sub, pick_sub],
         };
         this.set_room(room, cx);
         this
@@ -154,7 +189,64 @@ impl Pane {
         self.room = room;
         self.completion = None;
         self.picker = None;
+        self.msg_menu = None;
+        self.header_menu = None;
         cx.notify();
+    }
+
+    fn start_autoscroll(&mut self, at: gpui_kit::Point<gpui_kit::Pixels>, cx: &mut Context<Self>) {
+        self.autoscroll = Some(AutoScroll { anchor: at, current_y: at.y, started: std::time::Instant::now(), sticky: false });
+        self.autoscroll_task = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+            let alive = this.update(cx, |this, cx| {
+                let Some(a) = &this.autoscroll else { return false };
+                let dy = f32::from(a.current_y - a.anchor.y);
+                // A small dead zone, then speed grows faster than the distance.
+                let speed = (dy.abs() - 8.).max(0.).powf(1.35) * 0.12 * dy.signum();
+                if speed != 0. {
+                    if let Some(room) = &this.room {
+                        let list = &room.read(cx).list;
+                        // While following new messages the list snaps back to the end on every layout, so let go of the tail first; it re-engages once the view reaches the bottom again.
+                        if speed < 0. {
+                            list.pause_following_tail();
+                        }
+                        list.scroll_by(px(speed));
+                    }
+                    cx.notify();
+                }
+                true
+            });
+            if !matches!(alive, Ok(true)) {
+                break;
+            }
+        }));
+        cx.notify();
+    }
+
+    /// Middle button released: a quick click keeps scrolling, a hold stops.
+    fn release_autoscroll(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = &mut self.autoscroll else { return };
+        if !a.sticky && a.started.elapsed() < std::time::Duration::from_millis(250) && (a.current_y - a.anchor.y).abs() < px(6.) {
+            a.sticky = true;
+        } else {
+            self.stop_autoscroll(cx);
+        }
+    }
+
+    fn stop_autoscroll(&mut self, cx: &mut Context<Self>) {
+        self.autoscroll = None;
+        self.autoscroll_task = None;
+        cx.notify();
+    }
+
+    /// Chats offered by the empty-split picker, filtered by its search box.
+    fn filtered_choices(&self, cx: &gpui_kit::App) -> Vec<(usize, String, bool, Vec<Platform>)> {
+        let q = self.pick_search.read(cx).value().trim().to_lowercase();
+        let mut out: Vec<_> = self.choices.iter().filter(|(_, name, _, _)| q.is_empty() || name.to_lowercase().contains(&q)).cloned().collect();
+        if !q.is_empty() {
+            out.sort_by_key(|(_, name, _, _)| !name.to_lowercase().starts_with(&q));
+        }
+        out
     }
 
     fn toggle_picker(&mut self, at: gpui_kit::Point<gpui_kit::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -445,7 +537,7 @@ impl Pane {
                 split.push(format!("{} · {}", info.platform.label(), if lv.viewers.is_some() { compact_number(v) } else { "live".into() }));
             }
             let tip: SharedString = format!(
-                "{} · {}\n{}{}\n\nClick to open the stream",
+                "{} · {}\n{}{}\n\nClick to open the stream · right-click for the player and more",
                 info.platform.label(),
                 info.display_name,
                 status_text,
@@ -465,6 +557,14 @@ impl Pane {
                     .on_click(move |_, _, _| {
                         let _ = open::that(&url);
                     })
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.header_menu = Some((Some(ci), ev.position));
+                            cx.notify();
+                        }),
+                    )
                     .child(platform_glyph(info.platform, 14.))
                     .child(div().absolute().bottom(px(1.)).right(px(1.)).size(px(5.)).rounded_full().bg(c(dot))),
             );
@@ -480,22 +580,44 @@ impl Pane {
 
         let live_badge = live.then(|| {
             let tip: SharedString = if split.len() > 1 { format!("{} watching in total\n\n{}", compact_number(total), split.join("\n")).into() } else { format!("{} watching", compact_number(total)).into() };
+            // The red box holds only LIVE; the viewer count sits beside it.
             div()
                 .id("live-badge")
                 .flex()
                 .flex_none()
                 .items_center()
-                .gap_1()
                 .h(px(20.))
-                .px(px(6.))
-                .rounded(px(4.))
-                .bg(c(p.live))
-                .text_color(c(0xFFFFFFFF))
-                .text_size(px(11.))
-                .font_weight(FontWeight::BOLD)
+                .gap_2()
                 .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(tip.clone()), cx))
-                .child("LIVE")
-                .when(total > 0, |d| d.child(icon("eye", 12., 0xFFFFFFDD)).child(compact_number(total)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(px(18.))
+                        .px(px(5.))
+                        .rounded(px(4.))
+                        .bg(c(p.live))
+                        .text_color(c(0xFFFFFFFF))
+                        .text_size(px(10.5))
+                        .line_height(px(18.))
+                        .font_weight(FontWeight::BOLD)
+                        .child("LIVE"),
+                )
+                .when(total > 0, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(18.))
+                            .gap(px(4.))
+                            .text_size(px(12.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(c(p.live_text))
+                            .child(icon("users", 13., p.live_text))
+                            .child(compact_number(total)),
+                    )
+                })
         });
 
         div()
@@ -509,6 +631,14 @@ impl Pane {
             .border_color(c(p.border_soft))
             .when(self.multi && self.focused, |d| d.border_b_2().border_color(c(p.accent)))
             .bg(c(p.bg))
+            .id("pane-header")
+            .on_mouse_down(
+                gpui_kit::MouseButton::Right,
+                cx.listener(|this, ev: &gpui_kit::MouseDownEvent, _, cx| {
+                    this.header_menu = Some((None, ev.position));
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
                     .id("pane-title")
@@ -545,6 +675,7 @@ impl Pane {
                         d.tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(tip.clone()), cx)).child(t)
                     }),
             )
+            .children(self.render_header_menu(room_entity, cx))
             .when(self.closable, |d| {
                 d.child(
                     icon_button("close-pane", "x", 14.)
@@ -553,6 +684,109 @@ impl Pane {
                 )
             })
             .into_any_element()
+    }
+
+    /// Right-click menu of the header: links for one channel, or chat actions.
+    fn render_header_menu(&self, room_entity: &Entity<Room>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (target, at) = self.header_menu?;
+        let p = pal();
+        let l = lay();
+        let room = room_entity.read(cx);
+        let row = |id: String, icon_name: &'static str, label: String| {
+            div()
+                .id(SharedString::from(id))
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(26.))
+                .px(px(8.))
+                .rounded(px(l.radius - 3.))
+                .cursor_pointer()
+                .text_size(px(l.ui_font_size - 0.5))
+                .hover(|s| s.bg(c(p.hover)))
+                .child(icon(icon_name, 13., p.muted))
+                .child(label)
+        };
+        let close = |this: &mut Self, cx: &mut Context<Self>| {
+            this.header_menu = None;
+            cx.notify();
+        };
+        let mut body = div().flex().flex_col().p(px(4.)).min_w(px(210.));
+        match target {
+            Some(ci) => {
+                let info = room.channels.get(ci)?.info();
+                let login = info.login.trim_start_matches('@').to_string();
+                let links: Vec<(&'static str, &'static str, String)> = match info.platform {
+                    Platform::Twitch => vec![
+                        ("external-link", "Open stream in browser", format!("https://www.twitch.tv/{login}")),
+                        ("monitor-play", "Open player in browser", format!("https://player.twitch.tv/?channel={login}&parent=twitch.tv")),
+                        ("message-square", "Open popout chat", format!("https://www.twitch.tv/popout/{login}/chat")),
+                        ("shield", "Open mod view in browser", format!("https://www.twitch.tv/moderator/{login}")),
+                    ],
+                    Platform::Kick => vec![
+                        ("external-link", "Open stream in browser", format!("https://kick.com/{login}")),
+                        ("monitor-play", "Open player in browser", format!("https://player.kick.com/{login}")),
+                        ("message-square", "Open popout chat", format!("https://kick.com/popout/{login}/chat")),
+                    ],
+                    Platform::YouTube => vec![
+                        ("external-link", "Open channel in browser", info.url()),
+                        ("monitor-play", "Open live stream in browser", format!("https://www.youtube.com/channel/{}/live", info.id)),
+                    ],
+                };
+                body = body.child(div().flex().items_center().gap_1p5().px(px(8.)).py(px(5.)).child(platform_glyph(info.platform, 13.)).child(div().font_weight(FontWeight::BOLD).text_size(px(l.ui_font_size)).child(info.display_name.clone())));
+                for (i, (ic, label, url)) in links.into_iter().enumerate() {
+                    body = body.child(row(format!("hm-{i}"), ic, label.into()).on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = open::that(&url);
+                        close(this, cx);
+                    })));
+                }
+                let url = info.url();
+                body = body.child(row("hm-copy".into(), "link", "Copy channel link".into()).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(url.clone()));
+                    close(this, cx);
+                })));
+            }
+            None => {
+                let weak = room_entity.downgrade();
+                let weak2 = weak.clone();
+                body = body
+                    .child(row("hm-reconnect".into(), "refresh-cw", "Reconnect".into()).on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = weak.update(cx, |r, cx| r.reconnect(cx));
+                        close(this, cx);
+                    })))
+                    .child(row("hm-emotes".into(), "face-slightly-smiling", "Reload channel emotes".into()).on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = weak2.update(cx, |r, _| r.reload_emotes());
+                        close(this, cx);
+                    })))
+                    .child(row("hm-clear".into(), "eraser", "Clear messages here".into()).on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(room) = this.room.clone() {
+                            room.update(cx, |r, cx| r.clear_local(cx));
+                        }
+                        close(this, cx);
+                    })));
+                if self.closable {
+                    body = body.child(div().my_1().h(px(1.)).bg(c(p.border_soft))).child(row("hm-close".into(), "x", "Close split".into()).on_click(cx.listener(move |this, _, _, cx| {
+                        close(this, cx);
+                        cx.emit(PaneEvent::Close);
+                    })));
+                }
+            }
+        }
+        let panel = div()
+            .id("header-menu")
+            .occlude()
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.border))
+            .rounded(px(l.radius))
+            .shadow_lg()
+            .text_color(c(p.text))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.header_menu = None;
+                cx.notify();
+            }))
+            .child(body);
+        Some(deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(panel)).with_priority(2).into_any_element())
     }
 
     fn render_chat(&self, room_entity: &Entity<Room>, cx: &mut Context<Self>) -> AnyElement {
@@ -565,6 +799,13 @@ impl Pane {
         let following = state.is_following_tail();
         let empty = room.messages.is_empty();
         let chat_font: SharedString = th().fonts.chat.clone().into();
+        let me = cx.entity().downgrade();
+        let on_menu: crate::ui::message::MenuHandler = std::rc::Rc::new(move |m, at, _, cx| {
+            let _ = me.update(cx, |this, cx| {
+                this.msg_menu = Some((m, at));
+                cx.notify();
+            });
+        });
 
         let chat_list = list(state.clone(), move |ix, _window, cx| {
             let ctx = RowCtx {
@@ -573,6 +814,7 @@ impl Pane {
                 multi_platform: multi,
                 layout: lay(),
                 chat_font: chat_font.clone(),
+                on_menu: Some(on_menu.clone()),
             };
             match room_for_list.read(cx).messages.get(ix) {
                 Some(msg) => render_message(msg, ix, &ctx),
@@ -581,7 +823,35 @@ impl Pane {
         })
         .size_full();
 
-        let mut container = div().relative().flex_1().min_h_0().bg(c(p.bg)).child(chat_list);
+        // Hold the middle button to scroll at a speed set by how far the
+        // mouse moves from where it was pressed; a quick click keeps it going.
+        let mut container = div()
+            .id("chat-area")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .bg(c(p.bg))
+            .on_mouse_down(gpui_kit::MouseButton::Middle, cx.listener(|this, ev: &gpui_kit::MouseDownEvent, _, cx| {
+                cx.stop_propagation();
+                if this.autoscroll.as_ref().is_some_and(|a| a.sticky) {
+                    this.stop_autoscroll(cx);
+                } else {
+                    this.start_autoscroll(ev.position, cx);
+                }
+            }))
+            .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(|this, _, _, cx| {
+                if this.autoscroll.is_some() {
+                    this.stop_autoscroll(cx);
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, ev: &gpui_kit::MouseMoveEvent, _, _| {
+                if let Some(a) = &mut this.autoscroll {
+                    a.current_y = ev.position.y;
+                }
+            }))
+            .on_mouse_up(gpui_kit::MouseButton::Middle, cx.listener(|this, _, _, cx| this.release_autoscroll(cx)))
+            .on_mouse_up_out(gpui_kit::MouseButton::Middle, cx.listener(|this, _, _, cx| this.release_autoscroll(cx)))
+            .child(chat_list);
 
         if empty {
             container = container.child(
@@ -627,247 +897,23 @@ impl Pane {
             );
         }
 
-        if let Some((author, pos)) = room.user_card.clone() {
-            container = container.child(self.render_user_card(room_entity, author, pos, cx));
+        container = container.child(crate::ui::scrollbar::list_scrollbar(format!("chat-{}", cx.entity_id()), &state));
+        if let Some(a) = &self.autoscroll {
+            container = container.child(deferred(anchored().position(a.anchor - gpui_kit::point(px(11.), px(11.))).child(
+                div().size(px(22.)).rounded_full().bg(c(p.elevated)).border_1().border_color(c(p.border)).flex().items_center().justify_center().child(icon("chevrons-up-down", 13., p.text_dim)),
+            )));
         }
-        container.into_any_element()
-    }
-
-    fn render_user_card(
-        &self,
-        room_entity: &Entity<Room>,
-        author: crate::model::Author,
-        pos: gpui_kit::Point<gpui_kit::Pixels>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        use crate::platforms::users::{ModAction, short_duration};
-        let p = pal();
-        let room = room_entity.read(cx);
-        let recent = room.messages_from(author.platform, &author.id, 20);
-        let profile = room.user_profile.clone();
-        let note = room.user_card_note.clone();
-        let channel_url = match author.platform {
-            Platform::Twitch => format!("https://twitch.tv/{}", author.login),
-            Platform::Kick => format!("https://kick.com/{}", author.login),
-            Platform::YouTube => format!("https://youtube.com/channel/{}", author.id),
-        };
-        // Moderation needs a signed-in account on that platform; the API says if we aren't a mod.
-        let can_mod = author.platform != Platform::YouTube && config::account(author.platform).is_some() && !author.id.is_empty();
-        let weak = room_entity.downgrade();
-        let mention = format!("@{} ", author.display_name);
-        let composer = self.composer.clone();
-        let name_col = name_color(author.color.unwrap_or_else(|| crate::model::fallback_name_color(&author.login)));
-        let ts = lay().timestamp_format().to_string();
-        let date = |d: &chrono::DateTime<chrono::Local>| d.format("%b %-d, %Y").to_string();
-
-        let close = {
-            let weak = weak.clone();
-            move |cx: &mut gpui_kit::App| {
-                let _ = weak.update(cx, |r, cx| {
-                    r.user_card = None;
+        if let Some((msg, at)) = self.msg_menu.clone() {
+            let weak = cx.entity().downgrade();
+            let close: std::rc::Rc<dyn Fn(&mut gpui_kit::App)> = std::rc::Rc::new(move |cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.msg_menu = None;
                     cx.notify();
                 });
-            }
-        };
-
-        // Header: avatar, name, login, badges.
-        let avatar_url = profile.as_ref().and_then(|p| p.avatar_url.clone());
-        let header = div()
-            .flex()
-            .gap_3()
-            .items_center()
-            .child(match &avatar_url {
-                Some(url) => crate::images::remote_image(url.clone(), 56., 56., 28.).into_any_element(),
-                None => div().size(px(56.)).rounded_full().bg(c(p.elevated_2)).flex().items_center().justify_center().child(platform_glyph(author.platform, 24.)).into_any_element(),
-            })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap_1p5()
-                            .child(platform_glyph(author.platform, 15.))
-                            .child(div().font_weight(FontWeight::BOLD).text_size(px(16.)).text_color(gpui_kit::Hsla::from(name_col)).child(author.display_name.clone()))
-                            .children(author.badges.iter().map(|b| {
-                                widgets::builtin_badge(&b.url, 16.).unwrap_or_else(|| crate::images::remote_image(b.url.clone(), 16., 16., 2.).into_any_element())
-                            })),
-                    )
-                    .when(author.display_name.to_lowercase() != author.login.to_lowercase(), |d| {
-                        d.child(div().text_color(c(p.muted)).text_size(px(12.)).child(author.login.clone()))
-                    })
-                    .when_some(author.paint.clone(), |d, paint| d.child(div().text_size(px(11.)).text_color(c(p.muted)).child(format!("7TV paint: {}", paint.name)))),
-            );
-
-        // Facts: created, followers, following, subscribed.
-        let fact = |icon_name: &'static str, text: String| {
-            div().flex().items_center().gap_1p5().text_size(px(12.)).text_color(c(p.text_dim)).child(icon(icon_name, 13., p.muted)).child(text)
-        };
-        let mut facts = div().flex().flex_col().gap_1();
-        match &profile {
-            None if author.platform != Platform::YouTube => facts = facts.child(div().text_size(px(12.)).text_color(c(p.faint)).child("Loading profile…")),
-            None => {}
-            Some(pr) => {
-                if pr.banned {
-                    facts = facts.child(fact("ban", "Banned from the platform".into()).text_color(c(p.danger)));
-                }
-                if let Some(d) = &pr.created {
-                    facts = facts.child(fact("calendar", format!("Created {}", date(d))));
-                }
-                if let Some(n) = pr.followers {
-                    facts = facts.child(fact("users", format!("{} followers", compact_number(n))));
-                }
-                if pr.broadcaster {
-                    facts = facts.child(fact("video", "Broadcaster".into()));
-                } else {
-                    facts = facts.child(match &pr.following_since {
-                        Some(d) => fact("heart", format!("Following since {}", date(d))),
-                        None => fact("heart-off", "Not following".into()),
-                    });
-                    facts = facts.child(match (pr.sub_months, &pr.sub_tier) {
-                        (Some(m), tier) => {
-                            let tier = tier.as_deref().map(|t| format!(" (tier {})", t.trim_end_matches("000"))).unwrap_or_default();
-                            fact("star", format!("Subscribed for {m} month{}{tier}", if m == 1 { "" } else { "s" }))
-                        }
-                        (None, Some(t)) => fact("star-off", format!("Not subscribed ({t})")),
-                        (None, None) => fact("star-off", "Not subscribed".into()),
-                    });
-                }
-                if let Some(bio) = pr.bio.clone().filter(|b| !b.trim().is_empty()) {
-                    facts = facts.child(div().text_size(px(12.)).text_color(c(p.muted)).line_clamp(3).child(bio));
-                }
-            }
+            });
+            container = container.child(deferred(crate::ui::msg_menu::render(msg, at, room_entity.downgrade(), close)).with_priority(2));
         }
-
-        // Moderation: timeouts like Chatterino, then ban and unban.
-        let moderation = can_mod.then(|| {
-            let mut row = div().flex().flex_wrap().gap_1();
-            for secs in [1u64, 30, 60, 300, 1800, 3600, 86_400, 604_800] {
-                let (weak, author) = (weak.clone(), author.clone());
-                row = row.child(
-                    div()
-                        .id(SharedString::from(format!("uc-to-{secs}")))
-                        .px(px(7.))
-                        .py(px(3.))
-                        .rounded(px(4.))
-                        .bg(c(p.elevated_2))
-                        .text_size(px(11.5))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(c(p.accent_soft)))
-                        .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(format!("Time out for {}", short_duration(secs)).into()), cx))
-                        .on_click(move |_, _, cx| {
-                            let _ = weak.update(cx, |r, cx| r.moderate(&author, ModAction::Timeout(secs), cx));
-                        })
-                        .child(short_duration(secs)),
-                );
-            }
-            let (w1, a1, w2, a2) = (weak.clone(), author.clone(), weak.clone(), author.clone());
-            div()
-                .flex()
-                .flex_col()
-                .gap_1p5()
-                .pt_1()
-                .border_t_1()
-                .border_color(c(p.border_soft))
-                .child(div().text_size(px(11.)).text_color(c(p.faint)).child("MODERATION"))
-                .child(row)
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(widgets::button("uc-ban", "Ban", false).text_color(c(p.danger)).on_click(move |_, _, cx| {
-                            let _ = w1.update(cx, |r, cx| r.moderate(&a1, ModAction::Ban, cx));
-                        }))
-                        .child(widgets::button("uc-unban", "Unban", false).on_click(move |_, _, cx| {
-                            let _ = w2.update(cx, |r, cx| r.moderate(&a2, ModAction::Unban, cx));
-                        })),
-                )
-        });
-
-        let card = div()
-            .id("user-card")
-            .w(px(340.))
-            .bg(c(p.elevated))
-            .border_1()
-            .border_color(c(p.border))
-            .rounded(px(lay().radius + 4.))
-            .shadow_lg()
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .on_mouse_down_out({
-                let close = close.clone();
-                move |_, _, cx| close(cx)
-            })
-            .child(header)
-            .child(facts)
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(widgets::button("uc-mention", "Mention", true).on_click(cx.listener({
-                        let close = close.clone();
-                        move |_, _, window, cx| {
-                            let text = mention.clone();
-                            composer.update(cx, |input, cx| {
-                                let current = input.value().to_string();
-                                input.set_value(format!("{current}{text}"), window, cx);
-                            });
-                            close(cx);
-                        }
-                    })))
-                    .child(widgets::button("uc-open", format!("Open on {}", author.platform.label()), false).on_click(move |_, _, _| {
-                        let _ = open::that(&channel_url);
-                    })),
-            )
-            .children(moderation)
-            .when_some(note, |d, (ok, text)| d.child(div().text_size(px(12.)).text_color(if ok { c(p.success) } else { c(p.danger) }).child(text)))
-            .child(div().text_size(px(11.)).text_color(c(p.faint)).child(format!("RECENT MESSAGES HERE ({})", recent.len())))
-            .child(
-                div()
-                    .id("uc-recent")
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .max_h(px(240.))
-                    .overflow_y_scroll()
-                    .children(recent.iter().enumerate().map(|(i, m)| {
-                        let deleted = m.is_deleted();
-                        let (weak, author, id) = (weak.clone(), author.clone(), m.id.clone());
-                        div()
-                            .id(("uc-msg", i))
-                            .group("uc-msg")
-                            .flex()
-                            .gap_2()
-                            .text_size(px(12.5))
-                            .when(deleted, |d| d.opacity(0.45))
-                            .child(div().flex_none().text_color(c(p.timestamp)).child(m.received_at.format(&ts).to_string()))
-                            .child(div().flex_1().text_color(c(p.text_dim)).line_clamp(3).child(m.plain_text.clone()))
-                            .when(can_mod && !deleted && !id.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .id(("uc-del", i))
-                                        .flex_none()
-                                        .opacity(0.)
-                                        .group_hover("uc-msg", |s| s.opacity(1.))
-                                        .cursor_pointer()
-                                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Delete message".into()), cx))
-                                        .on_click(move |_, _, cx| {
-                                            let _ = weak.update(cx, |r, cx| r.moderate(&author, ModAction::Delete(id.clone()), cx));
-                                        })
-                                        .child(icon("trash", 13., p.danger)),
-                                )
-                            })
-                    })),
-            );
-
-        deferred(anchored().position(pos).snap_to_window_with_margin(px(8.)).child(card)).with_priority(2).into_any_element()
+        container.into_any_element()
     }
 
     fn render_composer(&self, room_entity: &Entity<Room>, cx: &mut Context<Self>) -> AnyElement {
@@ -916,7 +962,7 @@ impl Pane {
                 .child(icon("chevrons-up-down", 11., p.muted))
         });
 
-        let mut col = div().flex().flex_none().flex_col().gap_1p5().px_2().py_2().bg(c(p.bg)).border_t_1().border_color(c(p.border_soft));
+        let mut col = div().flex().flex_none().flex_col().gap_1p5().px_2().pl(px(8. + self.gutter)).py_2().bg(c(p.bg)).border_t_1().border_color(c(p.border_soft));
         if let Some(r) = reply {
             let who = r.author.as_ref().map(|a| a.display_name.to_string()).unwrap_or_default();
             let cross_platform = send.is_some_and(|pl| pl != r.channel.platform);
@@ -1037,7 +1083,11 @@ impl Pane {
     fn render_picker(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let mut list_el = div().id("pane-picker").flex().flex_col().gap_1().w_full().max_w(px(280.)).max_h(px(420.)).overflow_y_scroll();
-        for (ix, name, live, platforms) in self.choices.clone() {
+        let choices = self.filtered_choices(cx);
+        if choices.is_empty() {
+            list_el = list_el.child(div().py_2().text_center().text_size(px(12.5)).text_color(c(p.faint)).child("No chats match"));
+        }
+        for (ix, name, live, platforms) in choices {
             list_el = list_el.child(
                 div()
                     .id(("pick", ix))
@@ -1065,6 +1115,7 @@ impl Pane {
             .p_4()
             .bg(c(p.bg))
             .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).text_color(c(p.text)).child("Pick a chat for this split"))
+            .when(self.choices.len() > 1, |d| d.child(div().w_full().max_w(px(280.)).child(Input::new(&self.pick_search).prefix(icon("search", 14., p.faint)))))
             .child(list_el)
             .child(
                 div()
@@ -1089,6 +1140,17 @@ impl Render for Pane {
             .and_then(config::account)
             .map(|a| format!("Send message as {}…", a.display_name).into())
             .unwrap_or_else(|| "Send a message…".into());
+        // Text sent here from elsewhere (e.g. Mention in a user card window).
+        if let Some(room) = self.room.clone() {
+            if let Some(text) = room.update(cx, |r, _| r.pending_insert.take()) {
+                self.composer.update(cx, |input, cx| {
+                    let current = input.value().to_string();
+                    let sep = if current.is_empty() || current.ends_with(' ') { "" } else { " " };
+                    input.set_value(format!("{current}{sep}{text}"), window, cx);
+                    gpui_kit::Focusable::focus_handle(input, cx).focus(window, cx);
+                });
+            }
+        }
         if placeholder != self.placeholder {
             self.placeholder = placeholder.clone();
             self.composer.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
@@ -1130,7 +1192,7 @@ impl Render for Pane {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .h_full()
+            .size_full()
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 if !this.focused {
                     cx.emit(PaneEvent::Focus);

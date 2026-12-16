@@ -28,13 +28,9 @@ pub struct Room {
     /// Platform used for sending (must be one of the room's platforms).
     pub send_platform: Option<Platform>,
     pub reply_to: Option<Arc<ChatMessage>>,
-    /// Open user card: chatter + click position.
-    pub user_card: Option<(crate::model::Author, gpui_kit::Point<gpui_kit::Pixels>)>,
-    /// Profile details for the open user card, once loaded.
-    pub user_profile: Option<platforms::users::UserProfile>,
-    /// Result of the last moderation action from the user card.
-    pub user_card_note: Option<(bool, String)>,
-    user_card_task: Option<Task<()>>,
+    /// Text to add to the message box of the pane showing this room (e.g. a
+    /// mention from a user card window).
+    pub pending_insert: Option<String>,
     /// Channels on other platforms that probably belong to the same streamer,
     /// offered in the sidebar's right-click menu.
     pub suggestions: Vec<crate::sister::SisterCandidate>,
@@ -99,10 +95,7 @@ impl Room {
             is_active: false,
             send_platform: None,
             reply_to: None,
-            user_card: None,
-            user_profile: None,
-            user_card_note: None,
-            user_card_task: None,
+            pending_insert: None,
             suggestions: Vec::new(),
             detecting: false,
             detect_task: None,
@@ -215,6 +208,21 @@ impl Room {
             self.connections.insert(ch.key.clone(), conn);
         }
         self.pick_send_platform();
+        cx.notify();
+    }
+
+    /// Fetch the channels' 7TV, BTTV, FFZ and platform emotes again.
+    pub fn reload_emotes(&self) {
+        for ch in &self.channels {
+            crate::rt::spawn(crate::emotes::load_channel(ch.clone(), self.tx.clone()));
+        }
+    }
+
+    /// Clear the messages shown here (nothing is deleted on the platform).
+    pub fn clear_local(&mut self, cx: &mut Context<Self>) {
+        self.messages.clear();
+        self.list.reset(0);
+        self.list.scroll_to_end();
         cx.notify();
     }
 
@@ -360,77 +368,54 @@ impl Room {
         self.channels.iter().find(|c| c.key.platform == platform).map(|c| c.info())
     }
 
-    /// Open the user card for a chatter and load their profile.
-    pub fn open_user_card(&mut self, author: crate::model::Author, pos: gpui_kit::Point<gpui_kit::Pixels>, cx: &mut Context<Self>) {
-        self.user_profile = None;
-        self.user_card_note = None;
-        self.user_card = Some((author.clone(), pos));
-        self.user_card_task = self.channel_on(author.platform).map(|channel| {
-            let login = author.login.clone();
-            cx.spawn(async move |this, cx| {
-                let res = crate::rt::run(async move { platforms::users::profile(&channel, &login).await }).await;
-                let _ = this.update(cx, |room, cx| {
-                    match res {
-                        Ok(p) => {
-                            // A mention gives only a name; fill in the id for moderation.
-                            if let (Some((a, _)), Some(id)) = (room.user_card.as_mut(), p.user_id.clone()) {
-                                if a.id.is_empty() {
-                                    a.id = id;
-                                }
-                            }
-                            room.user_profile = Some(p);
-                        }
-                        Err(err) => log::debug!("user card profile failed: {err:#}"),
-                    }
-                    cx.notify();
-                });
-            })
-        });
-        cx.notify();
-    }
-
-    /// Open the user card from an @mention: use the chatter's last message here if any.
-    pub fn open_user_card_by_name(&mut self, name: &str, platform: Platform, pos: gpui_kit::Point<gpui_kit::Pixels>, cx: &mut Context<Self>) {
+    /// The chatter behind an @mention: their last message here if any, else just the name.
+    pub fn find_author(&self, name: &str, platform: Platform) -> crate::model::Author {
         let login = name.trim_start_matches('@').trim_end_matches([',', '.', ':', '!', '?']).to_lowercase();
         let known = self
             .messages
             .iter()
             .rev()
             .filter_map(|m| m.author.as_ref())
-            .find(|a| a.login.eq_ignore_ascii_case(&login) || a.display_name.to_lowercase() == login)
+            .find(|a| a.platform == platform && (a.login.eq_ignore_ascii_case(&login) || a.display_name.to_lowercase() == login))
             .cloned();
-        let author = known.unwrap_or_else(|| crate::model::Author {
+        known.unwrap_or_else(|| crate::model::Author {
             platform,
             id: String::new(),
             login: login.clone(),
-            display_name: name.trim_start_matches('@').to_string().into(),
+            display_name: name.trim_start_matches('@').trim_end_matches([',', '.', ':', '!', '?']).to_string().into(),
             color: None,
             badges: Vec::new(),
             paint: None,
-        });
-        self.open_user_card(author, pos, cx);
+        })
     }
 
-    /// Run a moderation action from the user card and report the result on it.
-    pub fn moderate(&mut self, author: &crate::model::Author, action: platforms::users::ModAction, cx: &mut Context<Self>) {
-        let Some(channel) = self.channel_on(author.platform) else { return };
+    /// Run a moderation action. The outcome is shown in chat and returned
+    /// (Ok: what was done, Err: why it failed).
+    pub fn moderate(&mut self, author: &crate::model::Author, action: platforms::users::ModAction, cx: &mut Context<Self>) -> Task<Result<String, String>> {
+        let channel = self.channel_on(author.platform);
+        let key = self.channels.iter().find(|c| c.key.platform == author.platform).map(|c| c.key.clone());
         let (user_id, who) = (author.id.clone(), author.display_name.to_string());
-        self.user_card_note = Some((true, "Working…".into()));
-        cx.notify();
-        self._tasks.push(cx.spawn(async move |this, cx| {
+        cx.spawn(async move |this, cx| {
+            let (Some(channel), Some(key)) = (channel, key) else { return Err("This chat has no channel on that platform".to_string()) };
             let act = action.clone();
             let res = crate::rt::run(async move { platforms::users::moderate(&channel, &user_id, &act).await }).await;
+            let out = match &res {
+                Ok(()) => Ok(action.describe(&who)),
+                Err(err) => Err(format!("{err:#}")),
+            };
             let _ = this.update(cx, |room, cx| {
                 if let (Ok(()), platforms::users::ModAction::Delete(id)) = (&res, &action) {
                     room.mark_deleted(id);
                 }
-                room.user_card_note = Some(match res {
-                    Ok(()) => (true, action.describe(&who)),
-                    Err(err) => (false, format!("{err:#}")),
-                });
+                let text = match &out {
+                    Ok(t) => t.clone(),
+                    Err(e) => format!("Moderation failed: {e}"),
+                };
+                room.push(Arc::new(ChatMessage::system(key, text)));
                 cx.notify();
             });
-        }));
+            out
+        })
     }
 
     fn mark_deleted(&mut self, id: &str) {
@@ -439,17 +424,16 @@ impl Room {
         }
     }
 
-    /// Recent messages from one chatter (for the user card).
-    pub fn messages_from(&self, platform: Platform, user_id: &str, limit: usize) -> Vec<Arc<ChatMessage>> {
-        let mut out: Vec<_> = self
-            .messages
+    /// Every message here from one chatter, oldest first (for the user card).
+    pub fn messages_by(&self, author: &crate::model::Author) -> Vec<Arc<ChatMessage>> {
+        self.messages
             .iter()
-            .rev()
-            .filter(|m| m.author.as_ref().is_some_and(|a| a.platform == platform && a.id == user_id))
-            .take(limit)
+            .filter(|m| {
+                m.author.as_ref().is_some_and(|a| {
+                    a.platform == author.platform && if author.id.is_empty() || a.id.is_empty() { a.login.eq_ignore_ascii_case(&author.login) } else { a.id == author.id }
+                })
+            })
             .cloned()
-            .collect();
-        out.reverse();
-        out
+            .collect()
     }
 }
