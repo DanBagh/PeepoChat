@@ -649,8 +649,11 @@ impl SettingsPanel {
             .child(Self::toggle("Link previews", "Show titles and details for links (contacts the linked site)", s.link_previews, |s, v| s.link_previews = v, cx))
             .child(Self::toggle("Inline audio player", "Play .mp3, .ogg and .wav links right in chat", s.inline_audio, |s, v| s.inline_audio = v, cx))
             .child(Self::toggle("Streamer mode", "Hide link previews, stream preview images and desktop notifications", s.streamer_mode, |s, v| s.streamer_mode = v, cx))
-            .child(Self::toggle("Streamer mode while OBS runs", "Turn streamer mode on by itself whenever OBS is open", s.streamer_mode_obs, |s, v| s.streamer_mode_obs = v, cx))
-            .child(Self::toggle("Live notifications", "A desktop notification when one of your channels goes live (a note is always added to its chat)", s.live_notifications, |s, v| s.live_notifications = v, cx))
+            // A web page can't see other programs or show desktop notifications.
+            .when(!WEB, |d| {
+                d.child(Self::toggle("Streamer mode while OBS runs", "Turn streamer mode on by itself whenever OBS is open", s.streamer_mode_obs, |s, v| s.streamer_mode_obs = v, cx))
+                    .child(Self::toggle("Live notifications", "A desktop notification when one of your channels goes live (a note is always added to its chat)", s.live_notifications, |s, v| s.live_notifications = v, cx))
+            })
     }
 
     fn page_mentions(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -897,19 +900,21 @@ impl SettingsPanel {
         use crate::update::{self, State};
         let p = pal();
         let s = config::config().read().settings.clone();
-        let status: String = match update::current_state() {
+        let status: String = if WEB {
+            "This is the browser version: reloading the page gets the newest one. The desktop app is on GitHub.".into()
+        } else { match update::current_state() {
             State::UpToDate => self.update_note.clone().unwrap_or_else(|| "Updates are checked every hour.".into()),
             State::Available(r) => format!("{} {} is available. Install it from the button in the title bar.", if r.preview { "Preview" } else { "Version" }, r.version),
             State::Installing(r) => format!("Installing {}…", r.version),
             State::Ready(r) => format!("{} is installed and runs the next time PeepoChat starts.", r.version),
             State::Failed(r, e) => format!("Installing {} failed: {e}", r.version),
-        };
+        } };
         let checking = self.checking;
         div()
             .flex()
             .flex_col()
             .gap_1()
-            .child(page_title("About", "Version and updates."))
+            .child(page_title("About", if WEB { "Version." } else { "Version and updates." }))
             .child(
                 card()
                     .flex()
@@ -927,7 +932,7 @@ impl SettingsPanel {
                             .child(div().text_size(px(12.)).text_color(c(p.muted)).child(format!("Version {}{}", update::current(), if cfg!(debug_assertions) { " (development build)" } else { "" })))
                             .child(div().text_size(px(12.)).text_color(c(p.text_dim)).child(status)),
                     )
-                    .child(
+                    .when(!WEB, |d| d.child(
                         button("check-updates", if checking { "Checking…" } else { "Check for updates" }, false).on_click(cx.listener(|this, _, _, cx| {
                             if this.checking {
                                 return;
@@ -947,9 +952,10 @@ impl SettingsPanel {
                                 });
                             }));
                         })),
-                    ),
+                    )),
             )
-            .child(Self::toggle("Preview updates", "Also offer preview releases, which get new features first and may have rough edges", s.preview_updates, |s, v| s.preview_updates = v, cx))
+            // The browser loads the newest version each time: nothing to install.
+            .when(!WEB, |d| d.child(Self::toggle("Preview updates", "Also offer preview releases, which get new features first and may have rough edges", s.preview_updates, |s, v| s.preview_updates = v, cx)))
             .child(
                 div()
                     .id("releases-link")
@@ -1045,6 +1051,9 @@ impl Render for SettingsPanel {
             .child(div().flex_1().min_h_0().flex().child(nav).child(body))
     }
 }
+
+/// The browser build, where settings for things a web page can't do are hidden.
+const WEB: bool = cfg!(target_family = "wasm");
 
 fn card() -> gpui_kit::Div {
     div().p_3().rounded(px(10.)).bg(c(pal().elevated)).border_1().border_color(c(pal().border_soft))
