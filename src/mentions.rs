@@ -1,0 +1,213 @@
+//! Every message that mentions you, from any open chat, kept in one list for
+//! the Mentions page and saved to `mentions.json` so it survives a restart.
+//!
+//! Anything can feed it through [`record`]: today the live chat connections
+//! do, and a future server-side listener (catching mentions while PeepoChat
+//! is closed) can hand its records to the same function on start-up, tagged
+//! with its own [`MentionSource`]. Duplicates are dropped by message id, so
+//! the two can overlap safely.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use chrono::{DateTime, Local};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+
+use crate::model::{ChannelKey, ChatMessage, Platform};
+
+/// How many mentions are kept.
+const MAX: usize = 1000;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MentionSource {
+    /// Seen in a chat open in PeepoChat.
+    #[default]
+    Live,
+    /// Delivered by a listener running elsewhere (not built yet).
+    Server,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Mention {
+    /// Platform message id; empty when the platform gave none.
+    pub id: String,
+    pub channel: ChannelKey,
+    /// Channel name as shown when it happened.
+    pub channel_name: String,
+    pub author_login: String,
+    pub author_name: String,
+    /// Name colour as RGBA, when the chatter had one.
+    pub author_color: Option<[f32; 4]>,
+    pub text: String,
+    pub at: DateTime<Local>,
+    #[serde(default)]
+    pub source: MentionSource,
+    #[serde(default)]
+    pub read: bool,
+    /// The message itself while it is still in memory (emotes, badges, replies).
+    #[serde(skip)]
+    pub message: Option<Arc<ChatMessage>>,
+}
+
+impl Mention {
+    pub fn from_message(msg: &Arc<ChatMessage>, channel_name: &str) -> Option<Mention> {
+        let a = msg.author.as_ref()?;
+        Some(Mention {
+            id: msg.id.clone(),
+            channel: msg.channel.clone(),
+            channel_name: channel_name.to_string(),
+            author_login: a.login.clone(),
+            author_name: a.display_name.to_string(),
+            author_color: a.color.map(|c| [c.r, c.g, c.b, c.a]),
+            text: msg.plain_text.clone(),
+            at: msg.received_at,
+            source: MentionSource::Live,
+            read: false,
+            message: Some(msg.clone()),
+        })
+    }
+
+    pub fn platform(&self) -> Platform {
+        self.channel.platform
+    }
+
+    fn same(&self, other: &Mention) -> bool {
+        if !self.id.is_empty() && !other.id.is_empty() {
+            return self.id == other.id && self.channel == other.channel;
+        }
+        self.channel == other.channel && self.at == other.at && self.author_login == other.author_login
+    }
+}
+
+struct Store {
+    /// Oldest first.
+    list: Vec<Mention>,
+    loaded: bool,
+}
+
+static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
+/// Bumped on every change, so views can tell when to redraw.
+static VERSION: AtomicU64 = AtomicU64::new(0);
+
+fn path() -> PathBuf {
+    crate::config::config_dir().join("mentions.json")
+}
+
+fn store() -> &'static Mutex<Store> {
+    STORE.get_or_init(|| Mutex::new(Store { list: Vec::new(), loaded: false }))
+}
+
+fn with<R>(f: impl FnOnce(&mut Vec<Mention>) -> R) -> R {
+    let mut s = store().lock();
+    if !s.loaded {
+        s.loaded = true;
+        s.list = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    }
+    f(&mut s.list)
+}
+
+fn changed() {
+    VERSION.fetch_add(1, Ordering::Relaxed);
+    let list = with(|l| l.clone());
+    // Written off the UI thread; the list is small.
+    crate::rt::spawn(async move {
+        let dir = crate::config::config_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(json) = serde_json::to_string(&list) {
+            let tmp = dir.join("mentions.json.tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, path());
+            }
+        }
+    });
+}
+
+/// Changes whenever the list does.
+pub fn version() -> u64 {
+    VERSION.load(Ordering::Relaxed)
+}
+
+/// Add a mention, from a live chat or any other source. Returns false for a
+/// duplicate.
+pub fn record(m: Mention) -> bool {
+    let added = with(|l| {
+        if l.iter().rev().take(200).any(|o| o.same(&m)) {
+            return false;
+        }
+        // Keep the list in time order even if a source delivers late.
+        let at = l.iter().rposition(|o| o.at <= m.at).map(|i| i + 1).unwrap_or(0);
+        l.insert(at, m);
+        if l.len() > MAX {
+            let n = l.len() - MAX;
+            l.drain(..n);
+        }
+        true
+    });
+    if added {
+        changed();
+    }
+    added
+}
+
+/// Newest first.
+pub fn all() -> Vec<Mention> {
+    with(|l| l.iter().rev().cloned().collect())
+}
+
+pub fn unread() -> usize {
+    with(|l| l.iter().filter(|m| !m.read).count())
+}
+
+pub fn mark_all_read() {
+    let any = with(|l| {
+        let any = l.iter().any(|m| !m.read);
+        l.iter_mut().for_each(|m| m.read = true);
+        any
+    });
+    if any {
+        changed();
+    }
+}
+
+pub fn clear() {
+    with(|l| l.clear());
+    changed();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(id: &str, secs: i64) -> Mention {
+        Mention {
+            id: id.into(),
+            channel: ChannelKey { platform: Platform::Twitch, id: "1".into() },
+            channel_name: "chan".into(),
+            author_login: "a".into(),
+            author_name: "A".into(),
+            author_color: None,
+            text: "hi @me".into(),
+            at: DateTime::from_timestamp(1_700_000_000 + secs, 0).unwrap().with_timezone(&Local),
+            source: MentionSource::Live,
+            read: false,
+            message: None,
+        }
+    }
+
+    #[test]
+    fn keeps_order_and_drops_duplicates() {
+        // SAFETY: tests run with their own config dir.
+        unsafe { std::env::set_var("PEEPOCHAT_CONFIG_DIR", std::env::temp_dir().join("peepochat-mentions-test")) };
+        clear();
+        assert!(record(m("b", 2)));
+        assert!(record(m("a", 1)));
+        assert!(!record(m("b", 2)));
+        let ids: Vec<String> = all().into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, ["b", "a"]);
+        assert_eq!(unread(), 2);
+        mark_all_read();
+        assert_eq!(unread(), 0);
+    }
+}

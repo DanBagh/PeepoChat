@@ -84,6 +84,8 @@ pub struct Settings {
     pub panes: Vec<usize>,
     /// Relative widths of the panes.
     pub pane_weights: Vec<f32>,
+    /// Extra words (nicknames…) that count as mentioning you, besides your account names.
+    pub mention_words: Vec<String>,
 }
 
 /// How the sidebar orders chats.
@@ -132,6 +134,7 @@ impl Default for Settings {
             sort: RoomSort::Custom,
             panes: Vec::new(),
             pane_weights: Vec::new(),
+            mention_words: Vec::new(),
         }
     }
 }

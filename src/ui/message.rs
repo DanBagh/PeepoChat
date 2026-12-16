@@ -23,6 +23,10 @@ pub struct RowCtx {
     pub chat_font: SharedString,
     /// Opens the right-click menu for a message at a window position.
     pub on_menu: Option<MenuHandler>,
+    /// Message to highlight briefly (jumped to from the Mentions page).
+    pub flash: Option<Arc<ChatMessage>>,
+    /// Tint messages that mention you (off on the Mentions page, where all do).
+    pub tint_mentions: bool,
 }
 
 pub type MenuHandler = std::rc::Rc<dyn Fn(Arc<ChatMessage>, gpui_kit::Point<gpui_kit::Pixels>, &mut gpui_kit::Window, &mut gpui_kit::App)>;
@@ -190,7 +194,8 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
             bg.a = 0.10;
             outer.bg(gpui_kit::Hsla::from(bg)).border_color(gpui_kit::Hsla::from(*accent)).py(px(5.))
         }
-        _ if msg.mentions_me => outer.bg(c(pal().mention_bg)).border_color(c(pal().mention_bar)),
+        _ if ctx.flash.as_ref().is_some_and(|f| Arc::ptr_eq(f, msg)) => outer.bg(c(pal().accent_soft)).border_color(c(pal().accent)),
+        _ if msg.mentions_me && ctx.tint_mentions => outer.bg(c(pal().mention_bg)).border_color(c(pal().mention_bar)),
         _ if l.alternate_rows && ix % 2 == 1 => outer.bg(c(pal().row_alt)),
         _ => outer,
     };

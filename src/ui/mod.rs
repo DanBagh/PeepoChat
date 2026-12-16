@@ -3,6 +3,7 @@
 
 pub mod add_channel;
 pub mod embed;
+pub mod mentions;
 pub mod message;
 pub mod msg_menu;
 pub mod pane;
@@ -109,6 +110,10 @@ pub struct Workspace {
     /// Sidebar width currently on screen, and the slide in progress (start, from, to).
     sidebar_shown: f32,
     sidebar_anim: Option<(std::time::Instant, f32, f32)>,
+    /// The Mentions page, shown in place of the chats while open.
+    mentions_page: Option<(Entity<mentions::MentionsPage>, Subscription)>,
+    /// Mentions store version last drawn (sidebar badge).
+    mention_version: u64,
     _subs: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -203,6 +208,8 @@ impl Workspace {
             menu: None,
             sidebar_shown: if config::config().read().settings.sidebar_expanded { lay().sidebar_compact_width } else { 0. },
             sidebar_anim: None,
+            mentions_page: None,
+            mention_version: crate::mentions::version(),
             _subs: vec![appearance_sub],
             _tasks: vec![redraw, ticker],
         };
@@ -248,7 +255,17 @@ impl Workspace {
         self.room_fps.insert(room.entity_id(), sidebar_fingerprint(room.read(cx)));
         self._subs.push(cx.observe(room, |this, room, cx| {
             let fp = sidebar_fingerprint(room.read(cx));
-            if this.room_fps.insert(room.entity_id(), fp) != Some(fp) {
+            let mut redraw = this.room_fps.insert(room.entity_id(), fp) != Some(fp);
+            // A new mention: update the sidebar badge and the open Mentions page.
+            let mv = crate::mentions::version();
+            if mv != this.mention_version {
+                this.mention_version = mv;
+                redraw = true;
+                if let Some((page, _)) = &this.mentions_page {
+                    page.update(cx, |_, cx| cx.notify());
+                }
+            }
+            if redraw {
                 cx.notify();
             }
         }));
@@ -822,6 +839,35 @@ impl Workspace {
         cx.notify();
     }
 
+    fn toggle_mentions(&mut self, cx: &mut Context<Self>) {
+        if self.mentions_page.take().is_none() {
+            let page = cx.new(|_| mentions::MentionsPage::new());
+            let sub = cx.subscribe(&page, |this, _, ev: &mentions::MentionsEvent, cx| match ev {
+                mentions::MentionsEvent::Close => {
+                    this.mentions_page = None;
+                    cx.notify();
+                }
+                mentions::MentionsEvent::Jump(m) => this.jump_to_mention(m, cx),
+            });
+            self.mentions_page = Some((page, sub));
+        }
+        self.mention_version = crate::mentions::version();
+        cx.notify();
+    }
+
+    /// Leave the Mentions page for the chat a mention happened in, scrolled to it.
+    fn jump_to_mention(&mut self, m: &crate::mentions::Mention, cx: &mut Context<Self>) {
+        let Some(ix) = self.rooms.iter().position(|r| r.read(cx).channels.iter().any(|c| c.key == m.channel)) else { return };
+        self.mentions_page = None;
+        self.show_room(ix, cx);
+        let room = self.rooms[ix].clone();
+        let m = m.clone();
+        room.update(cx, |r, cx| {
+            r.reveal(&m.id, m.at, cx);
+        });
+        cx.notify();
+    }
+
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = cx.new(|cx| SettingsPanel::new(window, cx));
         let sub = cx.subscribe_in(&panel, window, |this, _, ev: &SettingsEvent, _window, cx| match ev {
@@ -1318,7 +1364,66 @@ impl Workspace {
             .children(self.render_layouts(cx))
             .child(div().flex().flex_col().items_center().gap(px(2.)).pt_1().child(search_btn).child(filter_btn))
             .child(items)
+            .child(self.render_mentions_button(cx))
             .child(self.render_account(cx))
+            .into_any_element()
+    }
+
+    /// Opens the Mentions page; shows how many arrived since it was last opened.
+    fn render_mentions_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let l = lay();
+        let unread = crate::mentions::unread();
+        let open = self.mentions_page.is_some();
+        div()
+            .flex()
+            .justify_center()
+            .pt(px(6.))
+            .border_t_1()
+            .border_color(c(p.border_soft))
+            .child(
+                div()
+                    .id("mentions-btn")
+                    .relative()
+                    .size(px(36.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(l.radius))
+                    .cursor_pointer()
+                    .when(open, |d| d.bg(c(p.accent_soft)))
+                    .hover(|s| s.bg(c(p.hover)))
+                    .tooltip(move |_, cx| {
+                        let text = match unread {
+                            0 => "Mentions".to_string(),
+                            1 => "Mentions · 1 new".to_string(),
+                            n => format!("Mentions · {n} new"),
+                        };
+                        TooltipView::build(TooltipContent::Text(text.into()), cx)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_mentions(cx)))
+                    .child(icon("at-sign", 18., if open || unread > 0 { p.accent } else { p.muted }))
+                    .when(unread > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(1.))
+                                .right(px(0.))
+                                .min_w(px(16.))
+                                .h(px(16.))
+                                .px(px(4.))
+                                .rounded_full()
+                                .bg(c(p.live))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(10.))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c(0xFFFFFFFF))
+                                .child(if unread > 99 { "99+".to_string() } else { unread.to_string() }),
+                        )
+                    }),
+            )
             .into_any_element()
     }
 
@@ -1947,7 +2052,12 @@ impl Render for Workspace {
         });
         let handle = self.render_sidebar_handle(sidebar_w, full_sidebar, cx);
         let menu = self.render_menu(window, cx);
-        let main: AnyElement = if self.rooms.is_empty() && n == 1 {
+        let main: AnyElement = if let Some((page, _)) = &self.mentions_page {
+            let rooms: std::collections::HashMap<crate::model::ChannelKey, WeakEntity<Room>> =
+                self.rooms.iter().flat_map(|r| r.read(cx).channels.iter().map(|c| (c.key.clone(), r.downgrade())).collect::<Vec<_>>()).collect();
+            page.update(cx, |pg, _| pg.rooms = rooms);
+            div().flex().flex_1().min_w_0().h_full().child(page.clone()).into_any_element()
+        } else if self.rooms.is_empty() && n == 1 {
             self.render_welcome(cx)
         } else {
             let mut row = div()

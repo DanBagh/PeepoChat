@@ -8,6 +8,7 @@ mod config;
 mod embeds;
 mod emotes;
 mod images;
+mod mentions;
 mod model;
 mod platforms;
 mod rt;

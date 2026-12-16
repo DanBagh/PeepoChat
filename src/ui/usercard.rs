@@ -445,6 +445,8 @@ impl UserCard {
                 layout: lay(),
                 chat_font: chat_font.clone(),
                 on_menu: Some(on_menu.clone()),
+                flash: None,
+                tint_mentions: true,
             };
             match messages.get(ix - 1) {
                 Some(m) => render_message(m, ix, &ctx),

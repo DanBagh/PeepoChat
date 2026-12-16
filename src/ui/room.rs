@@ -31,6 +31,9 @@ pub struct Room {
     /// Text to add to the message box of the pane showing this room (e.g. a
     /// mention from a user card window).
     pub pending_insert: Option<String>,
+    /// Message jumped to from the Mentions page, highlighted for a moment.
+    pub flash: Option<(Arc<ChatMessage>, std::time::Instant)>,
+    flash_task: Option<Task<()>>,
     /// Channels on other platforms that probably belong to the same streamer,
     /// offered in the sidebar's right-click menu.
     pub suggestions: Vec<crate::sister::SisterCandidate>,
@@ -96,6 +99,8 @@ impl Room {
             send_platform: None,
             reply_to: None,
             pending_insert: None,
+            flash: None,
+            flash_task: None,
             suggestions: Vec::new(),
             detecting: false,
             detect_task: None,
@@ -313,6 +318,12 @@ impl Room {
     }
 
     fn push(&mut self, msg: Arc<ChatMessage>) {
+        if msg.mentions_me && !msg.historical {
+            let name = self.channels.iter().find(|c| c.key == msg.channel).map(|c| c.info().display_name.clone()).unwrap_or_else(|| self.name.clone());
+            if let Some(m) = crate::mentions::Mention::from_message(&msg, &name) {
+                crate::mentions::record(m);
+            }
+        }
         if !self.is_active && msg.author.is_some() {
             self.unread += 1;
             if msg.mentions_me {
@@ -356,6 +367,31 @@ impl Room {
     pub fn push_local(&mut self, msg: ChatMessage, cx: &mut Context<Self>) {
         self.push(Arc::new(msg));
         cx.notify();
+    }
+
+    /// Scroll to a message (by id, else the one closest in time) and stop
+    /// following new messages so it stays in view. Returns false when the
+    /// message is older than anything still loaded.
+    pub fn reveal(&mut self, id: &str, at: chrono::DateTime<chrono::Local>, cx: &mut Context<Self>) -> bool {
+        let found = (!id.is_empty()).then(|| self.messages.iter().position(|m| m.id == id)).flatten();
+        let ix = found.unwrap_or_else(|| self.messages.partition_point(|m| m.received_at < at));
+        let shown = found.is_some() || self.messages.front().is_some_and(|m| m.received_at <= at);
+        if self.messages.is_empty() {
+            return false;
+        }
+        let ix = ix.min(self.messages.len() - 1);
+        self.list.set_follow_mode(gpui_kit::FollowMode::Normal);
+        self.list.scroll_to_reveal_item(ix);
+        self.flash = Some((self.messages[ix].clone(), std::time::Instant::now()));
+        self.flash_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(2500)).await;
+            let _ = this.update(cx, |r, cx| {
+                r.flash = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+        shown
     }
 
     pub fn mark_read(&mut self) {

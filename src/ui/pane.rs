@@ -815,6 +815,8 @@ impl Pane {
                 layout: lay(),
                 chat_font: chat_font.clone(),
                 on_menu: Some(on_menu.clone()),
+                flash: room_for_list.read(cx).flash.as_ref().map(|(m, _)| m.clone()),
+                tint_mentions: true,
             };
             match room_for_list.read(cx).messages.get(ix) {
                 Some(msg) => render_message(msg, ix, &ctx),

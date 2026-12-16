@@ -25,6 +25,8 @@ struct CredField {
 
 pub struct SettingsPanel {
     creds: Vec<CredField>,
+    /// Extra words that count as mentions, comma separated.
+    mention_words: Entity<InputState>,
     /// Result of the last theme action, shown under the theme list.
     theme_note: Option<(bool, String)>,
     login_state: Option<(Platform, LoginState)>,
@@ -60,13 +62,17 @@ impl SettingsPanel {
             field("Kick client ID", "From kick.com developer settings", c.kick_client_id, false),
             field("Kick client secret", "Kick app secret", c.kick_client_secret, true),
         ];
-        Self { creds, theme_note: None, login_state: None, _task: None }
+        let words = config::config().read().settings.mention_words.join(", ");
+        let mention_words = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. dan, danny").default_value(words));
+        Self { creds, mention_words, theme_note: None, login_state: None, _task: None }
     }
 
     fn save_credentials(&self, cx: &mut Context<Self>) {
         let v: Vec<String> = self.creds.iter().map(|f| f.input.read(cx).value().trim().to_string()).collect();
+        let words: Vec<String> = self.mention_words.read(cx).value().split(',').map(|w| w.trim().trim_start_matches('@').to_string()).filter(|w| !w.is_empty()).collect();
         {
             let mut cfg = config::config().write();
+            cfg.settings.mention_words = words;
             let c = &mut cfg.credentials;
             c.twitch_client_id = v[0].clone();
             c.youtube_api_key = v[1].clone();
@@ -415,6 +421,15 @@ impl Render for SettingsPanel {
             .child(Self::toggle("Animated emotes", "Play GIF / animated WebP emotes", s.animate_emotes, |s, v| s.animate_emotes = v, cx))
             .child(Self::toggle("Link previews", "Show titles and details for links (contacts the linked site)", s.link_previews, |s, v| s.link_previews = v, cx))
             .child(Self::toggle("Inline audio player", "Play .mp3 / .ogg / .wav links right in chat", s.inline_audio, |s, v| s.inline_audio = v, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_size(px(13.)).child("Mention words"))
+                    .child(div().text_size(px(12.)).text_color(c(pal().muted)).child("Nicknames or other words that count as mentioning you, besides your account names. Separate with commas. Matching messages are highlighted and collected on the Mentions page."))
+                    .child(Input::new(&self.mention_words)),
+            )
             .child(section("7TV"))
             .child(Self::toggle("Name paints", "Show 7TV gradient name paints", s.seventv_paints, |s, v| s.seventv_paints = v, cx))
             .child(Self::toggle("Live emote updates", "Apply 7TV emote changes and cosmetics in real time (EventAPI)", s.seventv_live_updates, |s, v| s.seventv_live_updates = v, cx))
