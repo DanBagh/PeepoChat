@@ -537,9 +537,33 @@ pub fn handle_message(channel: &ChannelState, msg: &IrcMessage, my_logins: &[Str
             if let Some(bits) = msg.tag("bits") {
                 kind = MessageKind::Event { accent: rgba_u32(BITS_ACCENT) };
                 system_text = Some(SharedString::from(format!("Cheered {bits} bits")));
-            } else if msg.tag("msg-id") == Some("highlighted-message") {
-                kind = MessageKind::Event { accent: rgba_u32(0x755EBCFF) };
-                system_text = Some(SharedString::from("Highlighted message"));
+            } else if let Some(amount) = msg.tag("pinned-chat-paid-amount").and_then(|a| a.parse::<f64>().ok()) {
+                // Hype Chat: the amount comes in minor units with its exponent.
+                let exp = msg.tag("pinned-chat-paid-exponent").and_then(|e| e.parse::<i32>().ok()).unwrap_or(2);
+                let currency = msg.tag("pinned-chat-paid-currency").unwrap_or("");
+                let value = amount / 10f64.powi(exp);
+                kind = MessageKind::Event { accent: rgba_u32(0xF5A524FF) };
+                system_text = Some(SharedString::from(format!("Hype Chat · {} {currency}", if exp == 0 { format!("{value:.0}") } else { format!("{value:.2}") })));
+            } else {
+                match msg.tag("msg-id") {
+                    Some("highlighted-message") => {
+                        kind = MessageKind::Event { accent: rgba_u32(0x755EBCFF) };
+                        system_text = Some(SharedString::from("Highlighted with channel points"));
+                    }
+                    Some("gigantified-emote-message") => {
+                        kind = MessageKind::Event { accent: rgba_u32(0x755EBCFF) };
+                        system_text = Some(SharedString::from("Gigantified an emote"));
+                    }
+                    Some("animated-message") => {
+                        kind = MessageKind::Event { accent: rgba_u32(0x755EBCFF) };
+                        system_text = Some(SharedString::from("Sent an animated message"));
+                    }
+                    _ if msg.tag("custom-reward-id").is_some() => {
+                        kind = MessageKind::Event { accent: rgba_u32(0x755EBCFF) };
+                        system_text = Some(SharedString::from("Redeemed a channel points reward"));
+                    }
+                    _ => {}
+                }
             }
 
             remember_emotes(channel, &natives);
