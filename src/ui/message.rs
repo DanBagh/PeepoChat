@@ -319,6 +319,11 @@ fn render_badge(badge: &Arc<crate::model::Badge>, ix: usize, bi: usize) -> AnyEl
         .into_any_element()
 }
 
+/// A chatter's name colour as the chat shows it (for lists elsewhere).
+pub fn name_color_for(author: &Author) -> gpui_kit::Rgba {
+    name_color_of(author)
+}
+
 fn name_color_of(author: &Author) -> gpui_kit::Rgba {
     name_color(author.color.unwrap_or_else(|| fallback_name_color(&author.login)))
 }

@@ -140,6 +140,93 @@ pub fn completion_names(channel: &ChannelState) -> Vec<String> {
     names
 }
 
+/// Every emote you can type in these channels, channel ones first: your own Twitch emotes (subscriptions, follower emotes) on Twitch, your 7TV personal emotes, then the channels' 7TV/BTTV/FFZ/native emotes, then globals. The first emote with a given name wins, as in chat.
+fn typeable(channels: &[Arc<ChannelState>]) -> Vec<Arc<Emote>> {
+    let mut out: Vec<Arc<Emote>> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push = |e: &Arc<Emote>, out: &mut Vec<Arc<Emote>>| {
+        if seen.insert(e.name.to_string()) {
+            out.push(e.clone());
+        }
+    };
+    for ch in channels {
+        let platform = ch.key.platform;
+        if let Some(account) = crate::config::account(platform) {
+            let cos = cosmetics().read();
+            for set in cos.user_sets.get(&(platform, account.user_id.clone())).into_iter().flatten() {
+                for e in cos.personal_sets.get(set).into_iter().flat_map(|s| s.values()) {
+                    push(e, &mut out);
+                }
+            }
+            if platform == Platform::Twitch {
+                if let Some(Ok(groups)) = user_emotes().read().get(&account.user_id) {
+                    for (_, list) in groups {
+                        for e in list {
+                            push(e, &mut out);
+                        }
+                    }
+                }
+            }
+        }
+        let em = ch.emotes.read();
+        for map in [&em.seventv, &em.bttv, &em.ffz, &em.native] {
+            for e in map.values() {
+                push(e, &mut out);
+            }
+        }
+    }
+    let g = global().read();
+    for map in [&g.seventv, &g.bttv, &g.ffz] {
+        for e in map.values() {
+            push(e, &mut out);
+        }
+    }
+    out
+}
+
+/// Emotes matching what you've typed so far, for the suggestion list: names starting with it first, then names containing it, shorter names first; case doesn't matter.
+pub fn suggest(channels: &[Arc<ChannelState>], typed: &str, limit: usize) -> Vec<Arc<Emote>> {
+    let q = typed.to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut hits: Vec<(u8, usize, String, Arc<Emote>)> = typeable(channels)
+        .into_iter()
+        .filter_map(|e| {
+            let n = e.name.to_lowercase();
+            let rank = if n.starts_with(&q) { 0 } else if n.contains(&q) { 1 } else { return None };
+            Some((rank, n.len(), n, e))
+        })
+        .collect();
+    hits.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
+    hits.into_iter().take(limit).map(|h| h.3).collect()
+}
+
+/// The emote a word in your draft would become, for the preview above the message box.
+pub fn typed_emote(channels: &[Arc<ChannelState>], word: &str) -> Option<Arc<Emote>> {
+    for ch in channels {
+        let platform = ch.key.platform;
+        if let Some(account) = crate::config::account(platform) {
+            if let Some(e) = lookup(ch, platform, &account.user_id, word) {
+                return Some(e);
+            }
+            if platform == Platform::Twitch {
+                if let Some(Ok(groups)) = user_emotes().read().get(&account.user_id) {
+                    if let Some(e) = groups.iter().flat_map(|(_, l)| l.iter()).find(|e| e.name == word) {
+                        return Some(e.clone());
+                    }
+                }
+            }
+        } else if let Some(e) = lookup(ch, platform, "", word) {
+            return Some(e);
+        }
+        if let Some(e) = ch.emotes.read().native.get(word) {
+            return Some(e.clone());
+        }
+    }
+    None
+}
+
 /// Load global emotes/badges from every provider. Safe to call once at start.
 pub async fn load_globals() {
     let (a, b, c, d, e) = futures::join!(

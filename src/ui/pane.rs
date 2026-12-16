@@ -71,6 +71,8 @@ pub struct Pane {
     composer: Entity<InputState>,
     /// Tab-completion state: (prefix, candidates, index).
     completion: Option<(String, Vec<String>, usize)>,
+    /// Suggestions for the word being typed (`:emo` for emotes, `@na` for chatters).
+    suggest: Option<Suggest>,
     /// Set by the workspace before each render.
     pub compact: bool,
     pub focused: bool,
@@ -142,7 +144,10 @@ impl Pane {
         let composer = cx.new(|cx| InputState::new(window, cx).placeholder("Send a message…"));
         let sub = cx.subscribe_in(&composer, window, |this, _input, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.submit(window, cx),
-            InputEvent::Change => this.completion = None,
+            InputEvent::Change => {
+                this.completion = None;
+                this.update_suggest(cx);
+            }
             _ => {}
         });
         let pick_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats…"));
@@ -155,10 +160,27 @@ impl Pane {
             }
             _ => {}
         });
+        // Key bindings (Tab moves focus, Enter sends) run before key-down listeners, so the suggestion keys are caught here first, while this pane's message box has focus.
+        let weak = cx.entity().downgrade();
+        let keys_sub = cx.intercept_keystrokes(move |ev, window, cx| {
+            let Some(pane) = weak.upgrade() else { return };
+            if ev.keystroke.modifiers.modified() {
+                return;
+            }
+            pane.update(cx, |this, cx| {
+                if this.suggest.is_none() || !gpui_kit::Focusable::focus_handle(this.composer.read(cx), cx).is_focused(window) {
+                    return;
+                }
+                if this.suggest_key(&ev.keystroke.key, window, cx) {
+                    cx.stop_propagation();
+                }
+            });
+        });
         let mut this = Self {
             room: None,
             composer,
             completion: None,
+            suggest: None,
             compact: false,
             focused: false,
             closable: false,
@@ -176,7 +198,7 @@ impl Pane {
             pick_search,
             gutter: 0.,
             search: None,
-            _subs: vec![sub, pick_sub],
+            _subs: vec![sub, pick_sub, keys_sub],
         };
         this.set_room(room, cx);
         this
@@ -598,6 +620,149 @@ impl Pane {
             _ => return false,
         }
         true
+    }
+
+    /// Look at the last word of the draft: `:` and two letters suggests emotes, `@` and a letter suggests chatters from this chat.
+    fn update_suggest(&mut self, cx: &mut Context<Self>) {
+        let value = self.composer.read(cx).value().to_string();
+        let start = value.rfind(char::is_whitespace).map(|i| i + 1).unwrap_or(0);
+        let word = &value[start..];
+        let items: Vec<SuggestItem> = match (self.room.clone(), word.chars().next()) {
+            (Some(room), Some(':')) if word.chars().count() >= 3 => {
+                let r = room.read(cx);
+                crate::emotes::suggest(&r.channels, &word[1..], 8).into_iter().map(SuggestItem::Emote).collect()
+            }
+            (Some(room), Some('@')) if word.chars().count() >= 2 => {
+                let q = word[1..].to_lowercase();
+                let r = room.read(cx);
+                let mut seen = std::collections::HashSet::new();
+                r.messages
+                    .iter()
+                    .rev()
+                    .take(1000)
+                    .filter_map(|m| m.author.as_ref())
+                    .filter(|a| a.login.starts_with(&q) || a.display_name.to_lowercase().starts_with(&q))
+                    .filter(|a| seen.insert(a.login.clone()))
+                    .take(8)
+                    .map(|a| SuggestItem::User(a.display_name.clone(), crate::ui::message::name_color_for(a)))
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        let had = self.suggest.is_some();
+        self.suggest = (!items.is_empty()).then(|| Suggest { start, items, sel: 0 });
+        if had || self.suggest.is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Put the chosen suggestion in place of the word being typed.
+    fn accept_suggest(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sg) = self.suggest.take() else { return };
+        let Some(item) = sg.items.get(ix) else { return };
+        let value = self.composer.read(cx).value().to_string();
+        let text = match item {
+            SuggestItem::Emote(e) => e.name.to_string(),
+            SuggestItem::User(name, _) => format!("@{name}"),
+        };
+        let next = format!("{}{text} ", &value[..sg.start.min(value.len())]);
+        self.composer.update(cx, |input, cx| {
+            input.set_value(next, window, cx);
+            input.focus(window, cx);
+        });
+        self.suggest = None;
+        cx.notify();
+    }
+
+    /// Arrow keys, Tab, Enter and Esc while suggestions are showing. Returns true if the key was used.
+    fn suggest_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(sg) = self.suggest.as_mut() else { return false };
+        let n = sg.items.len();
+        match key {
+            "up" => sg.sel = (sg.sel + n - 1) % n,
+            "down" => sg.sel = (sg.sel + 1) % n,
+            "tab" | "enter" => {
+                let ix = sg.sel;
+                self.accept_suggest(ix, window, cx);
+                return true;
+            }
+            "escape" => self.suggest = None,
+            _ => return false,
+        }
+        cx.notify();
+        true
+    }
+
+    /// The suggestion list, or a preview of the draft with its emotes drawn when it has any, shown just above the message box.
+    fn render_suggest(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = pal();
+        let l = lay();
+        let panel = || {
+            div()
+                .absolute()
+                .left_0()
+                .bottom(px(38.))
+                .occlude()
+                .bg(c(p.elevated))
+                .border_1()
+                .border_color(c(p.border))
+                .rounded(px(l.radius))
+                .shadow_lg()
+                .p(px(4.))
+        };
+        if let Some(sg) = &self.suggest {
+            let rows = sg.items.iter().enumerate().map(|(i, item)| {
+                let row = div()
+                    .id(("suggest", i))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(30.))
+                    .px(px(6.))
+                    .rounded(px(l.radius - 3.))
+                    .cursor_pointer()
+                    .when(i == sg.sel, |d| d.bg(c(p.accent_soft)))
+                    .hover(|s| s.bg(c(p.hover)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.accept_suggest(i, window, cx)));
+                match item {
+                    SuggestItem::Emote(e) => {
+                        let scale = 24. / e.height.max(1.);
+                        let w = (e.width * scale).clamp(12., 72.);
+                        row.child(div().w(px(36.)).flex_none().flex().justify_center().child(crate::images::remote_image(e.url.clone(), w.min(36.), 24., 0.)))
+                            .child(div().flex_1().min_w_0().truncate().text_color(c(p.text)).child(e.name.clone()))
+                            .child(div().flex_none().text_size(px(11.)).text_color(c(p.faint)).child(e.provider.label()))
+                    }
+                    SuggestItem::User(name, color) => row
+                        .child(div().w(px(36.)).flex_none().flex().justify_center().child(icon("at-sign", 14., p.muted)))
+                        .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(gpui_kit::Hsla::from(*color)).child(name.clone())),
+                }
+            });
+            return Some(
+                panel()
+                    .w(px(300.))
+                    .flex()
+                    .flex_col()
+                    .children(rows)
+                    .child(div().px(px(6.)).pt(px(3.)).text_size(px(10.5)).text_color(c(p.faint)).child("↑↓ to choose · Tab or Enter to use · Esc to close"))
+                    .into_any_element(),
+            );
+        }
+        // Emotes in the draft can't be drawn inside the text box itself, so show how the message will look.
+        let room = self.room.as_ref()?.read(cx);
+        let value = self.composer.read(cx).value().to_string();
+        let mut any = false;
+        let mut line = div().flex().flex_wrap().items_center().gap_x(px(4.)).gap_y(px(2.));
+        for word in value.split_whitespace() {
+            match crate::emotes::typed_emote(&room.channels, word) {
+                Some(e) => {
+                    any = true;
+                    let scale = 24. / e.height.max(1.);
+                    line = line.child(crate::images::remote_image(e.url.clone(), (e.width * scale).max(8.), 24., 0.));
+                }
+                None => line = line.child(div().text_color(c(p.text)).child(word.to_string())),
+            }
+        }
+        any.then(|| panel().max_w(px(420.)).px(px(8.)).py(px(4.)).child(line).into_any_element())
     }
 
     /// Tab-completion of commands, emote names and recent chatters.
@@ -1459,6 +1624,7 @@ impl Pane {
                             }
                         }))
                         .relative()
+                        .children(self.render_suggest(cx))
                         // Room on the right for the emote button laid over the box.
                         .child(Input::new(&self.composer).suffix(div().w(px(18.))))
                         .child(
@@ -1684,4 +1850,17 @@ mod tests {
         assert_eq!(super::parse_duration("1w"), Some(604_800));
         assert_eq!(super::parse_duration("soon"), None);
     }
+}
+
+struct Suggest {
+    /// Where the word being completed starts in the draft.
+    start: usize,
+    items: Vec<SuggestItem>,
+    sel: usize,
+}
+
+enum SuggestItem {
+    Emote(std::sync::Arc<crate::model::Emote>),
+    /// A chatter's display name and name colour.
+    User(SharedString, gpui_kit::Rgba),
 }
