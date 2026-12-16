@@ -23,6 +23,25 @@ thread_local! {
     static PENDING: std::cell::RefCell<Vec<Arc<Emote>>> = const { std::cell::RefCell::new(Vec::new()) };
     /// Emotes the open menu is about.
     static CURRENT: std::cell::RefCell<Vec<Arc<Emote>>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The submenu open in the menu, as (message id, submenu id).
+    static OPEN_SUB: std::cell::RefCell<Option<(String, String)>> = const { std::cell::RefCell::new(None) };
+}
+
+fn open_sub(msg: &ChatMessage) -> Option<String> {
+    OPEN_SUB.with(|o| o.borrow().as_ref().filter(|(m, _)| *m == msg.id).map(|(_, s)| s.clone()))
+}
+
+fn set_open_sub(msg: &str, sub: Option<String>, window: &mut Window) {
+    let changed = OPEN_SUB.with(|o| {
+        let new = sub.map(|s| (msg.to_string(), s));
+        let mut o = o.borrow_mut();
+        let changed = *o != new;
+        *o = new;
+        changed
+    });
+    if changed {
+        window.refresh();
+    }
 }
 
 /// Called by an emote on right mouse down.
@@ -35,6 +54,7 @@ pub fn emotes_clicked(emotes: Vec<Arc<Emote>>) {
 pub fn arm() {
     let e = PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
     CURRENT.with(|c| *c.borrow_mut() = e);
+    OPEN_SUB.with(|o| *o.borrow_mut() = None);
 }
 
 /// The image at each size the provider offers, and the emote's web page.
@@ -88,12 +108,83 @@ fn row(id: &str, icon_name: &str, label: impl Into<SharedString>, danger: bool, 
         .into_any_element()
 }
 
+/// A row that opens a submenu to its side on hover (or click), like Chatterino's Open ▸ / Copy ▸ / Moderate ▸.
+fn sub_row(msg_id: &str, id: &str, icon_name: &str, label: impl Into<SharedString>, open: bool, items: Vec<AnyElement>) -> AnyElement {
+    let p = pal();
+    let l = lay();
+    let (m1, m2, s1, s2) = (msg_id.to_string(), msg_id.to_string(), id.to_string(), id.to_string());
+    let mut el = div()
+        .id(SharedString::from(id.to_string()))
+        .relative()
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(px(26.))
+        .px(px(8.))
+        .rounded(px(l.radius - 3.))
+        .cursor_pointer()
+        .text_size(px(l.ui_font_size - 0.5))
+        .when(open, |d| d.bg(c(p.hover)))
+        .hover(|s| s.bg(c(p.hover)))
+        .on_hover(move |h, window, _| {
+            if *h {
+                set_open_sub(&m1, Some(s1.clone()), window);
+            }
+        })
+        .on_click(move |_, window, _| set_open_sub(&m2, Some(s2.clone()), window))
+        .child(icon(icon_name, 13., p.muted))
+        .child(div().flex_1().child(label.into()))
+        .child(icon("chevron-right", 12., p.faint));
+    if open {
+        let panel = div()
+            .id(SharedString::from(format!("{id}-panel")))
+            .occlude()
+            .ml(px(6.))
+            .mt(px(-5.))
+            .flex()
+            .flex_col()
+            .p(px(4.))
+            .min_w(px(170.))
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.border))
+            .rounded(px(l.radius))
+            .shadow_lg()
+            .text_color(c(p.text))
+            .children(items);
+        // Pinned to the row's top-right corner; flips to the left near the window edge.
+        el = el.child(div().absolute().top_0().right_0().size_0().child(anchored().snap_to_window_with_margin(px(8.)).child(panel)));
+    }
+    el.into_any_element()
+}
+
+/// Closes any open submenu when the pointer moves onto a plain row.
+fn plain(msg_id: &str, id: &str, el: AnyElement) -> AnyElement {
+    let m = msg_id.to_string();
+    div()
+        .id(SharedString::from(format!("plain-{id}")))
+        .on_hover(move |h, window, _| {
+            if *h {
+                set_open_sub(&m, None, window);
+            }
+        })
+        .child(el)
+        .into_any_element()
+}
+
 /// The menu for `msg`, anchored at `at` (window coordinates). Wrap it in `deferred`.
 pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, room: WeakEntity<Room>, close: Rc<dyn Fn(&mut App)>) -> AnyElement {
     let p = pal();
     let l = lay();
     let sep = || div().my_1().h(px(1.)).bg(c(p.border_soft));
     let mut body = div().flex().flex_col().p(px(4.)).min_w(px(200.));
+    let open = open_sub(&msg);
+    let mid = msg.id.clone();
+    let is_open = |id: &str| open.as_deref() == Some(id);
+    // A plain row that also closes any open submenu when hovered.
+    let item = |id: &str, icon_name: &str, label: String, danger: bool, act: Box<dyn Fn(&mut Window, &mut App)>| {
+        plain(&mid, id, row(id, icon_name, label, danger, close.clone(), move |w, cx| act(w, cx)))
+    };
 
     // The emote(s) under the pointer: a zero-width stack can hold several.
     let emotes = CURRENT.with(|c| c.borrow().clone());
@@ -101,60 +192,64 @@ pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, room: WeakEntity<Room>, 
         let heading = format!("{} · {} {}", e.name, e.provider.label(), if e.zero_width { "overlay" } else { "emote" });
         body = body.child(div().flex().items_center().gap_1p5().px(px(8.)).pt(px(4.)).pb(px(2.)).child(crate::images::remote_image(e.url.clone(), 18., 18., 0.)).child(div().truncate().text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(c(p.muted)).child(heading)));
         let (sizes, page) = emote_links(e);
+        let mut opens: Vec<AnyElement> = Vec::new();
         for (label, url) in sizes {
             let u = url.clone();
-            body = body.child(row(&format!("mm-e{ei}-open-{label}"), "image", format!("Open {label} image"), false, close.clone(), move |_, _| {
+            opens.push(row(&format!("mm-e{ei}-open-{label}"), "image", format!("{label} image"), false, close.clone(), move |_, _| {
                 let _ = open::that(&u);
             }));
         }
+        let mut copies: Vec<AnyElement> = Vec::new();
         if let Some((site, url)) = page {
             let (u, u2) = (url.clone(), url);
-            body = body.child(row(&format!("mm-e{ei}-page"), "external-link", format!("Open on {site}"), false, close.clone(), move |_, _| {
+            opens.push(row(&format!("mm-e{ei}-page"), "external-link", format!("Open on {site}"), false, close.clone(), move |_, _| {
                 let _ = open::that(&u);
             }));
-            body = body.child(row(&format!("mm-e{ei}-copy-link"), "link", "Copy emote link", false, close.clone(), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(u2.clone()))));
+            copies.push(row(&format!("mm-e{ei}-copy-link"), "link", "Emote link".to_string(), false, close.clone(), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(u2.clone()))));
         }
         let name = e.name.to_string();
-        body = body.child(row(&format!("mm-e{ei}-copy-name"), "copy", "Copy emote name", false, close.clone(), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(name.clone()))));
+        copies.push(row(&format!("mm-e{ei}-copy-name"), "copy", "Emote name".to_string(), false, close.clone(), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(name.clone()))));
+        let (o, cpy) = (format!("mm-e{ei}-open"), format!("mm-e{ei}-copy"));
+        body = body.child(sub_row(&mid, &o, "image", "Open", is_open(&o), opens));
+        body = body.child(sub_row(&mid, &cpy, "copy", "Copy", is_open(&cpy), copies));
         body = body.child(div().my_1().h(px(1.)).bg(c(p.border_soft)));
     }
 
-    let plain = msg.plain_text.clone();
-    body = body.child(row("mm-copy", "copy", "Copy message", false, close.clone(), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(plain.to_string()))));
+    let plain_text = msg.plain_text.clone();
+    body = body.child(item("mm-copy", "copy", "Copy message".into(), false, Box::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(plain_text.to_string())))));
     let full = format!(
         "[{}] {}{}",
         msg.received_at.format("%H:%M:%S"),
         msg.author.as_ref().map(|a| format!("{}: ", a.display_name)).unwrap_or_default(),
         msg.plain_text
     );
-    body = body.child(row("mm-copy-full", "clipboard-list", "Copy full message", false, close.clone(), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(full.clone()))));
+    body = body.child(item("mm-copy-full", "clipboard-list", "Copy full message".into(), false, Box::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(full.clone())))));
 
     if let Some(author) = msg.author.clone() {
         if !msg.id.is_empty() {
             let (target, room) = (msg.clone(), room.clone());
-            body = body.child(row("mm-reply", "reply", "Reply to message", false, close.clone(), move |_, cx| {
+            body = body.child(item("mm-reply", "reply", "Reply to message".into(), false, Box::new(move |_, cx| {
                 let target = target.clone();
                 let _ = room.update(cx, |r, cx| {
                     r.reply_to = Some(target);
                     cx.notify();
                 });
-            }));
+            })));
         }
         body = body.child(sep());
         {
             let (author, room) = (author.clone(), room.clone());
-            body = body.child(row("mm-card", "user-round", format!("Open {}'s card", author.display_name), false, close.clone(), move |window, cx| {
+            body = body.child(item("mm-card", "user-round", format!("Open {}'s card", author.display_name), false, Box::new(move |window, cx| {
                 let screen = window.bounds().origin + window.mouse_position();
                 crate::ui::usercard::open_user_card(room.clone(), author.clone(), screen, cx);
-            }));
+            })));
         }
         let name = author.display_name.to_string();
-        body = body.child(row("mm-copy-name", "at-sign", "Copy username", false, close.clone(), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(name.clone()))));
+        body = body.child(item("mm-copy-name", "at-sign", "Copy username".into(), false, Box::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(name.clone())))));
 
         // Moderation needs an account on that platform; the API says if we aren't a mod.
         let can_mod = author.platform != Platform::YouTube && config::account(author.platform).is_some() && !author.id.is_empty();
         if can_mod {
-            body = body.child(sep()).child(div().px(px(8.)).pt(px(4.)).pb(px(2.)).text_size(px(10.5)).font_weight(FontWeight::BOLD).text_color(c(p.faint)).child("MODERATE"));
             let act = |action: ModAction| {
                 let (room, author) = (room.clone(), author.clone());
                 move |_: &mut Window, cx: &mut App| {
@@ -162,13 +257,15 @@ pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, room: WeakEntity<Room>, 
                     let _ = room.update(cx, |r, cx| r.moderate(&author, action, cx).detach());
                 }
             };
+            let mut mods: Vec<AnyElement> = Vec::new();
             if !msg.id.is_empty() && !msg.is_deleted() {
-                body = body.child(row("mm-delete", "trash", "Delete message", false, close.clone(), act(ModAction::Delete(msg.id.clone()))));
+                mods.push(row("mm-delete", "trash", "Delete message", false, close.clone(), act(ModAction::Delete(msg.id.clone()))));
             }
             for secs in [60u64, 600, 3600, 86_400] {
-                body = body.child(row(&format!("mm-to-{secs}"), "clock", format!("Time out for {}", short_duration(secs)), false, close.clone(), act(ModAction::Timeout(secs))));
+                mods.push(row(&format!("mm-to-{secs}"), "clock", format!("Time out for {}", short_duration(secs)), false, close.clone(), act(ModAction::Timeout(secs))));
             }
-            body = body.child(row("mm-ban", "ban", "Ban", true, close.clone(), act(ModAction::Ban)));
+            mods.push(row("mm-ban", "ban", "Ban", true, close.clone(), act(ModAction::Ban)));
+            body = body.child(sep()).child(sub_row(&mid, "mm-mod", "shield", "Moderate", is_open("mm-mod"), mods));
         }
     }
 
