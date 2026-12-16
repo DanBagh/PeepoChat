@@ -266,7 +266,10 @@ impl Render for TooltipView {
             TooltipContent::Link(p) => {
                 let mut col = panel.flex().flex_col().gap_1().w(px(360.));
                 if let Some(thumb) = &p.thumbnail {
-                    col = col.child(crate::images::remote_image(thumb.clone(), 344., 194., 6.));
+                    // Emotes keep their own shape at a smaller size; page images fill the card width.
+                    let h = if p.site == "7TV" { 112. } else { 194. };
+                    let w = crate::images::width_for(thumb, h, if p.site == "7TV" { 1. } else { 344. / 194. }).min(344.);
+                    col = col.child(div().w_full().flex().justify_center().child(crate::images::remote_image(thumb.clone(), w, h, 6.)));
                 }
                 col = col.child(div().text_color(c(pal().muted)).text_size(px(11.)).child(p.site.clone()));
                 if let Some(t) = &p.title {

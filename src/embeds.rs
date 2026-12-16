@@ -272,6 +272,11 @@ async fn fetch(url: &str) -> anyhow::Result<LinkPreview> {
     if let Some(id) = clyp_id(url) {
         return fetch_clyp(url, &id).await;
     }
+    if let Some(id) = seventv_emote_id(&parsed) {
+        if let Ok(p) = fetch_seventv_emote(url, &id).await {
+            return Ok(p);
+        }
+    }
     if is_soundcloud(url) {
         if let Ok(p) = fetch_soundcloud(url).await {
             return Ok(p);
@@ -458,6 +463,43 @@ async fn fetch_tweet(url: &str, user: &str, id: &str) -> anyhow::Result<LinkPrev
 
 /// Direct media file: HEAD for size / type. Never fails (falls back to the
 /// URL-only preview).
+/// The emote id in a 7TV emote page link (`7tv.app/emotes/<id>`, old `/emote/<id>` too).
+fn seventv_emote_id(u: &url::Url) -> Option<String> {
+    let host = u.host_str()?.trim_start_matches("www.").trim_start_matches("old.");
+    if host != "7tv.app" {
+        return None;
+    }
+    let mut seg = u.path_segments()?;
+    match seg.next()? {
+        "emotes" | "emote" => {}
+        _ => return None,
+    }
+    let id = seg.next()?;
+    (id.len() >= 20 && id.chars().all(|c| c.is_ascii_alphanumeric())).then(|| id.to_string())
+}
+
+/// 7TV's site is drawn by script and has no page metadata, so the emote's name, owner and image come from the 7TV API.
+async fn fetch_seventv_emote(url: &str, id: &str) -> anyhow::Result<LinkPreview> {
+    let v: Value = crate::rt::http().get(format!("https://7tv.io/v3/emotes/{id}")).send().await?.error_for_status()?.json().await?;
+    let name = v.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+    let owner = v.pointer("/owner/display_name").and_then(Value::as_str).map(str::to_string);
+    let mut facts = Vec::new();
+    if v.get("animated").and_then(Value::as_bool) == Some(true) {
+        facts.push("Animated".to_string());
+    }
+    Ok(LinkPreview {
+        url: url.to_string(),
+        kind: LinkKind::Page,
+        site: "7TV".into(),
+        title: (!name.is_empty()).then_some(name),
+        description: Some("7TV emote".into()),
+        author: owner,
+        thumbnail: Some(format!("https://cdn.7tv.app/emote/{id}/4x.webp")),
+        facts,
+        theme_color: Some(crate::model::rgba_u32(0x29B6F6FF)),
+    })
+}
+
 async fn fetch_clyp(url: &str, id: &str) -> anyhow::Result<LinkPreview> {
     let v = clyp_info(id).await?;
     let mut p = LinkPreview::basic(url);
@@ -968,6 +1010,7 @@ mod tests {
             "https://github.com/rust-lang/rust",
             "https://soundcloud.com/forss/flickermood",
             "https://clyp.it/cywmbuxn",
+"https://7tv.app/emotes/01KZ6X1AHFTN3TKGFDKYC754DS",
         ] {
             let p = crate::rt::runtime().block_on(fetch(url));
             println!("{url}: {p:#?}");
