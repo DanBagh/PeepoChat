@@ -137,8 +137,11 @@ impl Default for Settings {
 }
 
 /// Developer application credentials. These identify *the app* to each
-/// platform (not the user). Env vars take precedence:
-/// `PEEPOCHAT_TWITCH_CLIENT_ID`, `PEEPOCHAT_KICK_CLIENT_ID`,
+/// platform (not the user). Resolved in this order: environment variable at
+/// run time, the value saved in Settings, then the value baked in at build
+/// time (the same variable names set while running `cargo build`), so a
+/// release build ships the app's own ids and users never see this.
+/// Variables: `PEEPOCHAT_TWITCH_CLIENT_ID`, `PEEPOCHAT_KICK_CLIENT_ID`,
 /// `PEEPOCHAT_KICK_CLIENT_SECRET`, `PEEPOCHAT_YOUTUBE_API_KEY`,
 /// `PEEPOCHAT_GOOGLE_CLIENT_ID`, `PEEPOCHAT_GOOGLE_CLIENT_SECRET`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -153,17 +156,31 @@ pub struct Credentials {
 }
 
 impl Credentials {
-    pub fn resolved(&self) -> Credentials {
-        fn pick(env: &str, v: &str) -> String {
-            std::env::var(env).ok().filter(|s| !s.is_empty()).unwrap_or_else(|| v.to_string())
-        }
+    /// The values baked into this build.
+    pub fn built_in() -> Credentials {
+        let s = |v: Option<&str>| v.unwrap_or_default().to_string();
         Credentials {
-            twitch_client_id: pick("PEEPOCHAT_TWITCH_CLIENT_ID", &self.twitch_client_id),
-            kick_client_id: pick("PEEPOCHAT_KICK_CLIENT_ID", &self.kick_client_id),
-            kick_client_secret: pick("PEEPOCHAT_KICK_CLIENT_SECRET", &self.kick_client_secret),
-            youtube_api_key: pick("PEEPOCHAT_YOUTUBE_API_KEY", &self.youtube_api_key),
-            google_client_id: pick("PEEPOCHAT_GOOGLE_CLIENT_ID", &self.google_client_id),
-            google_client_secret: pick("PEEPOCHAT_GOOGLE_CLIENT_SECRET", &self.google_client_secret),
+            twitch_client_id: s(option_env!("PEEPOCHAT_TWITCH_CLIENT_ID")),
+            kick_client_id: s(option_env!("PEEPOCHAT_KICK_CLIENT_ID")),
+            kick_client_secret: s(option_env!("PEEPOCHAT_KICK_CLIENT_SECRET")),
+            youtube_api_key: s(option_env!("PEEPOCHAT_YOUTUBE_API_KEY")),
+            google_client_id: s(option_env!("PEEPOCHAT_GOOGLE_CLIENT_ID")),
+            google_client_secret: s(option_env!("PEEPOCHAT_GOOGLE_CLIENT_SECRET")),
+        }
+    }
+
+    pub fn resolved(&self) -> Credentials {
+        fn pick(env: &str, v: &str, built: &str) -> String {
+            std::env::var(env).ok().filter(|s| !s.is_empty()).or_else(|| (!v.is_empty()).then(|| v.to_string())).unwrap_or_else(|| built.to_string())
+        }
+        let b = Self::built_in();
+        Credentials {
+            twitch_client_id: pick("PEEPOCHAT_TWITCH_CLIENT_ID", &self.twitch_client_id, &b.twitch_client_id),
+            kick_client_id: pick("PEEPOCHAT_KICK_CLIENT_ID", &self.kick_client_id, &b.kick_client_id),
+            kick_client_secret: pick("PEEPOCHAT_KICK_CLIENT_SECRET", &self.kick_client_secret, &b.kick_client_secret),
+            youtube_api_key: pick("PEEPOCHAT_YOUTUBE_API_KEY", &self.youtube_api_key, &b.youtube_api_key),
+            google_client_id: pick("PEEPOCHAT_GOOGLE_CLIENT_ID", &self.google_client_id, &b.google_client_id),
+            google_client_secret: pick("PEEPOCHAT_GOOGLE_CLIENT_SECRET", &self.google_client_secret, &b.google_client_secret),
         }
     }
 }
