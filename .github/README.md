@@ -65,6 +65,10 @@ git tag v0.2.0 && git push origin v0.2.0                      # a stable release
 
 Each release has a Windows `.zip`, macOS `.zip` apps for Apple silicon and Intel, and a Linux `.tar.gz`. Previews go to people who opted into them; stable releases go to everyone. The workflow needs the `PEEPOCHAT_*` values from `.env` as repository secrets.
 
+## 📄 **License**
+
+PeepoChat is licensed under the [PolyForm Noncommercial License 1.0.0](../LICENSE). You may use, change, and share it, and build on it, for any noncommercial purpose; commercial use is not allowed. The PeepoChat name and logo are not covered by the license.
+
 ## 🔠 **Languages**
 
 -   [Rust](https://www.rust-lang.org/)

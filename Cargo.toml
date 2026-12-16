@@ -3,7 +3,7 @@ name = "peepochat"
 version = "0.1.0"
 edition = "2024"
 description = "A fast, native, multi-platform live chat client (Twitch, Kick, YouTube) built on GPUI"
-license = "MIT"
+license = "PolyForm-Noncommercial-1.0.0"
 
 [dependencies]
 gpui-kit = "1"

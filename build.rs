@@ -64,7 +64,7 @@ fn icon() {
         res.set("FileDescription", "PeepoChat");
         res.set("ProductName", "PeepoChat");
         res.set("CompanyName", "PeepoChat");
-        res.set("LegalCopyright", "MIT License");
+        res.set("LegalCopyright", "Copyright Dan. PolyForm Noncommercial License 1.0.0");
         if let Err(err) = res.compile() {
             // Not fatal: the app runs fine with the default icon.
             println!("cargo:warning=could not embed the app icon: {err}");
