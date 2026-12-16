@@ -430,6 +430,8 @@ impl Pane {
 
         let panel = div()
             .id("emote-picker")
+            // Wheel and clicks stop here instead of reaching the chat underneath.
+            .occlude()
             .w(px(PICKER_CELL * PICKER_COLS as f32 + 26.))
             .bg(c(p.elevated))
             .border_1()
