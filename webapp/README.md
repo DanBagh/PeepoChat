@@ -74,6 +74,12 @@ the Worker (`wrangler secret put`), never in the wasm.
    runs `bun run build --release`, then `wrangler deploy --env …` with a
    `CLOUDFLARE_API_TOKEN` secret. Serve `.wasm` with long caching under a
    versioned path; Cloudflare compresses it with brotli.
+   Size comes first: today's release wasm is 35 MB (9.8 MB gzipped). Try a
+   wasm-only profile with `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`,
+   `strip = true` and `panic = "abort"`, then `wasm-opt -Oz`. Also check what
+   pulls in the most code (`twiggy top`): TikTok's protobuf code, the
+   tree-sitter/markdown parts of gpui-component and the image decoders are
+   the likely candidates.
 2. **Sign-in.**
    - Twitch: the implicit OAuth flow with a redirect back to the app
      (`/auth/twitch`), so it needs no secret and no Worker. The device-code
