@@ -188,7 +188,7 @@ impl Render for TooltipView {
                     col = col.child(div().w(px(320.)).h(px(180.)).mb(px(2.)).rounded(px(6.)).overflow_hidden().bg(c(p.elevated_2)).child(crate::images::remote_image(url.clone(), 320., 180., 6.)));
                 }
                 if let Some((ic, title)) = &tip.title {
-                    col = col.child(div().flex().items_center().gap_1p5().font_weight(FontWeight::SEMIBOLD).children(ic.as_ref().map(tip_icon)).child(title.clone()));
+                    col = col.child(div().flex().items_center().gap_1p5().font_weight(FontWeight::SEMIBOLD).children(ic.as_ref().map(tip_icon)).child(div().flex_1().min_w_0().child(title.clone())));
                 }
                 if !tip.rows.is_empty() {
                     col = col.child(div().flex().flex_col().gap(px(3.)).children(tip.rows.iter().map(|r| {
