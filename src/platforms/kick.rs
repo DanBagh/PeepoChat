@@ -93,6 +93,11 @@ fn live_from(ls: Option<&Value>) -> Option<LiveInfo> {
             .and_then(|c| c.get(0))
             .and_then(|c| as_string(c.get("name"))),
         video_id: None,
+        // "2026-12-16 06:13:29", UTC.
+        started_at: as_string(ls.get("start_time"))
+            .or_else(|| as_string(ls.get("created_at")))
+            .and_then(|s| chrono::NaiveDateTime::parse_from_str(&s, "%Y-%m-%d %H:%M:%S").ok().map(|t| t.and_utc()).or_else(|| s.parse().ok())),
+        thumbnail: ls.get("thumbnail").and_then(|t| as_string(t.get("url")).or_else(|| as_string(Some(t)))).filter(|u| u.starts_with("http")),
     })
 }
 

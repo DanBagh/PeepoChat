@@ -1163,17 +1163,27 @@ impl Workspace {
                 )
             });
 
-        let tooltip_text: SharedString = {
-            let chans: Vec<String> = room
-                .channels
-                .iter()
-                .map(|c| {
-                    let i = c.info.read();
-                    format!("{} · {}{}", i.platform.label(), i.display_name, if i.live.is_some() { " (live)" } else { "" })
-                })
-                .collect();
-            let live_line = if live && viewers > 0 { format!(" · {} watching", compact_number(viewers)) } else { String::new() };
-            format!("{name}{live_line}\n{}\n\nDrag to reorder or onto a chat to open side by side.\nRight-click for more", chans.join("\n")).into()
+        // Like Chatterino: a live room shows its stream preview, then each channel.
+        let tooltip = {
+            let infos: Vec<crate::model::ChannelInfo> = room.channels.iter().map(|c| c.info.read().clone()).collect();
+            let heading = if live && viewers > 0 { format!("{name} · {} watching", compact_number(viewers)) } else { name.to_string() };
+            let mut tip = widgets::RichTip::titled(None, heading).image(infos.iter().find_map(|i| i.thumbnail_url()));
+            if let Some(title) = infos.iter().find_map(|i| i.live.as_ref().map(|l| l.title.clone())).filter(|t| !t.is_empty()) {
+                tip = tip.row(widgets::TipRow::new(None, title));
+            }
+            for i in &infos {
+                let row = widgets::TipRow::new(Some(widgets::TipIcon::Platform(i.platform)), i.display_name.clone());
+                tip = tip.row(match &i.live {
+                    Some(l) => row.value(match (l.viewers, l.uptime()) {
+                        (Some(v), Some(up)) => format!("{} · {up}", compact_number(v)),
+                        (Some(v), None) => compact_number(v),
+                        (None, Some(up)) => up,
+                        (None, None) => "live".into(),
+                    }),
+                    None => row.value("offline").muted(),
+                });
+            }
+            tip.hint("Drag to reorder or onto a chat to open side by side · right-click for more")
         };
 
         let dragging_room = cx.has_active_drag() && !RESIZING.load(std::sync::atomic::Ordering::Relaxed);
@@ -1191,7 +1201,7 @@ impl Workspace {
             .when(!active, |d| d.hover(|s| s.bg(c(p.hover))))
             // Bar on the left edge marks the chat in the focused split.
             .when(active, |d| d.child(div().absolute().left(px(-4.)).top(px(10.)).bottom(px(10.)).w(px(3.)).rounded_r(px(2.)).bg(c(p.accent))))
-            .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(tooltip_text.clone()), cx))
+            .tooltip(move |_, cx| TooltipView::build(TooltipContent::Rich(tooltip.clone()), cx))
             .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, window, cx| {
                 if ev.modifiers().control {
                     this.show_room_in_split(ix, window, cx);

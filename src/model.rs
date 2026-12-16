@@ -100,6 +100,21 @@ pub struct LiveInfo {
     pub category: Option<String>,
     /// YouTube: the id of the live broadcast video.
     pub video_id: Option<String>,
+    /// When the stream went live.
+    #[serde(default)]
+    pub started_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// A preview image of the stream, when the platform gives one directly.
+    #[serde(default)]
+    pub thumbnail: Option<String>,
+}
+
+impl LiveInfo {
+    /// "2h 05m" since the stream started.
+    pub fn uptime(&self) -> Option<String> {
+        let secs = (chrono::Utc::now() - self.started_at?).num_seconds().max(0);
+        let (h, m) = (secs / 3600, secs / 60 % 60);
+        Some(if h > 0 { format!("{h}h {m:02}m") } else { format!("{m}m") })
+    }
 }
 
 /// Static-ish information about a channel, resolved when it is added.
@@ -129,6 +144,18 @@ pub struct ChannelInfo {
 impl ChannelInfo {
     pub fn key(&self) -> ChannelKey {
         ChannelKey::new(self.platform, self.id.clone())
+    }
+
+    /// A preview image of the live stream (refreshes every few minutes).
+    pub fn thumbnail_url(&self) -> Option<String> {
+        let live = self.live.as_ref()?;
+        // The image at a URL changes over time; a new URL every 5 minutes fetches it again.
+        let bucket = chrono::Utc::now().timestamp() / 300;
+        match self.platform {
+            Platform::Twitch => Some(format!("https://static-cdn.jtvnw.net/previews-ttv/live_user_{}-440x248.jpg?t={bucket}", self.login.to_lowercase())),
+            Platform::YouTube => live.video_id.as_ref().map(|v| format!("https://i.ytimg.com/vi/{v}/mqdefault_live.jpg?t={bucket}")),
+            _ => live.thumbnail.clone(),
+        }
     }
 
     pub fn url(&self) -> String {

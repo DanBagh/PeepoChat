@@ -692,6 +692,8 @@ fn live_from_ivr(user: &serde_json::Value) -> Option<LiveInfo> {
             .and_then(|v| v.as_str())
             .map(str::to_string),
         video_id: None,
+        started_at: s.get("createdAt").and_then(|v| v.as_str()).and_then(|v| v.parse().ok()),
+        thumbnail: None,
     })
 }
 

@@ -530,6 +530,9 @@ impl Pane {
         let mut glyphs = div().flex().flex_none().items_center().gap(px(2.));
         // Live channels: platform, name, viewers (None when the platform doesn't say).
         let mut split: Vec<(Platform, String, Option<u64>)> = Vec::new();
+        // The first live channel's preview, and when the earliest one went live.
+        let mut thumb: Option<String> = None;
+        let mut started: Option<chrono::DateTime<chrono::Utc>> = None;
         let mut total: u64 = 0;
         for (ci, ch) in room.channels.iter().enumerate() {
             let info = ch.info();
@@ -546,10 +549,19 @@ impl Pane {
                 total += v;
                 split.push((info.platform, info.display_name.clone(), lv.viewers));
             }
-            let mut tip = RichTip::titled(Some(TipIcon::Platform(info.platform)), format!("{} on {}", info.display_name, info.platform.label())).row(TipRow::new(Some(TipIcon::Dot(dot)), status_text));
+            if thumb.is_none() {
+                thumb = info.thumbnail_url();
+            }
+            if let Some(t) = info.live.as_ref().and_then(|l| l.started_at) {
+                started = Some(started.map_or(t, |s: chrono::DateTime<chrono::Utc>| s.min(t)));
+            }
+            let mut tip = RichTip::titled(Some(TipIcon::Platform(info.platform)), format!("{} on {}", info.display_name, info.platform.label())).image(info.thumbnail_url()).row(TipRow::new(Some(TipIcon::Dot(dot)), status_text));
             match &info.live {
                 Some(lv) => {
                     tip = tip.row(TipRow::new(Some(TipIcon::Icon("radio", p.live)), "Live").value(lv.viewers.map(|v| format!("{} watching", compact_number(v))).unwrap_or_default()));
+                    if let Some(up) = lv.uptime() {
+                        tip = tip.row(TipRow::new(Some(TipIcon::Icon("clock", p.muted)), "Live for").value(up));
+                    }
                 }
                 None => tip = tip.row(TipRow::new(Some(TipIcon::Icon("radio", p.faint)), "Offline").muted()),
             }
@@ -591,9 +603,12 @@ impl Pane {
         let live_badge = live.then(|| {
             // Same shape however many channels are live: the total, then one row per channel.
             let heading = if split.len() > 1 { format!("{} watching in total", compact_number(total)) } else { format!("{} watching", compact_number(total)) };
-            let mut tip = RichTip::titled(Some(TipIcon::Icon("users", p.live_text)), heading);
+            let mut tip = RichTip::titled(Some(TipIcon::Icon("users", p.live_text)), heading).image(thumb.clone());
             for (pl, name, viewers) in &split {
                 tip = tip.row(TipRow::new(Some(TipIcon::Platform(*pl)), name.clone()).value(viewers.map(compact_number).unwrap_or_else(|| "live".into())));
+            }
+            if let Some(up) = started.and_then(|t| crate::model::LiveInfo { started_at: Some(t), ..Default::default() }.uptime()) {
+                tip = tip.row(TipRow::new(Some(TipIcon::Icon("clock", p.muted)), "Live for").value(up).muted());
             }
             // The red box holds only LIVE; the viewer count sits beside it.
             div()

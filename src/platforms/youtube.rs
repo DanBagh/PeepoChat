@@ -334,7 +334,7 @@ struct LiveVideo {
 
 impl LiveVideo {
     fn info(&self) -> LiveInfo {
-        LiveInfo { title: self.title.clone(), viewers: self.viewers, category: None, video_id: Some(self.video_id.clone()) }
+        LiveInfo { title: self.title.clone(), viewers: self.viewers, category: None, video_id: Some(self.video_id.clone()), started_at: None, thumbnail: None }
     }
 }
 
@@ -605,6 +605,8 @@ async fn video_details(video_id: &str) -> anyhow::Result<Option<(String, Option<
         viewers: s(&details, "concurrentViewers").and_then(|v| v.parse().ok()),
         category: None,
         video_id: Some(video_id.to_string()),
+        started_at: s(&details, "actualStartTime").and_then(|t| t.parse().ok()),
+        thumbnail: None,
     });
     Ok(Some((channel_id, live, chat_id)))
 }

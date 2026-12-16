@@ -104,7 +104,7 @@ struct Room {
 impl Room {
     fn live(&self) -> Option<LiveInfo> {
         self.room_id?;
-        Some(LiveInfo { title: self.title.clone(), viewers: self.viewers, category: None, video_id: None })
+        Some(LiveInfo { title: self.title.clone(), viewers: self.viewers, category: None, video_id: None, started_at: None, thumbnail: None })
     }
 }
 

@@ -108,6 +108,8 @@ impl TipRow {
 
 #[derive(Clone, Default)]
 pub struct RichTip {
+    /// A 16:9 picture above everything else (stream thumbnails).
+    pub image: Option<String>,
     pub title: Option<(Option<TipIcon>, SharedString)>,
     pub rows: Vec<TipRow>,
     pub hint: Option<SharedString>,
@@ -119,6 +121,10 @@ impl RichTip {
     }
     pub fn row(mut self, row: TipRow) -> Self {
         self.rows.push(row);
+        self
+    }
+    pub fn image(mut self, url: Option<String>) -> Self {
+        self.image = url;
         self
     }
     pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
@@ -176,6 +182,9 @@ impl Render for TooltipView {
             TooltipContent::Rich(tip) => {
                 let p = pal();
                 let mut col = div().flex().flex_col().gap(px(5.)).min_w(px(160.)).max_w(px(340.));
+                if let Some(url) = &tip.image {
+                    col = col.child(div().w(px(320.)).h(px(180.)).mb(px(2.)).rounded(px(6.)).overflow_hidden().bg(c(p.elevated_2)).child(crate::images::remote_image(url.clone(), 320., 180., 6.)));
+                }
                 if let Some((ic, title)) = &tip.title {
                     col = col.child(div().flex().items_center().gap_1p5().font_weight(FontWeight::SEMIBOLD).children(ic.as_ref().map(tip_icon)).child(title.clone()));
                 }
