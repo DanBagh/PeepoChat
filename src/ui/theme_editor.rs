@@ -236,6 +236,23 @@ impl Render for ThemeEditor {
             .flex()
             .flex_col()
             .gap_3()
+            // Enter saves, Esc cancels, as the footer buttons do.
+            .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, _, cx| {
+                if ev.keystroke.modifiers.modified() {
+                    return;
+                }
+                match ev.keystroke.key.as_str() {
+                    "escape" => {
+                        cx.stop_propagation();
+                        cx.emit(ThemeEditorEvent::Done);
+                    }
+                    "enter" => {
+                        cx.stop_propagation();
+                        this.save(cx);
+                    }
+                    _ => {}
+                }
+            }))
             .child(
                 div()
                     .flex_1()

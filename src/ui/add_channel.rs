@@ -271,6 +271,23 @@ impl Render for AddChannel {
             .flex_col()
             .gap_3()
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(AddChannelEvent::Cancel)))
+            // Esc cancels; Enter outside the text box (the box handles its own) does the main button.
+            .on_key_down(cx.listener(move |this, ev: &gpui_kit::KeyDownEvent, window, cx| {
+                if ev.keystroke.modifiers.modified() {
+                    return;
+                }
+                match ev.keystroke.key.as_str() {
+                    "escape" => {
+                        cx.stop_propagation();
+                        cx.emit(AddChannelEvent::Cancel);
+                    }
+                    "enter" if !this.input.focus_handle(cx).is_focused(window) => {
+                        cx.stop_propagation();
+                        if matches!(this.phase, Phase::Found { .. }) { this.confirm(cx) } else { this.search(cx) }
+                    }
+                    _ => {}
+                }
+            }))
             .child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).text_color(c(pal().text)).child(title))
             .child(platform_row)
             .child(Input::new(&self.input))
