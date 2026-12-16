@@ -87,6 +87,8 @@ pub struct Settings {
     pub mention_words: Vec<String>,
     /// Messages to colour (and optionally count as mentions).
     pub highlights: Vec<crate::highlights::HighlightRule>,
+    /// Chat zoom on top of the theme's sizes (1.0 = as the theme says).
+    pub zoom: f32,
     /// A Windows notification when a channel goes live.
     pub live_notifications: bool,
     /// Chatters whose messages are hidden.
@@ -143,6 +145,7 @@ impl Default for Settings {
             pane_weights: Vec::new(),
             mention_words: Vec::new(),
             highlights: Vec::new(),
+            zoom: 1.0,
             live_notifications: true,
             ignored_users: Vec::new(),
             ignored_phrases: Vec::new(),

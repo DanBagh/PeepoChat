@@ -345,7 +345,25 @@ pub fn pal() -> Colors {
 
 /// The active spacing / size settings.
 pub fn lay() -> Layout {
-    active().read().theme.layout.clone()
+    let mut l = active().read().theme.layout.clone();
+    let z = zoom();
+    if z != 1.0 {
+        l.chat_font_size *= z;
+        l.emote_height *= z;
+        l.badge_size *= z;
+    }
+    l
+}
+
+static ZOOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3F80_0000); // 1.0
+
+/// Chat zoom (Ctrl+= / Ctrl+- / Ctrl+0), on top of the theme's sizes.
+pub fn zoom() -> f32 {
+    f32::from_bits(ZOOM.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+pub fn set_zoom(z: f32) {
+    ZOOM.store(z.clamp(0.5, 3.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Make a chatter's name colour readable on the active background.

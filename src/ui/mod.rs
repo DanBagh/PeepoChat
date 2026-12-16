@@ -240,6 +240,8 @@ impl Workspace {
         }
         this.sync_active(cx);
 
+        theme::set_zoom(config::config().read().settings.zoom);
+
         // Developer hooks for screenshots / manual testing without clicking.
         if let Ok(q) = std::env::var("PEEPOCHAT_DEV_ADD") {
             this.open_add_dialog(None, window, cx);
@@ -1051,6 +1053,27 @@ impl Workspace {
                     .with_transformation(gpui_kit::Transformation::rotate(gpui_kit::radians(std::f32::consts::PI * (1. - progress)))),
             )
             .into_any_element()
+    }
+
+    /// Chats in the order the sidebar lists them (for Ctrl+Tab and Ctrl+1-9).
+    fn room_order(&self, cx: &App) -> Vec<usize> {
+        self.sidebar_entries(cx)
+            .into_iter()
+            .flat_map(|e| match e {
+                Entry::Room(ix) => vec![ix],
+                Entry::Folder(_, rooms) => rooms,
+                Entry::Hidden(_) => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// Change the chat zoom by `step` (0 resets it).
+    fn zoom_by(&mut self, step: f32, cx: &mut Context<Self>) {
+        let z = if step == 0. { 1.0 } else { ((theme::zoom() + step) * 10.).round() / 10. };
+        theme::set_zoom(z);
+        config::config().write().settings.zoom = theme::zoom();
+        config::save();
+        cx.refresh_windows();
     }
 
     /// Sidebar entries in display order: chats, and folders holding chats.
@@ -2159,6 +2182,68 @@ impl Render for Workspace {
                         pane.update(cx, |p, cx| p.focus_composer(window, cx));
                     }
                     return;
+                }
+                let ctrl = m.control || m.platform;
+                if ctrl && !m.alt {
+                    let key = ev.keystroke.key.as_str();
+                    let handled = match key {
+                        "=" | "+" => {
+                            this.zoom_by(0.1, cx);
+                            true
+                        }
+                        "-" => {
+                            this.zoom_by(-0.1, cx);
+                            true
+                        }
+                        "0" => {
+                            this.zoom_by(0., cx);
+                            true
+                        }
+                        "t" if !m.shift => {
+                            this.open_add_dialog(None, window, cx);
+                            true
+                        }
+                        "w" if !m.shift => {
+                            let ix = this.focused;
+                            this.close_pane(ix, cx);
+                            true
+                        }
+                        "," => {
+                            this.open_settings(SettingsPage::Accounts, None, cx);
+                            true
+                        }
+                        "tab" => {
+                            let order = this.room_order(cx);
+                            let current = this.panes.get(this.focused).and_then(|(p, _)| p.read(cx).room.clone()).and_then(|r| this.rooms.iter().position(|x| *x == r));
+                            let pos = current.and_then(|c| order.iter().position(|&o| o == c));
+                            let n = order.len();
+                            if n > 0 {
+                                let next = match pos {
+                                    Some(p) if m.shift => order[(p + n - 1) % n],
+                                    Some(p) => order[(p + 1) % n],
+                                    None => order[0],
+                                };
+                                this.show_room(next, cx);
+                            }
+                            true
+                        }
+                        d if d.len() == 1 && ('1'..='9').contains(&d.chars().next().unwrap_or('0')) => {
+                            let n = d.parse::<usize>().unwrap_or(1);
+                            let order = this.room_order(cx);
+                            // Ctrl+9 is always the last chat, like browser tabs.
+                            let pick = if n == 9 { order.last().copied() } else { order.get(n - 1).copied() };
+                            if let Some(ix) = pick {
+                                this.show_room(ix, cx);
+                            }
+                            true
+                        }
+                        _ => false,
+                    };
+                    if handled {
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
                 }
                 if ev.keystroke.key == "f" && (m.control || m.platform) && !m.shift {
                     cx.stop_propagation();
