@@ -36,6 +36,7 @@ fn credentials() {
         println!("cargo:warning=could not read .env");
         return;
     };
+    let wasm = std::env::var("CARGO_CFG_TARGET_FAMILY").is_ok_and(|f| f.split(',').any(|f| f == "wasm"));
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -46,6 +47,10 @@ fn credentials() {
         let key = key.trim();
         let value = value.trim().trim_matches('"').trim_matches('\'');
         if !KEYS.contains(&key) || value.is_empty() {
+            continue;
+        }
+        // The browser build is public: only client ids go into the wasm.
+        if wasm && !key.ends_with("_CLIENT_ID") {
             continue;
         }
         if std::env::var(key).is_ok_and(|v| !v.is_empty()) {

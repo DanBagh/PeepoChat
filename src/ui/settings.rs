@@ -390,7 +390,11 @@ impl SettingsPanel {
             );
         }
         let mut add = div().flex().flex_wrap().gap_2();
-        for platform in [Platform::Twitch, Platform::Kick, Platform::YouTube] {
+        // YouTube sign-in isn't offered in the browser yet (it needs Google's
+        // quota increase and a privacy policy first).
+        let platforms: &[Platform] =
+            if cfg!(target_family = "wasm") { &[Platform::Twitch, Platform::Kick] } else { &[Platform::Twitch, Platform::Kick, Platform::YouTube] };
+        for &platform in platforms {
             add = add.child(
                 div()
                     .id(SharedString::from(format!("add-{}", platform.label())))

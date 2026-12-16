@@ -108,6 +108,12 @@ pub struct Workspace {
     add_dialog: Option<(Entity<AddChannel>, Subscription)>,
     /// The settings window, while open.
     settings: Option<(gpui_kit::WeakEntity<SettingsPanel>, gpui_kit::AnyWindowHandle, Subscription)>,
+    /// The browser has one window, so Settings opens inside it instead.
+    #[cfg(target_family = "wasm")]
+    settings_overlay: Option<(Entity<SettingsPanel>, Subscription)>,
+    /// Settings asked for, opened at the next render (which has the window).
+    #[cfg(target_family = "wasm")]
+    settings_request: Option<(SettingsPage, Option<Platform>)>,
     /// Chats popped out into windows of their own.
     popouts: Vec<(WeakEntity<Room>, gpui_kit::AnyWindowHandle, Subscription)>,
     /// Layout being renamed: (index, name input).
@@ -232,6 +238,10 @@ impl Workspace {
             add_dialog: None,
             shown_popup: None,
             settings: None,
+            #[cfg(target_family = "wasm")]
+            settings_overlay: None,
+            #[cfg(target_family = "wasm")]
+            settings_request: None,
             popouts: Vec::new(),
             renaming: None,
             search: None,
@@ -1078,6 +1088,20 @@ impl Workspace {
 
     /// Open the settings window on `page` (or bring it forward), starting a
     /// sign-in on `login` if given.
+    #[cfg(target_family = "wasm")]
+    fn open_settings(&mut self, page: SettingsPage, login: Option<Platform>, cx: &mut Context<Self>) {
+        if let Some((panel, _)) = &self.settings_overlay {
+            panel.update(cx, |s, cx| match login {
+                Some(p) => s.login(p, cx),
+                None => s.set_page(page, cx),
+            });
+            return;
+        }
+        self.settings_request = Some((page, login));
+        cx.notify();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
     fn open_settings(&mut self, page: SettingsPage, login: Option<Platform>, cx: &mut Context<Self>) {
         if let Some((weak, handle, _)) = &self.settings {
             if let Some(panel) = weak.upgrade() {
@@ -1093,19 +1117,53 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let Ok((handle, panel)) = task.await else { return };
             let _ = this.update(cx, |this, cx| {
-                let sub = cx.subscribe(&panel, |this, _, ev: &SettingsEvent, cx| match ev {
-                    SettingsEvent::AccountsChanged => {
-                        crate::platforms::eventsub::restart();
-                        for room in this.rooms.clone() {
-                            room.update(cx, |r, cx| r.reconnect(cx));
-                        }
-                        cx.notify();
-                    }
-                });
+                let sub = cx.subscribe(&panel, |this, _, ev: &SettingsEvent, cx| this.on_settings_event(ev, cx));
                 this.settings = Some((panel.downgrade(), handle, sub));
             });
         })
         .detach();
+    }
+
+    fn on_settings_event(&mut self, ev: &SettingsEvent, cx: &mut Context<Self>) {
+        match ev {
+            SettingsEvent::AccountsChanged => {
+                crate::platforms::eventsub::restart();
+                for room in self.rooms.clone() {
+                    room.update(cx, |r, cx| r.reconnect(cx));
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// Settings drawn over the whole page, with a button to close it.
+    #[cfg(target_family = "wasm")]
+    fn render_settings_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some((page, login)) = self.settings_request.take() {
+            let panel = cx.new(|cx| SettingsPanel::new(page, login, window, cx));
+            let sub = cx.subscribe(&panel, |this, _, ev: &SettingsEvent, cx| this.on_settings_event(ev, cx));
+            self.settings_overlay = Some((panel, sub));
+        }
+        let (panel, _) = self.settings_overlay.as_ref()?;
+        Some(
+            div()
+                .id("settings-overlay")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .child(panel.clone())
+                .child(
+                    div().absolute().top(px(4.)).right(px(8.)).child(
+                        icon_button("settings-close", "x", 16.)
+                            .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Close settings".into()), cx))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_overlay = None;
+                                cx.notify();
+                            })),
+                    ),
+                )
+                .into_any_element(),
+        )
     }
 
     fn sign_in(&mut self, platform: Platform, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1955,7 +2013,9 @@ impl Workspace {
             }
             SideMenu::Account => {
                 let accounts = config::config().read().accounts.all();
-                for platform in Platform::ALL.into_iter().filter(|p| !p.read_only()) {
+                // No YouTube sign-in in the browser yet (see auth::login).
+                let offered = |p: &Platform| !p.read_only() && !(cfg!(target_family = "wasm") && *p == Platform::YouTube);
+                for platform in Platform::ALL.into_iter().filter(offered) {
                     body = body.child(heading(platform.label().to_uppercase()));
                     let mine: Vec<&config::Account> = accounts.iter().filter(|a| a.platform == platform).collect();
                     let several = mine.len() > 1;
@@ -2613,6 +2673,8 @@ impl Render for Workspace {
             .child(titlebar)
             .child(div().relative().flex().flex_1().min_h_0().children(sidebar).child(main).child(handle));
 
+        #[cfg(target_family = "wasm")]
+        let root = root.children(self.render_settings_overlay(window, cx));
         root.children(popup::layer(window))
     }
 }

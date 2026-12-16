@@ -1,14 +1,20 @@
-// The browser build of PeepoChat, served as static assets (no Worker script yet).
+// The browser build of PeepoChat: static assets, plus a small Worker for
+// /api/* (the Kick token exchange; see worker.ts).
 // Build first with `bun run build --release`, then deploy one environment:
 //   bunx wrangler deploy --env preview   â†’ https://preview.peepochat.com
 // Production (app.peepochat.com) is added once the preview has proven itself.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "peepochat-web",
+  "main": "worker.ts",
   "compatibility_date": "2026-12-01",
   "assets": {
-    "directory": "./dist"
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
   },
+  // Secrets (wrangler secret put … --env <env>): PEEPOCHAT_KICK_CLIENT_ID,
+  // PEEPOCHAT_KICK_CLIENT_SECRET.
   "workers_dev": false,
   "env": {
     "preview": {

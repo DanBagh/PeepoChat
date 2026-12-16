@@ -178,6 +178,7 @@ pub struct Credentials {
 
 impl Credentials {
     /// The values baked into this build.
+    #[cfg(not(target_family = "wasm"))]
     pub fn built_in() -> Credentials {
         let s = |v: Option<&str>| v.unwrap_or_default().to_string();
         Credentials {
@@ -187,6 +188,19 @@ impl Credentials {
             youtube_api_key: s(option_env!("PEEPOCHAT_YOUTUBE_API_KEY")),
             google_client_id: s(option_env!("PEEPOCHAT_GOOGLE_CLIENT_ID")),
             google_client_secret: s(option_env!("PEEPOCHAT_GOOGLE_CLIENT_SECRET")),
+        }
+    }
+
+    /// The browser build only carries the public client ids: anything in the
+    /// wasm is readable by every visitor. Kick's secret stays on the Worker,
+    /// which does the token exchange (see webapp/worker.ts).
+    #[cfg(target_family = "wasm")]
+    pub fn built_in() -> Credentials {
+        let s = |v: Option<&str>| v.unwrap_or_default().to_string();
+        Credentials {
+            twitch_client_id: s(option_env!("PEEPOCHAT_TWITCH_CLIENT_ID")),
+            kick_client_id: s(option_env!("PEEPOCHAT_KICK_CLIENT_ID")),
+            ..Credentials::default()
         }
     }
 }

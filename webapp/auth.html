@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>PeepoChat sign-in</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { display: flex; align-items: center; justify-content: center; background: #18181b; color: #efeff1; font: 15px/1.5 system-ui, sans-serif; text-align: center; }
+  h2 { margin: 0 0 .25em; font-size: 20px; }
+  p { margin: 0; color: #adadb8; }
+</style>
+</head>
+<body>
+<div><h2 id="title">Signing in…</h2><p id="text">One moment.</p></div>
+<script>
+  // Served at /auth/twitch and /auth/kick: the redirect target of each
+  // platform's sign-in. Hands what came back (Twitch puts it in the fragment,
+  // Kick in the query) to the PeepoChat tab, then closes. Built into
+  // dist/auth/<platform>.html by build.ts.
+  const platform = location.pathname.split("/").filter(Boolean).pop().replace(/\.html$/, "");
+  const params = { platform };
+  for (const source of [location.search.slice(1), location.hash.slice(1)]) {
+    for (const [k, v] of new URLSearchParams(source)) params[k] = v;
+  }
+  // Keep the token out of the address bar and history.
+  history.replaceState(null, "", location.pathname);
+  const failed = "error" in params;
+  try {
+    const channel = new BroadcastChannel("peepochat-auth");
+    channel.postMessage(JSON.stringify(params));
+    channel.close();
+  } catch {}
+  document.getElementById("title").textContent = failed ? "Sign-in failed" : "Signed in to PeepoChat";
+  document.getElementById("text").textContent = failed
+    ? (params.error_description || params.error) + ". You can close this window."
+    : "You can close this window.";
+  setTimeout(() => window.close(), failed ? 4000 : 300);
+</script>
+</body>
+</html>

@@ -39,6 +39,11 @@ await $`mv ${pkgTmp} ${join(dist, pkg)}`;
 const html = (await readFile(join(import.meta.dir, "index.html"), "utf8")).replace("./pkg/", `./${pkg}/`);
 await writeFile(join(dist, "index.html"), html);
 await cp(join(import.meta.dir, "_headers"), join(dist, "_headers"));
+// Sign-in redirect pages (/auth/twitch, /auth/kick): one page serves both.
+await mkdir(join(dist, "auth"), { recursive: true });
+for (const platform of ["twitch", "kick"]) {
+  await cp(join(import.meta.dir, "auth.html"), join(dist, "auth", `${platform}.html`));
+}
 
 // The page's tab icon.
 await cp(join(root, "assets", "logo.png"), join(dist, "logo.png"));

@@ -4,6 +4,10 @@
 //! * Kick: OAuth 2.1 authorization code + PKCE with a loopback redirect.
 //! * YouTube: Google installed-app OAuth (loopback + PKCE).
 //!
+//! In the browser build Twitch uses the implicit flow and Kick the code flow
+//! with its token exchange on the site's Worker (see [`web`]); YouTube isn't
+//! offered there yet.
+//!
 //! Tokens are stored in the config by [`store`]; nothing here persists on its own.
 
 use std::time::Duration;
@@ -37,9 +41,20 @@ pub async fn login(
     platform: Platform,
     on_prompt: Box<dyn Fn(DeviceCodePrompt) + Send + Sync>,
 ) -> anyhow::Result<Account> {
+    #[cfg(target_family = "wasm")]
+    let _ = on_prompt;
     match platform {
+        #[cfg(target_family = "wasm")]
+        Platform::Twitch => web::twitch_login().await,
+        #[cfg(not(target_family = "wasm"))]
         Platform::Twitch => twitch_login(on_prompt).await,
+        #[cfg(target_family = "wasm")]
+        Platform::Kick => web::kick_login().await,
+        #[cfg(not(target_family = "wasm"))]
         Platform::Kick => kick_login().await,
+        #[cfg(target_family = "wasm")]
+        Platform::YouTube => bail!("Signing in to YouTube isn't available in the browser yet"),
+        #[cfg(not(target_family = "wasm"))]
         Platform::YouTube => google_login().await,
         Platform::TikTok => anyhow::bail!("TikTok chat is read-only; there is nothing to sign in to"),
     }
@@ -186,9 +201,15 @@ async fn twitch_login(on_prompt: Box<dyn Fn(DeviceCodePrompt) + Send + Sync>) ->
         }
     };
 
-    let mut account = Account {
+    let mut account = new_account(Platform::Twitch);
+    apply_token(&mut account, &token)?;
+    twitch_user(&client_id, account).await
+}
+
+fn new_account(platform: Platform) -> Account {
+    Account {
         mention_words: Vec::new(),
-        platform: Platform::Twitch,
+        platform,
         user_id: String::new(),
         login: String::new(),
         display_name: String::new(),
@@ -196,12 +217,14 @@ async fn twitch_login(on_prompt: Box<dyn Fn(DeviceCodePrompt) + Send + Sync>) ->
         access_token: String::new(),
         refresh_token: None,
         expires_at: None,
-    };
-    apply_token(&mut account, &token)?;
+    }
+}
 
+/// Fill in who `account`'s token belongs to.
+async fn twitch_user(client_id: &str, mut account: Account) -> anyhow::Result<Account> {
     let resp = crate::rt::http()
         .get("https://api.twitch.tv/helix/users")
-        .header("Client-Id", &client_id)
+        .header("Client-Id", client_id)
         .bearer_auth(&account.access_token)
         .send()
         .await?;
@@ -263,6 +286,15 @@ async fn twitch_refresh(mut account: Account) -> anyhow::Result<Account> {
 
 async fn oauth_refresh(mut account: Account) -> anyhow::Result<Account> {
     let refresh = account.refresh_token.clone().context("session expired; log in again")?;
+    #[cfg(target_family = "wasm")]
+    if account.platform == Platform::Kick {
+        let (status, tok) = web::worker_post("/api/auth/kick/refresh", serde_json::json!({ "refresh_token": refresh })).await?;
+        if !status.is_success() {
+            bail!("Kick session expired; log in again ({})", error_text(&tok));
+        }
+        apply_token(&mut account, &tok)?;
+        return Ok(account);
+    }
     let creds = crate::config::credentials();
     let (url, id, secret) = match account.platform {
         Platform::Kick => ("https://id.kick.com/oauth/token", creds.kick_client_id, creds.kick_client_secret),
@@ -419,19 +451,13 @@ async fn kick_login() -> anyhow::Result<Account> {
     if !status.is_success() {
         bail!("Kick token exchange failed: {}", error_text(&tok));
     }
-    let mut account = Account {
-        mention_words: Vec::new(),
-        platform: Platform::Kick,
-        user_id: String::new(),
-        login: String::new(),
-        display_name: String::new(),
-        avatar_url: None,
-        access_token: String::new(),
-        refresh_token: None,
-        expires_at: None,
-    };
+    let mut account = new_account(Platform::Kick);
     apply_token(&mut account, &tok)?;
+    kick_user(account).await
+}
 
+/// Fill in who `account`'s token belongs to.
+async fn kick_user(mut account: Account) -> anyhow::Result<Account> {
     let resp = crate::rt::http()
         .get("https://api.kick.com/public/v1/users")
         .bearer_auth(&account.access_token)
@@ -488,17 +514,7 @@ async fn google_login() -> anyhow::Result<Account> {
     if !status.is_success() {
         bail!("Google token exchange failed: {}", error_text(&tok));
     }
-    let mut account = Account {
-        mention_words: Vec::new(),
-        platform: Platform::YouTube,
-        user_id: String::new(),
-        login: String::new(),
-        display_name: String::new(),
-        avatar_url: None,
-        access_token: String::new(),
-        refresh_token: None,
-        expires_at: None,
-    };
+    let mut account = new_account(Platform::YouTube);
     apply_token(&mut account, &tok)?;
 
     let resp = crate::rt::http()
@@ -544,5 +560,153 @@ mod tests {
     #[test]
     fn encodes_scopes() {
         assert_eq!(enc("user:read chat:write"), "user%3Aread%20chat%3Awrite");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Browser build
+// ---------------------------------------------------------------------------
+
+/// Sign-in in the browser. The authorize page opens in a pop-up; it
+/// redirects to `/auth/<platform>` on this site, a static page that passes
+/// what it got back over a `BroadcastChannel` and closes (the pop-up can't
+/// rely on `window.opener`: sign-in pages may cut it off).
+#[cfg(target_family = "wasm")]
+pub(crate) mod web {
+    use std::collections::HashMap;
+
+    use anyhow::{Context, bail};
+    use futures::StreamExt;
+    use serde_json::Value;
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+
+    use super::{KICK_SCOPES, LOGIN_TIMEOUT, TWITCH_SCOPES, enc, error_text, new_account, pkce};
+    use crate::model::Platform;
+    use crate::config::Account;
+
+    const CHANNEL: &str = "peepochat-auth";
+
+    fn origin() -> String {
+        web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default()
+    }
+
+    fn random_state() -> String {
+        use rand::Rng;
+        rand::rng().sample_iter(&rand::distr::Alphanumeric).take(32).map(char::from).collect()
+    }
+
+    /// Open `url` in a pop-up and wait for `/auth/<platform>` to report back
+    /// with `state`. Returns the query and fragment parameters it got.
+    async fn authorize(url: &str, platform: &str, state: &str) -> anyhow::Result<HashMap<String, String>> {
+        let window = web_sys::window().context("no window")?;
+        // Listen before opening, so a fast answer isn't missed.
+        let channel = web_sys::BroadcastChannel::new(CHANNEL).map_err(|_| anyhow::anyhow!("this browser can't do sign-in (no BroadcastChannel)"))?;
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<String>();
+        let on_message = Closure::<dyn FnMut(web_sys::MessageEvent)>::new(move |e: web_sys::MessageEvent| {
+            if let Some(s) = e.data().as_string() {
+                let _ = tx.unbounded_send(s);
+            }
+        });
+        channel.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+        let popup = window
+            .open_with_url_and_target_and_features(url, "peepochat-auth", "popup,width=520,height=760")
+            .ok()
+            .flatten();
+        if popup.is_none() {
+            channel.close();
+            bail!("The sign-in window was blocked. Allow pop-ups for this site and try again.");
+        }
+        let wait = async {
+            while let Some(msg) = rx.next().await {
+                let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&msg) else { continue };
+                let params: HashMap<String, String> =
+                    map.into_iter().filter_map(|(k, v)| v.as_str().map(|v| (k, v.to_string()))).collect();
+                if params.get("platform").map(String::as_str) != Some(platform) || params.get("state").map(String::as_str) != Some(state) {
+                    continue;
+                }
+                return Ok(params);
+            }
+            bail!("sign-in was interrupted")
+        };
+        let res = crate::rt::timeout(LOGIN_TIMEOUT, wait).await;
+        channel.set_onmessage(None);
+        channel.close();
+        drop(on_message);
+        let params = res.map_err(|_| anyhow::anyhow!("sign-in timed out after 5 minutes"))??;
+        if let Some(err) = params.get("error") {
+            let desc = params.get("error_description").cloned().unwrap_or_default();
+            if err == "access_denied" {
+                bail!("Sign-in was cancelled");
+            }
+            bail!("authorization failed: {err} {desc}");
+        }
+        Ok(params)
+    }
+
+    /// Twitch's implicit flow: the token comes back in the redirect's fragment.
+    /// There is no refresh token, so the user signs in again when it expires.
+    pub async fn twitch_login() -> anyhow::Result<Account> {
+        let client_id = crate::config::credentials().twitch_client_id;
+        if client_id.is_empty() {
+            bail!("This build has no Twitch client id.");
+        }
+        let state = random_state();
+        let redirect = format!("{}/auth/twitch", origin());
+        let url = format!(
+            "https://id.twitch.tv/oauth2/authorize?response_type=token&client_id={}&redirect_uri={}&scope={}&state={}",
+            enc(&client_id),
+            enc(&redirect),
+            enc(TWITCH_SCOPES),
+            state
+        );
+        let params = authorize(&url, "twitch", &state).await?;
+        let token = params.get("access_token").filter(|t| !t.is_empty()).context("Twitch sent no token")?;
+        let mut account = new_account(Platform::Twitch);
+        account.access_token = token.clone();
+        let account = super::twitch_user(&client_id, account).await?;
+        // The redirect doesn't say when the token expires; validating does.
+        super::twitch_refresh(account).await
+    }
+
+    /// Kick's code flow with PKCE. The code is exchanged on the site's Worker,
+    /// which holds the client secret.
+    pub async fn kick_login() -> anyhow::Result<Account> {
+        let client_id = crate::config::credentials().kick_client_id;
+        if client_id.is_empty() {
+            bail!("This build has no Kick client id.");
+        }
+        let redirect = format!("{}/auth/kick", origin());
+        let p = pkce();
+        let url = format!(
+            "https://id.kick.com/oauth/authorize?response_type=code&client_id={}&redirect_uri={}&scope={}&code_challenge={}&code_challenge_method=S256&state={}",
+            enc(&client_id),
+            enc(&redirect),
+            enc(KICK_SCOPES),
+            p.challenge,
+            p.state
+        );
+        let params = authorize(&url, "kick", &p.state).await?;
+        let code = params.get("code").filter(|c| !c.is_empty()).context("Kick sent no code")?;
+        let (status, tok) = worker_post(
+            "/api/auth/kick/token",
+            serde_json::json!({ "code": code, "code_verifier": p.verifier, "redirect_uri": redirect }),
+        )
+        .await?;
+        if !status.is_success() {
+            bail!("Kick token exchange failed: {}", error_text(&tok));
+        }
+        let mut account = new_account(Platform::Kick);
+        super::apply_token(&mut account, &tok)?;
+        super::kick_user(account).await
+    }
+
+    /// POST JSON to one of the site Worker's routes.
+    pub async fn worker_post(path: &str, body: Value) -> anyhow::Result<(reqwest::StatusCode, Value)> {
+        let resp = crate::rt::http().post(format!("{}{path}", origin())).json(&body).send().await?;
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        let json = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        Ok((status, json))
     }
 }

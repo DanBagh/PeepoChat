@@ -9,7 +9,9 @@ Bun.serve({
   async fetch(req) {
     let path = decodeURIComponent(new URL(req.url).pathname);
     if (path.endsWith("/")) path += "index.html";
-    const file = Bun.file(join(dist, normalize(path)));
+    let file = Bun.file(join(dist, normalize(path)));
+    // Like Cloudflare: /auth/twitch serves auth/twitch.html.
+    if (!(await file.exists())) file = Bun.file(join(dist, normalize(path + ".html")));
     if (!(await file.exists())) return new Response("Not found", { status: 404 });
     return new Response(file, { headers: { "Cache-Control": "no-store" } });
   },
