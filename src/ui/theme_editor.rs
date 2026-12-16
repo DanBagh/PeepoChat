@@ -207,6 +207,7 @@ impl Render for ThemeEditor {
                 .child(self.stepper("chat-size", "Chat text size", l.chat_font_size, 1., 9., 28., |t, v| t.layout.chat_font_size = v, cx))
                 .child(self.stepper("ui-size", "Interface text size", l.ui_font_size, 1., 9., 22., |t, v| t.layout.ui_font_size = v, cx))
                 .child(self.stepper("line-height", "Line height", l.line_height, 0.05, 1.0, 2.2, |t, v| t.layout.line_height = v, cx))
+                .child(self.stepper("side-pad", "Space at the sides", l.row_padding_x, 1., 0., 32., |t, v| t.layout.row_padding_x = v, cx))
                 .child(self.stepper("row-pad", "Space between messages", l.row_padding_y, 0.5, 0., 12., |t, v| t.layout.row_padding_y = v, cx))
                 .child(self.stepper("emote-h", "Emote height", l.emote_height, 2., 16., 64., |t, v| t.layout.emote_height = v, cx))
                 .child(self.stepper("radius", "Corner radius", l.radius, 1., 0., 16., |t, v| t.layout.radius = v, cx))

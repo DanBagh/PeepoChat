@@ -170,7 +170,7 @@ impl Default for Layout {
             ui_font_size: 13.0,
             chat_font_size: 14.0,
             line_height: 1.45,
-            row_padding_x: 12.0,
+            row_padding_x: 6.0,
             row_padding_y: 2.5,
             inline_gap: 4.0,
             emote_height: 28.0,
@@ -271,7 +271,7 @@ pub fn builtin() -> Vec<Theme> {
     classic.layout = Layout {
         chat_font_size: 13.0,
         line_height: 1.35,
-        row_padding_x: 6.0,
+        row_padding_x: 4.0,
         row_padding_y: 1.0,
         inline_gap: 3.0,
         badge_size: 18.0,
