@@ -344,13 +344,16 @@ impl Room {
     pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
         let Some(platform) = self.send_platform else { return };
         let Some(channel) = self.channels.iter().find(|c| c.key.platform == platform) else { return };
-        let reply_to = self
-            .reply_to
-            .take()
-            .filter(|m| m.channel.platform == platform && !m.id.is_empty())
-            .map(|m| m.id.clone());
+        let parent = self.reply_to.take().filter(|m| m.channel.platform == platform && !m.id.is_empty());
+        let reply_to = parent.as_ref().map(|m| m.id.clone());
+        let reply = parent.as_ref().map(|m| crate::model::ReplyRef {
+            author: m.author.as_ref().map(|a| a.display_name.clone()).unwrap_or_default(),
+            text: m.plain_text.clone().into(),
+            parent_id: Some(m.id.clone()),
+            thread_id: m.reply.as_ref().and_then(|r| r.thread_id.clone()).or_else(|| Some(m.id.clone())),
+        });
         if let Some(conn) = self.connections.get(&channel.key) {
-            let _ = conn.outgoing.send(Outgoing::Say { text, reply_to });
+            let _ = conn.outgoing.send(Outgoing::Say { text, reply_to, reply });
             if config::config().read().settings.seventv_paints {
                 crate::emotes::seventv::send_presence(channel.key.clone());
             }

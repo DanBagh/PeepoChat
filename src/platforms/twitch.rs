@@ -171,6 +171,8 @@ struct Pending {
     at: Instant,
     text: String,
     action: bool,
+    /// The message this one replies to, so our copy shows it like the platform's would.
+    reply: Option<ReplyRef>,
 }
 
 enum SessionEnd {
@@ -330,7 +332,7 @@ async fn session(
                 }
             }
             out = rx.recv() => {
-                let Some(Outgoing::Say { text, reply_to }) = out else { return Ok(SessionEnd::Stop) };
+                let Some(Outgoing::Say { text, reply_to, reply }) = out else { return Ok(SessionEnd::Stop) };
                 if account.is_none() {
                     if !emit_system(tx, &key, "Log in to Twitch to chat.") { return Ok(SessionEnd::Stop); }
                     continue;
@@ -347,7 +349,7 @@ async fn session(
                 };
                 sink.send(Message::Text(line.into())).await?;
                 let shown = if action { text["/me ".len()..].to_string() } else { text };
-                pending.push_back(Pending { at: Instant::now(), text: shown, action });
+                pending.push_back(Pending { at: Instant::now(), text: shown, action, reply });
             }
             _ = tick.tick() => {
                 // No USERSTATE with an id within 3s: echo with a local id anyway.
@@ -390,7 +392,7 @@ fn echo_message(
         author: Some(author),
         segments: tok.segments,
         kind: if p.action { MessageKind::Action } else { MessageKind::Chat },
-        reply: None,
+        reply: p.reply.clone(),
         system_text: None,
         mentions_me: false,
         plain_text: p.text.clone(),

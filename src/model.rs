@@ -454,7 +454,8 @@ pub enum ChatEvent {
 /// Messages the UI asks a connection to send.
 #[derive(Debug, Clone)]
 pub enum Outgoing {
-    Say { text: String, reply_to: Option<String> },
+    /// `reply` describes the message replied to, for the copy of ours shown before (or instead of) the platform's echo.
+    Say { text: String, reply_to: Option<String>, reply: Option<ReplyRef> },
 }
 
 // ---------------------------------------------------------------------------

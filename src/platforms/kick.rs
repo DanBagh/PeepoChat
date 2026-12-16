@@ -693,7 +693,7 @@ async fn run(
                 _ = &mut sleep => break,
                 out = rx.recv() => match out {
                     None => return,
-                    Some(Outgoing::Say { text, reply_to }) => {
+                    Some(Outgoing::Say { text, reply_to, .. }) => {
                         // Sending goes through the HTTP API, so it works while reconnecting.
                         send(&channel, &tx, text, reply_to).await;
                     }
@@ -777,7 +777,7 @@ async fn session(
                 }
             }
             out = rx.recv() => {
-                let Some(Outgoing::Say { text, reply_to }) = out else { return Ok(SessionEnd::Stop) };
+                let Some(Outgoing::Say { text, reply_to, .. }) = out else { return Ok(SessionEnd::Stop) };
                 send(channel, tx, text, reply_to).await;
             }
         }
