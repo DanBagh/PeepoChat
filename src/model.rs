@@ -328,6 +328,8 @@ pub struct ChatMessage {
     /// Plain text of the message (for copy / reply quoting / search).
     pub plain_text: String,
     pub deleted: AtomicBool,
+    /// Loaded from chat history when the channel was opened (drawn faded).
+    pub historical: bool,
 }
 
 impl ChatMessage {
@@ -345,6 +347,7 @@ impl ChatMessage {
             mentions_me: false,
             plain_text: text.to_string(),
             deleted: AtomicBool::new(false),
+            historical: false,
         }
     }
 

@@ -31,6 +31,24 @@ pub fn connect(channel: Arc<ChannelState>, tx: UnboundedSender<ChatEvent>) -> Co
     }
 }
 
+/// Recent messages to show when a channel is opened, oldest first.
+/// YouTube needs none: its first poll already returns a backlog.
+pub async fn history(channel: Arc<ChannelState>) -> Vec<Arc<crate::model::ChatMessage>> {
+    if channel.key.platform == Platform::Kick && channel.info.read().kick_channel_id.is_none() {
+        // The channel id arrives with the connection's channel refresh.
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
+    let res = match channel.key.platform {
+        Platform::Twitch => twitch::history(&channel).await,
+        Platform::Kick => kick::history(&channel).await,
+        Platform::YouTube => Ok(Vec::new()),
+    };
+    res.unwrap_or_else(|err| {
+        log::debug!("history for {:?} failed: {err:#}", channel.key);
+        Vec::new()
+    })
+}
+
 /// Resolve user input (name, @handle or URL) to a channel on `platform`.
 pub async fn lookup(platform: Platform, query: &str) -> anyhow::Result<ChannelInfo> {
     match platform {

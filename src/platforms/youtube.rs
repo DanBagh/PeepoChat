@@ -946,6 +946,7 @@ fn build(channel: &ChannelState, d: Draft, my_logins: &[String]) -> ChatEvent {
         mentions_me: tok.mentions_me && !is_me,
         plain_text: plain,
         deleted: AtomicBool::new(false),
+        historical: false,
     }))
 }
 

@@ -395,6 +395,7 @@ fn echo_message(
         mentions_me: false,
         plain_text: p.text.clone(),
         deleted: AtomicBool::new(false),
+        historical: false,
     }
 }
 
@@ -556,6 +557,7 @@ pub fn handle_message(channel: &ChannelState, msg: &IrcMessage, my_logins: &[Str
                 mentions_me: tok.mentions_me && !is_me,
                 plain_text: text,
                 deleted: AtomicBool::new(false),
+                historical: false,
             };
             vec![ChatEvent::Message(Arc::new(msg))]
         }
@@ -606,6 +608,7 @@ pub fn handle_message(channel: &ChannelState, msg: &IrcMessage, my_logins: &[Str
                 mentions_me,
                 plain_text: plain,
                 deleted: AtomicBool::new(false),
+                historical: false,
             };
             vec![ChatEvent::Message(Arc::new(m))]
         }
@@ -726,7 +729,6 @@ pub async fn lookup(query: &str) -> anyhow::Result<ChannelInfo> {
     let login = if s("login").is_empty() { login } else { s("login") };
     let display = if s("displayName").is_empty() { login.clone() } else { s("displayName") };
     Ok(ChannelInfo {
-        last_title: None,
         platform: Platform::Twitch,
         id,
         login,
@@ -735,7 +737,44 @@ pub async fn lookup(query: &str) -> anyhow::Result<ChannelInfo> {
         kick_chatroom_id: None,
         kick_channel_id: None,
         live: live_from_ivr(&user),
+        last_title: user.pointer("/lastBroadcast/title").and_then(|v| v.as_str()).map(str::to_string).filter(|t| !t.is_empty()),
     })
+}
+
+/// Recent chat from the recent-messages service (Chatterino's history
+/// source), oldest first, marked historical.
+pub async fn history(channel: &ChannelState) -> anyhow::Result<Vec<Arc<ChatMessage>>> {
+    let login = channel.info.read().login.to_lowercase();
+    let url = format!(
+        "https://recent-messages.robotty.de/api/v2/recent-messages/{login}?limit=300&hide_moderation_messages=true&hide_moderated_messages=true"
+    );
+    let v: serde_json::Value = crate::rt::http().get(url).send().await?.json().await?;
+    let mine = super::my_logins();
+    let mut out = Vec::new();
+    for line in v.get("messages").and_then(|m| m.as_array()).into_iter().flatten() {
+        let Some(msg) = line.as_str().and_then(parse_irc) else { continue };
+        if msg.command != "PRIVMSG" && msg.command != "USERNOTICE" {
+            continue;
+        }
+        let sent = msg
+            .tag("tmi-sent-ts")
+            .or_else(|| msg.tag("rm-received-ts"))
+            .and_then(|t| t.parse::<i64>().ok())
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(|t| t.with_timezone(&Local));
+        for ev in handle_message(channel, &msg, &mine) {
+            if let ChatEvent::Message(mut m) = ev {
+                if let Some(mm) = Arc::get_mut(&mut m) {
+                    mm.historical = true;
+                    if let Some(t) = sent {
+                        mm.received_at = t;
+                    }
+                }
+                out.push(m);
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// Current live status of a Twitch channel (poll every ~60s).

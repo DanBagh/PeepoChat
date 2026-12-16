@@ -139,7 +139,56 @@ fn subscriber_badges(v: &Value) -> HashMap<String, Arc<Badge>> {
 pub async fn lookup(query: &str) -> anyhow::Result<ChannelInfo> {
     let slug = parse_slug(query)?;
     let v = fetch_channel(&slug).await?;
-    info_from(&v, &slug)
+    let mut info = info_from(&v, &slug)?;
+    if let Some(lv) = &info.live {
+        info.last_title = Some(lv.title.clone());
+    } else {
+        info.last_title = last_title(&info.login).await;
+    }
+    Ok(info)
+}
+
+/// Title of the most recent past stream (shown while offline).
+async fn last_title(slug: &str) -> Option<String> {
+    let resp = crate::rt::http()
+        .get(format!("https://kick.com/api/v2/channels/{slug}/videos"))
+        .header("User-Agent", crate::rt::BROWSER_USER_AGENT)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .ok()?;
+    let v: Value = serde_json::from_str(&resp.text().await.ok()?).ok()?;
+    as_string(v.get(0)?.get("session_title")).filter(|t| !t.is_empty())
+}
+
+/// Recent chat (about the last 25 messages), oldest first, marked historical.
+pub async fn history(channel: &ChannelState) -> anyhow::Result<Vec<Arc<ChatMessage>>> {
+    // Keyed by the *channel* id; the chatroom id returns nothing.
+    let Some(id) = channel.info.read().kick_channel_id else { return Ok(Vec::new()) };
+    let resp = crate::rt::http()
+        .get(format!("https://kick.com/api/v2/channels/{id}/messages"))
+        .header("User-Agent", crate::rt::BROWSER_USER_AGENT)
+        .header("Accept", "application/json")
+        .send()
+        .await?;
+    let v: Value = serde_json::from_str(&resp.text().await?)?;
+    let mine = my_logins();
+    let mut out = Vec::new();
+    for raw in v.pointer("/data/messages").and_then(|m| m.as_array()).into_iter().flatten() {
+        let mut data = raw.clone();
+        // History gives metadata as a JSON string; live events give an object.
+        if let Some(meta) = data.get("metadata").and_then(|m| m.as_str()).and_then(|s| serde_json::from_str::<Value>(s).ok()) {
+            data["metadata"] = meta;
+        }
+        let Some(mut msg) = chat_message(channel, &data, &mine) else { continue };
+        msg.historical = true;
+        if let Some(t) = as_string(data.get("created_at")).and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok()) {
+            msg.received_at = t.with_timezone(&Local);
+        }
+        out.push(Arc::new(msg));
+    }
+    out.reverse();
+    Ok(out)
 }
 
 /// Current live status of a Kick channel (poll every ~60s).
@@ -316,6 +365,7 @@ pub fn chat_message(channel: &ChannelState, data: &Value, my_logins: &[String]) 
         mentions_me: tok.mentions_me && !is_me,
         plain_text: text,
         deleted: AtomicBool::new(false),
+        historical: false,
     })
 }
 
@@ -332,6 +382,7 @@ fn event_message(channel: &ChannelState, system: String) -> ChatMessage {
         system_text: Some(system.into()),
         mentions_me: false,
         deleted: AtomicBool::new(false),
+        historical: false,
     }
 }
 

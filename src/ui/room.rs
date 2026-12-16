@@ -153,6 +153,14 @@ impl Room {
         self.connections.insert(channel.key.clone(), conn);
         let (ch, tx) = (channel.clone(), self.tx.clone());
         crate::rt::spawn(crate::emotes::load_channel(ch, tx));
+        // Fill in recent chat so the channel doesn't open empty.
+        let ch = channel.clone();
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            // Let channel emotes load first so history renders them.
+            cx.background_executor().timer(Duration::from_millis(1500)).await;
+            let Ok(history) = crate::rt::run(async move { anyhow::Ok(platforms::history(ch).await) }).await else { return };
+            let _ = this.update(cx, |room, cx| room.insert_history(history, cx));
+        }));
         self.channels.push(channel);
         self.pick_send_platform();
         cx.notify();
@@ -305,6 +313,28 @@ impl Room {
             self.messages.drain(..n);
             self.list.splice(0..n, 0);
         }
+    }
+
+    /// Merge loaded history into the timeline, skipping messages already shown.
+    fn insert_history(&mut self, history: Vec<Arc<ChatMessage>>, cx: &mut Context<Self>) {
+        let seen: std::collections::HashSet<&str> = self.messages.iter().filter(|m| !m.id.is_empty()).map(|m| m.id.as_str()).collect();
+        let fresh: Vec<Arc<ChatMessage>> = history.into_iter().filter(|m| m.id.is_empty() || !seen.contains(m.id.as_str())).collect();
+        if fresh.is_empty() {
+            return;
+        }
+        let mut all: Vec<Arc<ChatMessage>> = fresh.into_iter().chain(self.messages.drain(..)).collect();
+        all.sort_by_key(|m| m.received_at);
+        let max = config::config().read().settings.max_messages.max(100);
+        if all.len() > max {
+            all.drain(..all.len() - max);
+        }
+        self.messages = all.into();
+        let following = self.list.is_following_tail();
+        self.list.reset(self.messages.len());
+        if following {
+            self.list.scroll_to_end();
+        }
+        cx.notify();
     }
 
     pub fn push_local(&mut self, msg: ChatMessage, cx: &mut Context<Self>) {
