@@ -1430,22 +1430,38 @@ impl Workspace {
         let fid2 = folder.id.clone();
         let dragging_room = cx.has_active_drag() && !RESIZING.load(std::sync::atomic::Ordering::Relaxed);
 
-        // The folder's own tile: a folder icon when open, a 2x2 of avatars when closed.
-        let mini = (avatar - 8.) / 2.;
+        // The folder's own tile: a folder icon when open, the members' avatars when closed (one big, two side by side, three as two over one, four as a 2x2), centred inside the tile's border.
+        let inner = avatar - 4.;
+        let gap = 2.;
+        let count = members.len().min(4);
+        let mini = if count <= 1 { inner - 6. } else { (inner - 6. - gap) / 2. };
         let tile_inner = if folder.expanded {
-            div().size(px(avatar)).flex().items_center().justify_center().child(icon("folder", 18., p.accent)).into_any_element()
+            div().size_full().flex().items_center().justify_center().child(icon("folder", 18., p.accent)).into_any_element()
         } else {
-            div()
-                .size(px(avatar))
-                .p(px(3.))
-                .flex()
-                .flex_wrap()
-                .gap(px(2.))
-                .children(members.iter().take(4).map(|ix| {
+            let avatars: Vec<AnyElement> = members
+                .iter()
+                .take(4)
+                .map(|ix| {
                     let r = self.rooms[*ix].read(cx);
                     let url = r.primary().and_then(|c| c.info().avatar_url).unwrap_or_default();
-                    div().size(px(mini)).child(room_avatar(&url, &r.name, mini))
-                }))
+                    div().flex_none().size(px(mini)).child(room_avatar(&url, &r.name, mini)).into_any_element()
+                })
+                .collect();
+            let mut rows: Vec<Vec<AnyElement>> = Vec::new();
+            for (i, a) in avatars.into_iter().enumerate() {
+                if i % 2 == 0 {
+                    rows.push(Vec::new());
+                }
+                rows.last_mut().unwrap().push(a);
+            }
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(gap))
+                .children(rows.into_iter().map(|row| div().flex().justify_center().gap(px(gap)).children(row)))
                 .into_any_element()
         };
         let tile = div()
