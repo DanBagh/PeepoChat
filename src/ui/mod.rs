@@ -2388,6 +2388,7 @@ impl Render for Workspace {
             .text_color(c(p.text))
             .text_size(px(l.ui_font_size))
             .font_family(SharedString::from(t.fonts.ui.clone()))
+            .capture_any_mouse_down(blur_on_click)
             .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
                 let m = &ev.keystroke.modifiers;
                 // Enter with nothing else taking keys: type in the focused split.
@@ -2677,8 +2678,16 @@ impl Render for Popout {
             .text_color(c(p.text))
             .text_size(px(l.ui_font_size))
             .font_family(SharedString::from(t.fonts.ui.clone()))
+            .capture_any_mouse_down(blur_on_click)
             .child(titlebar)
             .child(div().flex().flex_1().min_h_0().child(self.pane.clone()))
+    }
+}
+
+/// A left click first lets go of the focused text box; a click on a text box focuses it again right after, so clicking the chat or empty space leaves nothing focused (Enter goes back to the message box).
+fn blur_on_click(ev: &gpui_kit::MouseDownEvent, window: &mut Window, cx: &mut App) {
+    if ev.button == MouseButton::Left {
+        window.blur(cx);
     }
 }
 
