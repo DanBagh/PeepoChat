@@ -94,7 +94,7 @@ pub fn render_link(url: &SharedString, id: usize, settings: &Settings) -> AnyEle
     // Leading visual: thumbnail for images, else a coloured icon.
     let thumb = match (&kind, preview.as_ref()) {
         (LinkKind::Image, _) => Some(url.to_string()),
-        (_, Some(p)) if matches!(p.kind, LinkKind::Video) => p.thumbnail.clone(),
+        (_, Some(p)) if matches!(p.kind, LinkKind::Video | LinkKind::Audio) => p.thumbnail.clone(),
         _ => None,
     };
     el = match &thumb {

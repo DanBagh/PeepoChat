@@ -80,16 +80,40 @@ fn vocaroo_id(url: &str) -> Option<String> {
     (segs.next().is_none() && (10..=16).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric())).then(|| id.to_string())
 }
 
-/// The URL of the audio file itself: audio sites without a file extension (Vocaroo) point to their media server, direct links stay as they are.
-pub fn media_url(url: &str) -> String {
-    match vocaroo_id(url) {
-        Some(id) => format!("https://media1.vocaroo.com/mp3/{id}"),
-        None => url.to_string(),
+/// Clip id of a Clyp link (clyp.it/<id>).
+fn clyp_id(url: &str) -> Option<String> {
+    let u = url::Url::parse(url).ok()?;
+    let host = u.host_str()?.trim_start_matches("www.").to_ascii_lowercase();
+    if host != "clyp.it" {
+        return None;
     }
+    let mut segs = u.path_segments()?.filter(|s| !s.is_empty());
+    let id = segs.next()?;
+    (segs.next().is_none() && id.len() == 8 && id.chars().all(|c| c.is_ascii_alphanumeric())).then(|| id.to_ascii_lowercase())
+}
+
+fn is_soundcloud(url: &str) -> bool {
+    host_of(url).is_some_and(|h| h == "soundcloud.com" || h == "m.soundcloud.com" || h == "on.soundcloud.com")
+}
+
+async fn clyp_info(id: &str) -> anyhow::Result<Value> {
+    Ok(crate::rt::http().get(format!("https://api.clyp.it/{id}")).send().await?.error_for_status()?.json().await?)
+}
+
+/// The URL of the audio file itself. Audio sites without a file extension point to their media server (Vocaroo) or are looked up (Clyp's file links are signed and expire); direct links stay as they are.
+pub async fn media_url(url: &str) -> anyhow::Result<String> {
+    if let Some(id) = vocaroo_id(url) {
+        return Ok(format!("https://media1.vocaroo.com/mp3/{id}"));
+    }
+    if let Some(id) = clyp_id(url) {
+        let v = clyp_info(&id).await?;
+        return v.get("SecureMp3Url").or_else(|| v.get("Mp3Url")).and_then(Value::as_str).map(str::to_string).ok_or_else(|| anyhow::anyhow!("This Clyp clip isn't available"));
+    }
+    Ok(url.to_string())
 }
 
 pub fn classify(url: &str) -> LinkKind {
-    if vocaroo_id(url).is_some() {
+    if vocaroo_id(url).is_some() || clyp_id(url).is_some() {
         return LinkKind::Audio;
     }
     let lower = url.to_ascii_lowercase();
@@ -242,6 +266,14 @@ async fn fetch(url: &str) -> anyhow::Result<LinkPreview> {
     }
     if let Some((user, id)) = tweet_id(&parsed) {
         if let Ok(p) = fetch_tweet(url, &user, &id).await {
+            return Ok(p);
+        }
+    }
+    if let Some(id) = clyp_id(url) {
+        return fetch_clyp(url, &id).await;
+    }
+    if is_soundcloud(url) {
+        if let Ok(p) = fetch_soundcloud(url).await {
             return Ok(p);
         }
     }
@@ -426,11 +458,47 @@ async fn fetch_tweet(url: &str, user: &str, id: &str) -> anyhow::Result<LinkPrev
 
 /// Direct media file: HEAD for size / type. Never fails (falls back to the
 /// URL-only preview).
+async fn fetch_clyp(url: &str, id: &str) -> anyhow::Result<LinkPreview> {
+    let v = clyp_info(id).await?;
+    let mut p = LinkPreview::basic(url);
+    p.site = "Clyp".into();
+    p.title = v.get("Title").and_then(Value::as_str).filter(|t| !t.is_empty()).map(str::to_string).or(p.title);
+    if let Some(d) = v.get("Duration").and_then(Value::as_f64) {
+        let s = d.round() as u64;
+        p.facts.push(format!("{}:{:02}", s / 60, s % 60));
+    }
+    Ok(p)
+}
+
+/// SoundCloud track, playlist or profile as a card (title, artist, artwork) through its public oEmbed endpoint. Playing happens on SoundCloud.
+async fn fetch_soundcloud(url: &str) -> anyhow::Result<LinkPreview> {
+    let api = url::Url::parse_with_params("https://soundcloud.com/oembed", &[("url", url), ("format", "json")])?;
+    let v: Value = crate::rt::http().get(api.as_str()).send().await?.error_for_status()?.json().await?;
+    let full = v.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+    let author = v.get("author_name").and_then(Value::as_str).map(str::to_string);
+    // oEmbed titles read "Track by Artist"; show the track alone with the artist as author.
+    let title = match &author {
+        Some(a) => full.strip_suffix(&format!(" by {a}")).unwrap_or(&full).to_string(),
+        None => full,
+    };
+    Ok(LinkPreview {
+        url: url.to_string(),
+        kind: LinkKind::Audio,
+        site: "SoundCloud".into(),
+        title: (!title.is_empty()).then_some(title),
+        description: None,
+        author,
+        thumbnail: v.get("thumbnail_url").and_then(Value::as_str).map(str::to_string),
+        facts: Vec::new(),
+        theme_color: Some(crate::model::rgba_u32(0xFF5500FF)),
+    })
+}
+
 async fn fetch_file(url: &str, kind: LinkKind) -> LinkPreview {
     let mut p = LinkPreview::basic(url);
     p.kind = kind;
     let resp = crate::rt::http()
-        .head(media_url(url))
+        .head(media_url(url).await.unwrap_or_else(|_| url.to_string()))
         .header(reqwest::header::USER_AGENT, crate::rt::BROWSER_USER_AGENT)
         .send()
         .await;
@@ -861,7 +929,8 @@ mod tests {
     fn classification() {
         assert_eq!(classify("https://x.com/a/song.MP3?dl=1"), LinkKind::Audio);
         assert_eq!(classify("https://voca.ro/1kxyWzRgrkkH"), LinkKind::Audio);
-        assert_eq!(media_url("https://vocaroo.com/1kxyWzRgrkkH"), "https://media1.vocaroo.com/mp3/1kxyWzRgrkkH");
+        assert_eq!(classify("https://clyp.it/cywmbuxn"), LinkKind::Audio);
+        assert_eq!(classify("https://soundcloud.com/forss/flickermood"), LinkKind::Page);
         assert_eq!(classify("https://vocaroo.com/upload"), LinkKind::Page);
         assert_eq!(classify("https://i.imgur.com/a.png#frag"), LinkKind::Image);
         assert_eq!(classify("https://cdn.x/clip.webm"), LinkKind::VideoFile);
@@ -894,10 +963,15 @@ mod tests {
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             "https://x.com/jack/status/20",
             "https://github.com/rust-lang/rust",
+            "https://soundcloud.com/forss/flickermood",
+            "https://clyp.it/cywmbuxn",
         ] {
             let p = crate::rt::runtime().block_on(fetch(url));
             println!("{url}: {p:#?}");
             assert!(p.is_ok());
         }
+        let media = crate::rt::runtime().block_on(media_url("https://clyp.it/cywmbuxn")).unwrap();
+        println!("clyp file: {}", &media[..60]);
+        assert!(media.starts_with("https://audio.clyp.it/"));
     }
 }
