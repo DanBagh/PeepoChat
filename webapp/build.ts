@@ -1,30 +1,46 @@
 // Builds the browser version of PeepoChat into webapp/dist:
 //   bun run build            debug build (fast to compile, big)
-//   bun run build --release  optimized build, what gets deployed
+//   bun run build --release  small optimized build (cargo profile `web`, then wasm-opt -Oz), what gets deployed
 //
 // Needs the wasm32-unknown-unknown target (`rustup target add wasm32-unknown-unknown`)
 // and wasm-bindgen-cli at the same version as the wasm-bindgen crate in Cargo.lock
 // (`cargo install wasm-bindgen-cli --version <that version>`).
 import { $ } from "bun";
-import { cp, mkdir, rm } from "node:fs/promises";
+import { cp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, dirname } from "node:path";
 
 const release = process.argv.includes("--release");
 const root = join(import.meta.dir, "..");
 const dist = join(import.meta.dir, "dist");
 const targetDir = process.env.CARGO_TARGET_DIR ?? join(root, "target");
-const profile = release ? "release" : "debug";
+// Cargo names the dev profile's folder "debug".
+const profile = release ? "web" : "debug";
 
 $.cwd(root);
-await $`cargo build --target wasm32-unknown-unknown ${release ? ["--release"] : []} --target-dir ${targetDir}`;
+await $`cargo build --target wasm32-unknown-unknown ${release ? ["--profile", "web"] : []} --target-dir ${targetDir}`;
 
 const wasm = join(targetDir, "wasm32-unknown-unknown", profile, "peepochat.wasm");
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
-await $`wasm-bindgen --target web --no-typescript --out-dir ${join(dist, "pkg")} --out-name peepochat ${wasm}`;
+const pkgTmp = join(dist, "pkg-tmp");
+await $`wasm-bindgen --target web --no-typescript --out-dir ${pkgTmp} --out-name peepochat ${wasm}`;
+const bindgenWasm = join(pkgTmp, "peepochat_bg.wasm");
+if (release) {
+  // wasm-opt from the binaryen package (node_modules/.bin).
+  await $`wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue -o ${bindgenWasm} ${bindgenWasm}`.cwd(import.meta.dir);
+}
 
-// The page, and the logo for its tab.
-await cp(join(import.meta.dir, "index.html"), join(dist, "index.html"));
+// The code goes in a folder named after its hash, so it can be cached forever and
+// a new build never mixes with an old one. Only index.html is fetched fresh.
+const hash = new Bun.CryptoHasher("sha256").update(await readFile(bindgenWasm)).digest("hex").slice(0, 12);
+const pkg = `pkg/${hash}`;
+await mkdir(join(dist, "pkg"), { recursive: true });
+await $`mv ${pkgTmp} ${join(dist, pkg)}`;
+const html = (await readFile(join(import.meta.dir, "index.html"), "utf8")).replace("./pkg/", `./${pkg}/`);
+await writeFile(join(dist, "index.html"), html);
+await cp(join(import.meta.dir, "_headers"), join(dist, "_headers"));
+
+// The page's tab icon.
 await cp(join(root, "assets", "logo.png"), join(dist, "logo.png"));
 
 // GPUI Kit's icons: the browser build fetches /assets/icons/<name>.svg on first use
@@ -34,4 +50,5 @@ const kitAssets = meta.packages.find((p: { name: string }) => p.name === "gpui-k
 if (!kitAssets) throw new Error("gpui-kit-assets not found in cargo metadata");
 await cp(join(dirname(kitAssets.manifest_path), "assets", "icons"), join(dist, "assets", "icons"), { recursive: true });
 
-console.log(`built ${profile} → ${dist}`);
+const size = (await stat(join(dist, pkg, "peepochat_bg.wasm"))).size;
+console.log(`built ${profile} → ${dist} (wasm ${(size / 1024 / 1024).toFixed(1)} MiB)`);

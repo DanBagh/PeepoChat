@@ -1,0 +1,9 @@
+# Cloudflare static asset headers (copied into dist/ by build.ts).
+/
+  Cache-Control: no-cache
+/index.html
+  Cache-Control: no-cache
+/pkg/*
+  Cache-Control: public, max-age=31536000, immutable
+/assets/*
+  Cache-Control: public, max-age=86400

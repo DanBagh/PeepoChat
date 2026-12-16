@@ -70,3 +70,13 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 codegen-units = 4
+
+# The browser build (webapp/build.ts --release): smallest code over fastest, since
+# every visitor downloads it. Desktop releases keep the release profile.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"

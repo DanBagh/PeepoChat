@@ -17,10 +17,27 @@ cargo install wasm-bindgen-cli --version 0.2.130   # must match wasm-bindgen in 
 Then, from `webapp/`:
 
 ```sh
+bun install              # wrangler, and binaryen for wasm-opt
 bun run build            # debug build into webapp/dist (about 40 MB of wasm, compiles fast)
-bun run build --release  # optimized build, the one to deploy
+bun run build --release  # cargo profile `web` + wasm-opt -Oz: about 13.5 MiB (5.4 MB gzipped)
 bun run serve            # http://localhost:8788
 ```
+
+Always go through `bun run`, which puts `wasm-opt` from node_modules on the PATH.
+
+## Deploy
+
+`wrangler.jsonc` serves `dist/` as static assets. The code lives under
+`pkg/<hash>/` and is cached for a year; `index.html` is always revalidated
+(see `_headers`). Workers allow 25 MiB per file, and the release wasm is well under that.
+
+```sh
+bun run deploy:preview   # release build, then wrangler deploy --env preview
+```
+
+The preview environment is the Worker `peepochat-web-preview`, on
+https://preview.peepochat.com (custom domain) and on its workers.dev address.
+Production (app.peepochat.com) isn't configured yet.
 
 `CARGO_TARGET_DIR` is respected, so the wasm build can share a target folder with other checkouts.
 
@@ -66,20 +83,18 @@ plus a few `/api/*` routes, deployed as two environments: production
 (app.peepochat.com) and preview (preview.peepochat.com). The secrets live in
 the Worker (`wrangler secret put`), never in the wasm.
 
-1. **Deploy.** Add `webapp/wrangler.jsonc` (static assets from `dist/`, the
-   Worker script for `/api/*`, `production` and `preview` environments with
-   their custom domains). In `.github/workflows/release.yml`, a job that runs on
+1. **Deploy.** The preview environment exists (see Deploy above). Still to do:
+   a production environment for app.peepochat.com, and the Worker script for
+   `/api/*`. In `.github/workflows/release.yml`, a job that runs on
    the same tags: `vX.Y.Z` deploys production, `vX.Y.Z-preview.N` deploys preview.
    It installs the wasm target, wasm-bindgen-cli (cached), Bun and `wasm-opt`,
    runs `bun run build --release`, then `wrangler deploy --env …` with a
    `CLOUDFLARE_API_TOKEN` secret. Serve `.wasm` with long caching under a
    versioned path; Cloudflare compresses it with brotli.
-   Size comes first: today's release wasm is 35 MB (9.8 MB gzipped). Try a
-   wasm-only profile with `opt-level = "z"`, `lto = "fat"`, `codegen-units = 1`,
-   `strip = true` and `panic = "abort"`, then `wasm-opt -Oz`. Also check what
-   pulls in the most code (`twiggy top`): TikTok's protobuf code, the
-   tree-sitter/markdown parts of gpui-component and the image decoders are
-   the likely candidates.
+   Size: the `web` profile and `wasm-opt -Oz` took the wasm from 35 MB to
+   13.5 MiB (5.4 MB gzipped). To go further, check what pulls in the most code
+   (`twiggy top`). The likely candidates are TikTok's protobuf code, the
+   tree-sitter/markdown parts of gpui-component and the image decoders.
 2. **Sign-in.**
    - Twitch: the implicit OAuth flow with a redirect back to the app
      (`/auth/twitch`), so it needs no secret and no Worker. The device-code

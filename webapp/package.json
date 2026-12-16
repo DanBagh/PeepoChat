@@ -4,6 +4,11 @@
   "type": "module",
   "scripts": {
     "build": "bun build.ts",
-    "serve": "bun serve.ts"
+    "serve": "bun serve.ts",
+    "deploy:preview": "bun build.ts --release && wrangler deploy --env preview"
+  },
+  "devDependencies": {
+    "binaryen": "^132.0.0",
+    "wrangler": "^4.174.0"
   }
 }

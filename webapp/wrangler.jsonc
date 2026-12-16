@@ -1,0 +1,21 @@
+// The browser build of PeepoChat, served as static assets (no Worker script yet).
+// Build first with `bun run build --release`, then deploy one environment:
+//   bunx wrangler deploy --env preview   → https://preview.peepochat.com
+// Production (app.peepochat.com) is added once the preview has proven itself.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "peepochat-web",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist"
+  },
+  "workers_dev": false,
+  "env": {
+    "preview": {
+      "name": "peepochat-web-preview",
+      // Also on workers.dev, to check a deploy before or without the domain.
+      "workers_dev": true,
+      "routes": [{ "pattern": "preview.peepochat.com", "custom_domain": true }]
+    }
+  }
+}
