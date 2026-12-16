@@ -168,6 +168,10 @@ fn scope_label(e: &Emote) -> String {
 
 impl Render for TooltipView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        // While a message menu is open, the tooltip of the emote under it would cover the menu.
+        if crate::ui::msg_menu::is_open() {
+            return div();
+        }
         let panel = div()
             .bg(c(pal().elevated))
             .border_1()

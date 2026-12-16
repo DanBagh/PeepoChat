@@ -27,6 +27,16 @@ thread_local! {
     static OPEN_SUB: std::cell::RefCell<Option<(String, String)>> = const { std::cell::RefCell::new(None) };
 }
 
+thread_local! {
+    /// When a message menu was last drawn; it's drawn every frame while open.
+    static LAST_DRAWN: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether a message menu is on screen (tooltips stay hidden meanwhile).
+pub fn is_open() -> bool {
+    LAST_DRAWN.with(|l| l.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(150)))
+}
+
 fn open_sub(msg: &ChatMessage) -> Option<String> {
     OPEN_SUB.with(|o| o.borrow().as_ref().filter(|(m, _)| *m == msg.id).map(|(_, s)| s.clone()))
 }
@@ -183,6 +193,7 @@ pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, viewport_w: Pixels, room
     let l = lay();
     let sep = || div().my_1().h(px(1.)).bg(c(p.border_soft));
     let mut body = div().flex().flex_col().p(px(4.)).min_w(px(200.));
+    LAST_DRAWN.with(|l| l.set(Some(std::time::Instant::now())));
     let open = open_sub(&msg);
     // Submenus open on the left when the menu (about 240px, pushed in from the window edge) plus a submenu (about 200px) won't fit on the right.
     let menu_x = f32::from(at.x).min(f32::from(viewport_w) - 248.);
