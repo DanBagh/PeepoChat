@@ -50,6 +50,7 @@ impl LinkPreview {
         let thumbnail = (kind == LinkKind::Image).then(|| url.to_string());
         let title = match kind {
             LinkKind::Page | LinkKind::Video | LinkKind::Post => None,
+            _ if vocaroo_id(url).is_some() => Some("Vocaroo recording".to_string()),
             _ => file_name(url),
         };
         Self {
@@ -67,10 +68,33 @@ impl LinkPreview {
 }
 
 /// Classify a URL without any network access.
+/// Recording id of a Vocaroo link (voca.ro/<id> or vocaroo.com/<id>).
+fn vocaroo_id(url: &str) -> Option<String> {
+    let u = url::Url::parse(url).ok()?;
+    let host = u.host_str()?.trim_start_matches("www.").to_ascii_lowercase();
+    if host != "voca.ro" && host != "vocaroo.com" {
+        return None;
+    }
+    let mut segs = u.path_segments()?.filter(|s| !s.is_empty());
+    let id = segs.next()?;
+    (segs.next().is_none() && (10..=16).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric())).then(|| id.to_string())
+}
+
+/// The URL of the audio file itself: audio sites without a file extension (Vocaroo) point to their media server, direct links stay as they are.
+pub fn media_url(url: &str) -> String {
+    match vocaroo_id(url) {
+        Some(id) => format!("https://media1.vocaroo.com/mp3/{id}"),
+        None => url.to_string(),
+    }
+}
+
 pub fn classify(url: &str) -> LinkKind {
+    if vocaroo_id(url).is_some() {
+        return LinkKind::Audio;
+    }
     let lower = url.to_ascii_lowercase();
     let path = lower.split(['?', '#']).next().unwrap_or("");
-    if [".mp3", ".ogg", ".wav", ".flac", ".m4a", ".opus"].iter().any(|e| path.ends_with(e)) {
+    if [".mp3", ".ogg", ".oga", ".wav", ".flac", ".m4a", ".aac", ".opus"].iter().any(|e| path.ends_with(e)) {
         LinkKind::Audio
     } else if [".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif"].iter().any(|e| path.ends_with(e)) {
         LinkKind::Image
@@ -406,7 +430,7 @@ async fn fetch_file(url: &str, kind: LinkKind) -> LinkPreview {
     let mut p = LinkPreview::basic(url);
     p.kind = kind;
     let resp = crate::rt::http()
-        .head(url)
+        .head(media_url(url))
         .header(reqwest::header::USER_AGENT, crate::rt::BROWSER_USER_AGENT)
         .send()
         .await;
@@ -836,6 +860,9 @@ mod tests {
     #[test]
     fn classification() {
         assert_eq!(classify("https://x.com/a/song.MP3?dl=1"), LinkKind::Audio);
+        assert_eq!(classify("https://voca.ro/1kxyWzRgrkkH"), LinkKind::Audio);
+        assert_eq!(media_url("https://vocaroo.com/1kxyWzRgrkkH"), "https://media1.vocaroo.com/mp3/1kxyWzRgrkkH");
+        assert_eq!(classify("https://vocaroo.com/upload"), LinkKind::Page);
         assert_eq!(classify("https://i.imgur.com/a.png#frag"), LinkKind::Image);
         assert_eq!(classify("https://cdn.x/clip.webm"), LinkKind::VideoFile);
         assert_eq!(classify("https://github.com/rust-lang/rust"), LinkKind::Page);

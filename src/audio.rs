@@ -189,9 +189,11 @@ fn start(url: &str) {
     crate::rt::request_redraw();
     let url = url.to_string();
     crate::rt::spawn(async move {
-        match download(&url).await {
+        // Links like voca.ro/<id> have no extension: fetch the real file.
+        let media = crate::embeds::media_url(&url);
+        match download(&media).await {
             Ok(data) => {
-                let hint = extension_hint(&url);
+                let hint = extension_hint(&media).or_else(|| (media != url).then(|| "mp3".to_string()));
                 {
                     let mut s = player().shared.lock();
                     if s.generation != generation {
