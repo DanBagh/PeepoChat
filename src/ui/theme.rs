@@ -407,8 +407,83 @@ pub fn name_color(color: Rgba) -> Rgba {
     Rgba { r: color.r * k, g: color.g * k, b: color.b * k, a: color.a }
 }
 
+/// Where custom themes live: a folder on the desktop. In the browser this is
+/// `themes/`, and each theme is a `localStorage` entry under that name (see
+/// [`files`]).
 pub fn themes_dir() -> PathBuf {
+    #[cfg(target_family = "wasm")]
+    return PathBuf::from("themes");
+    #[cfg(not(target_family = "wasm"))]
     crate::config::config_dir().join("themes")
+}
+
+/// Theme files: real files on the desktop, `localStorage` entries named by
+/// their path in the browser. Everything above works the same on both.
+pub mod files {
+    use std::path::{Path, PathBuf};
+    use std::time::SystemTime;
+
+    #[cfg(not(target_family = "wasm"))]
+    pub fn list(dir: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+        let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+        files.sort();
+        files
+    }
+
+    #[cfg(target_family = "wasm")]
+    pub fn list(dir: &Path) -> Vec<PathBuf> {
+        crate::store::list(&key(dir)).into_iter().filter(|k| k.ends_with(".json")).map(PathBuf::from).collect()
+    }
+
+    pub fn read(path: &Path) -> anyhow::Result<String> {
+        #[cfg(not(target_family = "wasm"))]
+        return Ok(std::fs::read_to_string(path)?);
+        #[cfg(target_family = "wasm")]
+        crate::store::read(&key(path)).ok_or_else(|| anyhow::anyhow!("no such theme"))
+    }
+
+    pub fn write(path: &Path, json: &str) -> anyhow::Result<()> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            return Ok(std::fs::write(path, json)?);
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            // store::write logs failures; themes report them instead.
+            let storage = web_sys::window().and_then(|w| w.local_storage().ok().flatten()).ok_or_else(|| anyhow::anyhow!("this browser has no localStorage"))?;
+            storage
+                .set_item(&format!("peepochat/{}", key(path)), json)
+                .map_err(|_| anyhow::anyhow!("the browser's storage for this site is full"))
+        }
+    }
+
+    pub fn remove(path: &Path) -> anyhow::Result<()> {
+        #[cfg(not(target_family = "wasm"))]
+        return Ok(std::fs::remove_file(path)?);
+        #[cfg(target_family = "wasm")]
+        crate::store::remove(&key(path))
+    }
+
+    /// When the file last changed, to reload it live. Nothing else edits the
+    /// browser's copies, so there it is always `None`.
+    pub fn modified(path: &Path) -> Option<SystemTime> {
+        #[cfg(not(target_family = "wasm"))]
+        return std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = path;
+            None
+        }
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn key(path: &Path) -> String {
+        path.to_string_lossy().replace('\\', "/")
+    }
 }
 
 pub struct ThemeEntry {
@@ -423,21 +498,16 @@ pub fn list() -> Vec<ThemeEntry> {
     let mut out: Vec<ThemeEntry> = vec![ThemeEntry {
         name: SYSTEM_THEME.into(),
         author: String::new(),
-        description: "Matches Windows: PeepoChat Dark or Daylight".into(),
+        description: if cfg!(target_family = "wasm") { "Matches your system: PeepoChat Dark or Daylight" } else { "Matches Windows: PeepoChat Dark or Daylight" }.into(),
         path: None,
     }];
     out.extend(builtin()
         .into_iter()
         .map(|t| ThemeEntry { name: t.name, author: t.author, description: t.description, path: None }));
-    if let Ok(dir) = std::fs::read_dir(themes_dir()) {
-        let mut files: Vec<PathBuf> =
-            dir.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
-        files.sort();
-        for path in files {
-            match load_file(&path) {
-                Ok(t) => out.push(ThemeEntry { name: t.name, author: t.author, description: t.description, path: Some(path) }),
-                Err(err) => log::warn!("theme {}: {err:#}", path.display()),
-            }
+    for path in files::list(&themes_dir()) {
+        match load_file(&path) {
+            Ok(t) => out.push(ThemeEntry { name: t.name, author: t.author, description: t.description, path: Some(path) }),
+            Err(err) => log::warn!("theme {}: {err:#}", path.display()),
         }
     }
     out
@@ -481,7 +551,7 @@ pub fn parse(json: &str) -> anyhow::Result<Theme> {
 }
 
 fn load_file(path: &Path) -> anyhow::Result<Theme> {
-    let json = std::fs::read_to_string(path)?;
+    let json = files::read(path)?;
     let mut t = parse(&json)?;
     // A custom theme's own author and description only, not the ones of the theme it builds on.
     let own: Value = serde_json::from_str(json.trim_start_matches('\u{feff}'))?;
@@ -492,7 +562,7 @@ fn load_file(path: &Path) -> anyhow::Result<Theme> {
 }
 
 fn mtime(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+    files::modified(path)
 }
 
 /// Switch to the named theme (built-in or file). Returns false if not found.
@@ -580,10 +650,8 @@ pub(crate) fn unique_name(base: &str) -> String {
 }
 
 pub(crate) fn write_theme(theme: &Theme) -> anyhow::Result<PathBuf> {
-    let dir = themes_dir();
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join(file_name_for(&theme.name));
-    std::fs::write(&path, serde_json::to_string_pretty(theme)?)?;
+    let path = themes_dir().join(file_name_for(&theme.name));
+    files::write(&path, &serde_json::to_string_pretty(theme)?)?;
     Ok(path)
 }
 

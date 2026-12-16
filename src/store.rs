@@ -14,6 +14,19 @@ pub fn write(name: &str, contents: &str) {
     }
 }
 
+/// Documents stored under `folder/` in the browser build, by their full name
+/// (`themes/dark.json`). The desktop keeps these as files and lists the folder.
+#[cfg(target_family = "wasm")]
+pub fn list(folder: &str) -> Vec<String> {
+    imp::list(folder)
+}
+
+/// Delete the document called `name`.
+#[cfg(target_family = "wasm")]
+pub fn remove(name: &str) -> anyhow::Result<()> {
+    imp::remove(name)
+}
+
 #[cfg(not(target_family = "wasm"))]
 mod imp {
     pub fn read(name: &str) -> Option<String> {
@@ -46,6 +59,25 @@ mod imp {
 
     pub fn write(name: &str, contents: &str) -> anyhow::Result<()> {
         let storage = storage().ok_or_else(|| anyhow::anyhow!("this browser has no localStorage"))?;
-        storage.set_item(&key(name), contents).map_err(|e| anyhow::anyhow!("{e:?}"))
+        // Fails when the site's storage (about 5 MB) is full.
+        storage.set_item(&key(name), contents).map_err(|_| anyhow::anyhow!("the browser's storage for this site is full"))
+    }
+
+    pub fn list(folder: &str) -> Vec<String> {
+        let Some(storage) = storage() else { return Vec::new() };
+        let prefix = key(&format!("{}/", folder.trim_end_matches('/')));
+        let len = storage.length().unwrap_or(0);
+        let mut out: Vec<String> = (0..len)
+            .filter_map(|i| storage.key(i).ok().flatten())
+            .filter(|k| k.starts_with(&prefix))
+            .map(|k| k["peepochat/".len()..].to_string())
+            .collect();
+        out.sort();
+        out
+    }
+
+    pub fn remove(name: &str) -> anyhow::Result<()> {
+        let storage = storage().ok_or_else(|| anyhow::anyhow!("this browser has no localStorage"))?;
+        storage.remove_item(&key(name)).map_err(|e| anyhow::anyhow!("{e:?}"))
     }
 }

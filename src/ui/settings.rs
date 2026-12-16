@@ -481,7 +481,7 @@ impl SettingsPanel {
                 _ => entry
                     .path
                     .as_ref()
-                    .and_then(|path| std::fs::read_to_string(path).ok())
+                    .and_then(|path| theme::files::read(path).ok())
                     .and_then(|json| theme::parse(&json).ok())
                     .map(|t| vec![t.colors.bg, t.colors.panel, t.colors.accent, t.colors.text])
                     .unwrap_or_default(),
@@ -577,30 +577,54 @@ impl SettingsPanel {
                         this.theme_note = Some((true, "Theme copied. Anyone can paste it with Paste theme.".into()));
                         cx.notify();
                     })))
-                    .child(button("theme-paste", "Paste theme", false).on_click(cx.listener(|this, _, _, cx| {
-                        let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
-                        this.theme_note = Some(match theme::import(&text) {
-                            Ok(name) => (true, format!("Imported and switched to {name}.")),
-                            Err(e) => (false, format!("The clipboard does not hold a valid theme: {e}")),
-                        });
-                        config::save();
-                        theme::sync_kit(cx);
-                        cx.refresh_windows();
+                    .child(button("theme-paste", "Paste theme", false).on_click(cx.listener(|_, _, _, cx| {
+                        // Asked for right away, while the click still counts: browsers
+                        // only hand over the clipboard during the user's own input.
+                        let read = cx.read_from_clipboard_async();
+                        cx.spawn(async move |this, cx| {
+                            let text = match read.await {
+                                Ok(item) => item.and_then(|c| c.text()).unwrap_or_default(),
+                                Err(e) => {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.theme_note = Some((false, format!("Couldn't read the clipboard: {e}")));
+                                        cx.notify();
+                                    });
+                                    return;
+                                }
+                            };
+                            let _ = this.update(cx, |this, cx| {
+                                this.theme_note = Some(match theme::import(&text) {
+                                    Ok(name) => (true, format!("Imported and switched to {name}.")),
+                                    Err(e) => (false, format!("The clipboard does not hold a valid theme: {e}")),
+                                });
+                                config::save();
+                                theme::sync_kit(cx);
+                                cx.refresh_windows();
+                            });
+                        })
+                        .detach();
                     })))
-                    .child(button("theme-folder", "Open themes folder", false).on_click(|_, _, _| {
-                        let dir = crate::ui::theme::themes_dir();
-                        let _ = std::fs::create_dir_all(&dir);
-                        crate::rt::open_path(&dir);
-                    })),
+                    // The browser keeps themes in its own storage: there is no folder to open.
+                    .when(!cfg!(target_family = "wasm"), |d| {
+                        d.child(button("theme-folder", "Open themes folder", false).on_click(|_, _, _| {
+                            let dir = crate::ui::theme::themes_dir();
+                            let _ = std::fs::create_dir_all(&dir);
+                            crate::rt::open_path(&dir);
+                        }))
+                    }),
             )
             .when_some(theme_note, |d, (ok, text)| d.child(div().text_size(px(12.)).text_color(if ok { c(p.muted) } else { c(p.danger) }).child(text)))
-            .child(note("Themes are JSON files in the themes folder covering colours, fonts and spacing; edits to a file there show up live. A theme can start with \"base\": \"Classic Compact\" and list only what it changes."))
+            .child(note(if cfg!(target_family = "wasm") {
+                "Themes cover colours, fonts and spacing. Custom themes are kept in this browser; use Copy to share to move one to another browser or the desktop app. A pasted theme can start with \"base\": \"Classic Compact\" and list only what it changes."
+            } else {
+                "Themes are JSON files in the themes folder covering colours, fonts and spacing; edits to a file there show up live. A theme can start with \"base\": \"Classic Compact\" and list only what it changes."
+            }))
             .into_any_element()
     }
 
     /// Delete a custom theme's file; if it was in use, switch to the System theme.
     fn delete_theme(&mut self, name: &str, path: &std::path::Path, cx: &mut Context<Self>) {
-        match std::fs::remove_file(path) {
+        match crate::ui::theme::files::remove(path) {
             Ok(()) => {
                 self.theme_note = Some((true, format!("Deleted {name}.")));
                 if config::config().read().settings.theme == name {
