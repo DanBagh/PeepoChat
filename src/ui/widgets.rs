@@ -68,6 +68,70 @@ pub enum TooltipContent {
     Badge(Arc<Badge>),
     Link(Arc<crate::embeds::LinkPreview>),
     Image { url: String, caption: SharedString },
+    /// A heading, rows with an icon and an optional right-aligned value, and
+    /// a faint hint line at the bottom.
+    Rich(RichTip),
+}
+
+#[derive(Clone)]
+pub enum TipIcon {
+    /// A Lucide icon name and colour.
+    Icon(&'static str, u32),
+    Platform(Platform),
+    /// A small status dot of this colour.
+    Dot(u32),
+}
+
+#[derive(Clone)]
+pub struct TipRow {
+    pub icon: Option<TipIcon>,
+    pub label: SharedString,
+    pub value: Option<SharedString>,
+    /// Drawn in the muted colour (secondary details).
+    pub muted: bool,
+}
+
+impl TipRow {
+    pub fn new(icon: Option<TipIcon>, label: impl Into<SharedString>) -> Self {
+        Self { icon, label: label.into(), value: None, muted: false }
+    }
+    pub fn value(mut self, v: impl Into<SharedString>) -> Self {
+        self.value = Some(v.into());
+        self
+    }
+    pub fn muted(mut self) -> Self {
+        self.muted = true;
+        self
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct RichTip {
+    pub title: Option<(Option<TipIcon>, SharedString)>,
+    pub rows: Vec<TipRow>,
+    pub hint: Option<SharedString>,
+}
+
+impl RichTip {
+    pub fn titled(icon: Option<TipIcon>, title: impl Into<SharedString>) -> Self {
+        Self { title: Some((icon, title.into())), ..Default::default() }
+    }
+    pub fn row(mut self, row: TipRow) -> Self {
+        self.rows.push(row);
+        self
+    }
+    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+}
+
+fn tip_icon(i: &TipIcon) -> AnyElement {
+    match i {
+        TipIcon::Icon(name, col) => icon(name, 13., *col).into_any_element(),
+        TipIcon::Platform(p) => platform_glyph(*p, 13.).into_any_element(),
+        TipIcon::Dot(col) => div().size(px(13.)).flex().items_center().justify_center().child(div().size(px(7.)).rounded_full().bg(c(*col))).into_any_element(),
+    }
 }
 
 pub struct TooltipView {
@@ -108,6 +172,32 @@ impl Render for TooltipView {
             .text_color(c(pal().text));
         match &self.content {
             TooltipContent::Text(t) => panel.max_w(px(320.)).child(t.clone()),
+            TooltipContent::Rich(tip) => {
+                let p = pal();
+                let mut col = div().flex().flex_col().gap(px(5.)).min_w(px(160.)).max_w(px(340.));
+                if let Some((ic, title)) = &tip.title {
+                    col = col.child(div().flex().items_center().gap_1p5().font_weight(FontWeight::SEMIBOLD).children(ic.as_ref().map(tip_icon)).child(title.clone()));
+                }
+                if !tip.rows.is_empty() {
+                    col = col.child(div().flex().flex_col().gap(px(3.)).children(tip.rows.iter().map(|r| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_color(c(if r.muted { p.muted } else { p.text_dim }))
+                            .child(match &r.icon {
+                                Some(i) => tip_icon(i),
+                                None => div().w(px(13.)).flex_none().into_any_element(),
+                            })
+                            .child(div().flex_1().min_w_0().child(r.label.clone()))
+                            .children(r.value.clone().map(|v| div().pl_3().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(c(p.text)).child(v)))
+                    })));
+                }
+                if let Some(h) = &tip.hint {
+                    col = col.child(div().mt(px(2.)).pt(px(5.)).border_t_1().border_color(c(p.border_soft)).text_size(px(11.)).text_color(c(p.faint)).child(h.clone()));
+                }
+                panel.child(col)
+            }
             TooltipContent::Emotes(emotes) => {
                 // Stacked preview (like the chat) followed by one line per emote.
                 let h = 84.0;
