@@ -118,8 +118,18 @@ fn row(id: &str, icon_name: &str, label: impl Into<SharedString>, danger: bool, 
         .into_any_element()
 }
 
+/// Where submenus go.
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Right,
+    Left,
+    /// No room beside the menu: the submenu replaces the menu's rows.
+    Inside,
+}
+
 /// A row that opens a submenu to its side on hover (or click), like Chatterino's Open ▸ / Copy ▸ / Moderate ▸.
-fn sub_row(msg_id: &str, id: &str, icon_name: &str, label: impl Into<SharedString>, open: bool, left: bool, items: Vec<AnyElement>) -> AnyElement {
+/// With `Side::Inside` it only marks the submenu open; the menu shows it.
+fn sub_row(msg_id: &str, id: &str, icon_name: &str, label: impl Into<SharedString>, open: bool, side: Side, items: Vec<AnyElement>) -> AnyElement {
     let p = pal();
     let l = lay();
     let (m1, m2, s1, s2) = (msg_id.to_string(), msg_id.to_string(), id.to_string(), id.to_string());
@@ -137,7 +147,8 @@ fn sub_row(msg_id: &str, id: &str, icon_name: &str, label: impl Into<SharedStrin
         .when(open, |d| d.bg(c(p.hover)))
         .hover(|s| s.bg(c(p.hover)))
         .on_hover(move |h, window, _| {
-            if *h {
+            // Swapping the whole menu on hover would jump under the pointer.
+            if *h && side != Side::Inside {
                 set_open_sub(&m1, Some(s1.clone()), window);
             }
         })
@@ -145,7 +156,8 @@ fn sub_row(msg_id: &str, id: &str, icon_name: &str, label: impl Into<SharedStrin
         .child(icon(icon_name, 13., p.muted))
         .child(div().flex_1().child(label.into()))
         .child(icon("chevron-right", 12., p.faint));
-    if open {
+    let left = side == Side::Left;
+    if open && side != Side::Inside {
         let panel = div()
             .id(SharedString::from(format!("{id}-panel")))
             .occlude()
@@ -195,11 +207,28 @@ pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, viewport_w: Pixels, room
     let mut body = div().flex().flex_col().p(px(4.)).min_w(px(200.));
     LAST_DRAWN.with(|l| l.set(Some(std::time::Instant::now())));
     let open = open_sub(&msg);
-    // Submenus open on the left when the menu (about 240px, pushed in from the window edge) plus a submenu (about 200px) won't fit on the right.
-    let menu_x = f32::from(at.x).min(f32::from(viewport_w) - 248.);
-    let left = menu_x + 240. + 210. > f32::from(viewport_w);
+    // Submenus open on the right when the menu (about 240px, pushed in from the window edge) plus a submenu (about 210px) fit,
+    // else on the left when there's room, else inside the menu.
+    let vw = f32::from(viewport_w);
+    let menu_x = f32::from(at.x).min(vw - 248.).max(8.);
+    let side = if menu_x + 240. + 210. <= vw {
+        Side::Right
+    } else if menu_x - 210. >= 0. {
+        Side::Left
+    } else {
+        Side::Inside
+    };
+    // With `Side::Inside`, the open submenu's rows, shown instead of the menu's.
+    let mut inside: Option<(String, Vec<AnyElement>)> = None;
+    let mut sub = |id: &str, icon_name: &str, label: &str, items: Vec<AnyElement>| {
+        let open = open.as_deref() == Some(id);
+        if open && side == Side::Inside {
+            inside = Some((label.to_string(), items));
+            return div().into_any_element();
+        }
+        sub_row(&msg.id, id, icon_name, label.to_string(), open, side, items)
+    };
     let mid = msg.id.clone();
-    let is_open = |id: &str| open.as_deref() == Some(id);
     // A plain row that also closes any open submenu when hovered.
     let item = |id: &str, icon_name: &str, label: String, danger: bool, act: Box<dyn Fn(&mut Window, &mut App)>| {
         plain(&mid, id, row(id, icon_name, label, danger, close.clone(), move |w, cx| act(w, cx)))
@@ -229,8 +258,8 @@ pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, viewport_w: Pixels, room
         let name = e.name.to_string();
         copies.push(row(&format!("mm-e{ei}-copy-name"), "copy", "Emote name".to_string(), false, close.clone(), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(name.clone()))));
         let (o, cpy) = (format!("mm-e{ei}-open"), format!("mm-e{ei}-copy"));
-        body = body.child(sub_row(&mid, &o, "image", "Open", is_open(&o), left, opens));
-        body = body.child(sub_row(&mid, &cpy, "copy", "Copy", is_open(&cpy), left, copies));
+        body = body.child(sub(&o, "image", "Open", opens));
+        body = body.child(sub(&cpy, "copy", "Copy", copies));
         body = body.child(div().my_1().h(px(1.)).bg(c(p.border_soft)));
     }
 
@@ -284,8 +313,28 @@ pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, viewport_w: Pixels, room
                 mods.push(row(&format!("mm-to-{secs}"), "clock", format!("Time out for {}", short_duration(secs)), false, close.clone(), act(ModAction::Timeout(secs))));
             }
             mods.push(row("mm-ban", "ban", "Ban", true, close.clone(), act(ModAction::Ban)));
-            body = body.child(sep()).child(sub_row(&mid, "mm-mod", "shield", "Moderate", is_open("mm-mod"), left, mods));
+            body = body.child(sep()).child(sub("mm-mod", "shield", "Moderate", mods));
         }
+    }
+
+    if let Some((label, items)) = inside {
+        let m = msg.id.clone();
+        let back = div()
+            .id("mm-back")
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(26.))
+            .px(px(8.))
+            .rounded(px(l.radius - 3.))
+            .cursor_pointer()
+            .text_size(px(l.ui_font_size - 0.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .hover(|s| s.bg(c(p.hover)))
+            .on_click(move |_, window, _| set_open_sub(&m, None, window))
+            .child(icon("chevron-left", 13., p.muted))
+            .child(label);
+        body = div().flex().flex_col().p(px(4.)).min_w(px(200.)).child(back).child(sep()).children(items);
     }
 
     let panel = div()
