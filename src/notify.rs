@@ -1,5 +1,18 @@
 //! Desktop notifications.
 
+/// A whisper arrived while the app wasn't in front.
+pub fn whisper(from: &str, text: &str) {
+    let summary = format!("Whisper from {from}");
+    let body = text.to_string();
+    std::thread::spawn(move || {
+        let mut n = notify_rust::Notification::new();
+        n.summary(&summary).body(&body).appname("PeepoChat");
+        if let Err(err) = n.show() {
+            log::warn!("whisper notification failed: {err}");
+        }
+    });
+}
+
 /// Tell the user a channel went live. Shown from a background thread so a slow notification service never stalls the UI.
 pub fn went_live(name: &str, platform: &str, title: &str) {
     let summary = format!("{name} is live on {platform}");

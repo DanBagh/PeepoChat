@@ -296,6 +296,26 @@ impl SettingsPanel {
         if accounts.is_empty() {
             list = list.child(card().text_size(px(12.5)).text_color(c(p.muted)).child("You're not signed in anywhere. Chats are read-only until you sign in; add an account below."));
         }
+        if crate::platforms::eventsub::missing_scopes() && config::account(Platform::Twitch).is_some() {
+            list = list.child(
+                card()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .border_color(c(p.accent))
+                    .child(platform_glyph(Platform::Twitch, 18.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("Sign in to Twitch again for whispers and AutoMod"))
+                            .child(div().text_size(px(12.)).text_color(c(p.muted)).child("Your Twitch sign-in is from before PeepoChat could show whispers and messages AutoMod holds. Signing in again adds those permissions.")),
+                    )
+                    .child(button("twitch-rescope", "Sign in again", true).on_click(cx.listener(|this, _, _, cx| this.login(Platform::Twitch, cx)))),
+            );
+        }
         for a in accounts {
             let key = (a.platform, a.user_id.clone());
             let words = self

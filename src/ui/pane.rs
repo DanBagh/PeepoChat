@@ -500,6 +500,20 @@ impl Pane {
                 }
             }
             "clear" => room.update(cx, |r, cx| r.clear_local(cx)),
+            "w" | "whisper" => {
+                let text = args.splitn(2, ' ').nth(1).unwrap_or_default().trim().to_string();
+                if first.is_empty() || text.is_empty() {
+                    need_name("/w name message", cx);
+                } else {
+                    let room = room.downgrade();
+                    cx.spawn(async move |_, cx| {
+                        if let Err(err) = crate::rt::run(crate::platforms::eventsub::send_whisper(first, text)).await {
+                            let _ = room.update(cx, |r, cx| r.note(format!("{err:#}"), cx));
+                        }
+                    })
+                    .detach();
+                }
+            }
             "search" | "find" => {
                 self.open_search(window, cx);
                 if !args.is_empty() {
@@ -1626,6 +1640,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/user name", "open someone's user card"),
     ("/search words", "search this chat (also Ctrl+F)"),
     ("/clear", "clear this chat on your screen only"),
+    ("/w name message", "whisper someone on Twitch"),
     ("/ignore name", "hide someone's messages everywhere"),
     ("/unignore name", "show them again"),
     ("/timeout name 10m", "time someone out (s, m, h, d, w; default 10m)"),

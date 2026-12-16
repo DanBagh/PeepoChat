@@ -167,6 +167,31 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
     if has_body {
         col = col.child(row);
     }
+    // A message AutoMod held: Allow / Deny until someone decides.
+    if let Some(held) = msg.id.strip_prefix("automod:") {
+        use crate::platforms::eventsub::{AutomodStatus, automod_action, automod_status};
+        let p = pal();
+        let status = automod_status(held).unwrap_or(AutomodStatus::Expired);
+        let mut actions = div().flex().items_center().gap_2().pt_1();
+        match status {
+            AutomodStatus::Pending => {
+                let (a, d) = (held.to_string(), held.to_string());
+                actions = actions
+                    .child(crate::ui::widgets::button(("automod-allow", ix), "Allow", true).on_click(move |_, _, _| automod_action(a.clone(), true)))
+                    .child(crate::ui::widgets::button(("automod-deny", ix), "Deny", false).on_click(move |_, _, _| automod_action(d.clone(), false)));
+            }
+            other => {
+                let (text, color) = match other {
+                    AutomodStatus::Allowed => ("Allowed: it was posted in chat", p.success),
+                    AutomodStatus::Denied => ("Denied: nobody else saw it", p.danger),
+                    AutomodStatus::Working => ("Sending…", p.muted),
+                    _ => ("Expired: nobody decided in time", p.muted),
+                };
+                actions = actions.child(div().text_size(px(fs * 0.85)).text_color(c(color)).child(text));
+            }
+        }
+        col = col.child(actions);
+    }
 
     let plain = msg.plain_text.clone();
     let reply_target = msg.clone();

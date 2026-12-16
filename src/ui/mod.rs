@@ -158,6 +158,22 @@ impl Workspace {
                 if !due.is_empty() {
                     last_frame = Instant::now();
                 }
+                // Whispers and AutoMod from Twitch, and which channels to watch for AutoMod.
+                let events = crate::platforms::eventsub::drain();
+                if !events.is_empty() || tick % 500 == 0 {
+                    let res = this.update(cx, |this, cx| {
+                        if tick % 500 == 0 {
+                            let ids = this.rooms.iter().flat_map(|r| r.read(cx).channels.iter().filter(|c| c.key.platform == Platform::Twitch).map(|c| c.key.id.clone()).collect::<Vec<_>>()).collect();
+                            crate::platforms::eventsub::set_channels(ids);
+                        }
+                        if !events.is_empty() {
+                            this.handle_eventsub(events, cx);
+                        }
+                    });
+                    if res.is_err() {
+                        break;
+                    }
+                }
                 let reload = tick % 100 == 0 && theme::poll_reload();
                 if !due.is_empty() || reload {
                     let res = this.update(cx, |_, cx| {
@@ -177,6 +193,7 @@ impl Workspace {
         });
 
         crate::rt::spawn(crate::emotes::load_globals());
+        crate::platforms::eventsub::restart();
 
         // Follow the OS light/dark setting when the theme is "System".
         let appearance_dark = |w: &Window| matches!(w.appearance(), gpui_kit::WindowAppearance::Dark | gpui_kit::WindowAppearance::VibrantDark);
@@ -340,6 +357,63 @@ impl Workspace {
         self.focused = self.focused.min(self.panes.len() - 1);
         self.sync_active(cx);
         self.persist(cx);
+    }
+
+    /// Put whispers in the chat you're looking at, and held AutoMod messages in their channel's chat.
+    fn handle_eventsub(&mut self, events: Vec<crate::platforms::eventsub::Event>, cx: &mut Context<Self>) {
+        use crate::model::{Author, ChannelKey, ChatMessage, MessageKind, Segment, rgba_u32};
+        use crate::platforms::eventsub::Event;
+        let message = |key: ChannelKey, id: String, author: Author, text: String, header: String, accent: u32, mention: bool| ChatMessage {
+            id,
+            channel: key,
+            received_at: chrono::Local::now(),
+            author: Some(author),
+            segments: vec![Segment::Text(text.clone().into())],
+            kind: MessageKind::Event { accent: rgba_u32(accent) },
+            reply: None,
+            system_text: Some(header.into()),
+            mentions_me: mention,
+            plain_text: text,
+            deleted: std::sync::atomic::AtomicBool::new(false),
+            historical: false,
+        };
+        let author = |id: String, login: String, name: String| Author {
+            platform: Platform::Twitch,
+            id,
+            display_name: if name.is_empty() { login.clone().into() } else { name.into() },
+            login,
+            color: None,
+            badges: Vec::new(),
+            paint: None,
+        };
+        for ev in events {
+            match ev {
+                Event::Whisper { incoming, other_id, other_login, other_name, text } => {
+                    let shown = if other_name.is_empty() { other_login.clone() } else { other_name.clone() };
+                    let room = self.panes.get(self.focused).and_then(|(p, _)| p.read(cx).room.clone()).or_else(|| self.rooms.first().cloned());
+                    let Some(room) = room else { continue };
+                    let Some(key) = room.read(cx).channels.iter().find(|c| c.key.platform == Platform::Twitch).or(room.read(cx).channels.first()).map(|c| c.key.clone()) else { continue };
+                    let (who, header) = if incoming {
+                        (author(other_id, other_login.clone(), other_name), format!("Whisper · reply with /w {other_login}"))
+                    } else {
+                        let me = config::account(Platform::Twitch);
+                        (author(me.as_ref().map(|a| a.user_id.clone()).unwrap_or_default(), me.as_ref().map(|a| a.login.clone()).unwrap_or_default(), me.map(|a| a.display_name).unwrap_or_default()), format!("Whisper to {shown}"))
+                    };
+                    let msg = message(key, String::new(), who, text.clone(), header, 0xA970FFFF, incoming);
+                    room.update(cx, |r, cx| r.push_local(msg, cx));
+                    if incoming && !WINDOW_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) && !crate::streamer::active() {
+                        crate::notify::whisper(&shown, &text);
+                    }
+                }
+                Event::AutomodHold { broadcaster_id, message_id, user_id, user_login, user_name, text, reason } => {
+                    let key = ChannelKey::new(Platform::Twitch, broadcaster_id);
+                    let Some(room) = self.rooms.iter().find(|r| r.read(cx).channels.iter().any(|c| c.key == key)).cloned() else { continue };
+                    let msg = message(key, format!("automod:{message_id}"), author(user_id, user_login, user_name), text, format!("AutoMod held this message for {reason}. Only moderators can see it."), 0xF5A524FF, false);
+                    room.update(cx, |r, cx| r.push_local(msg, cx));
+                }
+                Event::AutomodUpdate { .. } => cx.refresh_windows(),
+            }
+        }
     }
 
     /// Open a chat in a window of its own (or bring that window forward).
@@ -968,6 +1042,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 let sub = cx.subscribe(&panel, |this, _, ev: &SettingsEvent, cx| match ev {
                     SettingsEvent::AccountsChanged => {
+                        crate::platforms::eventsub::restart();
                         for room in this.rooms.clone() {
                             room.update(cx, |r, cx| r.reconnect(cx));
                         }
@@ -2137,6 +2212,7 @@ fn toggle_live_only(cx: &mut Context<Workspace>) {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        WINDOW_ACTIVE.store(window.is_window_active(), std::sync::atomic::Ordering::Relaxed);
         crate::images::set_animations_enabled(config::config().read().settings.animate_emotes);
         let p = pal();
         let l = lay();
@@ -2510,3 +2586,6 @@ impl Render for Popout {
             .child(div().flex().flex_1().min_h_0().child(self.pane.clone()))
     }
 }
+
+/// Whether the main window has focus (whisper notifications only show when it doesn't).
+static WINDOW_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
