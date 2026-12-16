@@ -781,6 +781,26 @@ pub async fn history(channel: &ChannelState) -> anyhow::Result<Vec<Arc<ChatMessa
     Ok(parse_history(channel, lines))
 }
 
+/// Up to `limit` messages sent before `before`, oldest first, from logs.ivr.fi (for scrolling back past the loaded history). Empty when the channel isn't logged or nothing older is left.
+pub async fn history_before(channel: &ChannelState, before: chrono::DateTime<Local>, limit: usize) -> anyhow::Result<Vec<Arc<ChatMessage>>> {
+    let login = channel.info.read().login.to_lowercase();
+    let to = before.with_timezone(&chrono::Utc) - chrono::Duration::milliseconds(1);
+    // Look back up to 30 days; quiet channels can have long gaps.
+    let from = to - chrono::Duration::days(30);
+    let fmt = |t: chrono::DateTime<chrono::Utc>| t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    let url = format!("https://logs.ivr.fi/channel/{login}?from={}&to={}&raw&limit={limit}&reverse", fmt(from), fmt(to));
+    let resp = crate::rt::http().get(url).send().await?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND || resp.status() == reqwest::StatusCode::FORBIDDEN {
+        return Ok(Vec::new());
+    }
+    let text = resp.error_for_status()?.text().await?;
+    // Newest first from the service; the chat wants oldest first.
+    let mut out = parse_history(channel, text.lines());
+    out.retain(|m| m.received_at < before);
+    out.sort_by_key(|m| m.received_at);
+    Ok(out)
+}
+
 /// Months of logs.ivr.fi logs for one chatter in a channel, newest first.
 pub async fn user_log_months(channel: &ChannelState, user_login: &str) -> anyhow::Result<Vec<(u32, u32)>> {
     let login = channel.info.read().login.to_lowercase();

@@ -27,6 +27,8 @@ pub struct Room {
     pub is_active: bool,
     /// Platform used for sending (must be one of the room's platforms).
     pub send_platform: Option<Platform>,
+    /// Paging back through older messages.
+    older: OlderHistory,
     /// Channels whose live status has been reported at least once.
     live_known: std::collections::HashSet<ChannelKey>,
     pub reply_to: Option<Arc<ChatMessage>>,
@@ -102,6 +104,7 @@ impl Room {
             is_active: false,
             send_platform: None,
             live_known: Default::default(),
+            older: OlderHistory::default(),
             reply_to: None,
             pending_insert: None,
             pending_thread: None,
@@ -115,6 +118,13 @@ impl Room {
             _tasks: vec![recv, live],
         };
         room.list.set_follow_mode(gpui_kit::FollowMode::Tail);
+        // Scrolling to the top loads older messages.
+        let weak = cx.entity().downgrade();
+        room.list.set_scroll_handler(move |ev, _, cx| {
+            if ev.visible_range.start <= 3 && ev.is_scrolled && !ev.is_following_tail {
+                let _ = weak.update(cx, |r, cx| r.load_older(cx));
+            }
+        });
         for info in saved.channels {
             room.add_channel(info, cx);
         }
@@ -235,6 +245,74 @@ impl Room {
     }
 
     /// Clear the messages shown here (nothing is deleted on the platform).
+    /// Load a page of messages from before the oldest one shown (Twitch channels, from logs.ivr.fi). Other platforms have no history to page through.
+    pub fn load_older(&mut self, cx: &mut Context<Self>) {
+        if self.older.loading || self.messages.is_empty() {
+            return;
+        }
+        let channels: Vec<Arc<ChannelState>> = self.channels.iter().filter(|c| c.key.platform == Platform::Twitch && !self.older.done.contains(&c.key)).cloned().collect();
+        if channels.is_empty() {
+            if !self.older.noted {
+                self.older.noted = true;
+                let first = self.messages.front().map(|m| m.channel.clone());
+                if let Some(key) = first {
+                    let msg = Arc::new(ChatMessage::system(key, "Start of the loaded chat. Older messages are only available for logged Twitch channels."));
+                    self.messages.push_front(msg);
+                    self.list.splice(0..0, 1);
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        let before = self.messages.front().map(|m| m.received_at).unwrap_or_else(chrono::Local::now);
+        self.older.loading = true;
+        cx.spawn(async move |this, cx| {
+            let mut pages = Vec::new();
+            for ch in channels {
+                let key = ch.key.clone();
+                let res = crate::rt::run(async move { platforms::twitch::history_before(&ch, before, 150).await }).await;
+                pages.push((key, res));
+            }
+            let _ = this.update(cx, |room, cx| {
+                room.older.loading = false;
+                let mut older: Vec<Arc<ChatMessage>> = Vec::new();
+                for (key, res) in pages {
+                    match res {
+                        Ok(msgs) if !msgs.is_empty() => older.extend(msgs),
+                        Ok(_) => {
+                            room.older.done.insert(key);
+                        }
+                        Err(err) => {
+                            log::warn!("older history for {}: {err:#}", key.id);
+                            room.older.done.insert(key);
+                        }
+                    }
+                }
+                room.prepend(older, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Put older messages above the ones shown, keeping the scroll position.
+    fn prepend(&mut self, mut older: Vec<Arc<ChatMessage>>, cx: &mut Context<Self>) {
+        let front = self.messages.front().map(|m| m.received_at);
+        let seen: std::collections::HashSet<&str> = self.messages.iter().filter(|m| !m.id.is_empty()).map(|m| m.id.as_str()).collect();
+        older.retain(|m| front.is_none_or(|f| m.received_at <= f) && (m.id.is_empty() || !seen.contains(m.id.as_str())) && !crate::highlights::ignored(m));
+        older.sort_by_key(|m| m.received_at);
+        let n = older.len();
+        if n == 0 {
+            // Nothing new on this page (all duplicates): the next scroll tries further back.
+            cx.notify();
+            return;
+        }
+        for m in older.into_iter().rev() {
+            self.messages.push_front(m);
+        }
+        self.list.splice(0..0, n);
+        cx.notify();
+    }
+
     pub fn clear_local(&mut self, cx: &mut Context<Self>) {
         self.messages.clear();
         self.list.reset(0);
@@ -365,7 +443,11 @@ impl Room {
         let len = self.messages.len();
         self.messages.push_back(msg);
         self.list.splice(len..len, 1);
-        let max = config::config().read().settings.max_messages.max(100);
+        let mut max = config::config().read().settings.max_messages.max(100);
+        // While you're scrolled up reading older messages, don't pull them out from under you.
+        if !self.list.is_following_tail() {
+            max *= 5;
+        }
         if self.messages.len() > max {
             // Trim in chunks so the list isn't spliced on every message.
             let n = (self.messages.len() - max).max(max / 10).min(self.messages.len());
@@ -607,4 +689,13 @@ impl Room {
             .cloned()
             .collect()
     }
+}
+
+#[derive(Default)]
+struct OlderHistory {
+    loading: bool,
+    /// Channels with nothing older to load.
+    done: std::collections::HashSet<ChannelKey>,
+    /// The "start of the loaded chat" note was added.
+    noted: bool,
 }
