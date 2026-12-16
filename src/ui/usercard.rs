@@ -352,6 +352,7 @@ impl UserCard {
             Platform::Twitch => format!("https://twitch.tv/{}", author.login),
             Platform::Kick => format!("https://kick.com/{}", author.login),
             Platform::YouTube => format!("https://youtube.com/channel/{}", author.id),
+            Platform::TikTok => format!("https://www.tiktok.com/@{}", author.login),
         };
         let room = self.room.clone();
         let mention = format!("@{} ", author.display_name);

@@ -9,6 +9,7 @@ const BRAND: &[(&str, &[u8])] = &[
     ("brand/twitch.svg", include_bytes!("../assets/brand/twitch.svg")),
     ("brand/kick.svg", include_bytes!("../assets/brand/kick.svg")),
     ("brand/youtube.svg", include_bytes!("../assets/brand/youtube.svg")),
+    ("brand/tiktok.svg", include_bytes!("../assets/brand/tiktok.svg")),
     // The PeepoChat emote, used as the app logo.
     ("logo.png", include_bytes!("../assets/logo.png")),
 ];

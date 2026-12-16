@@ -19,16 +19,23 @@ pub enum Platform {
     Twitch,
     Kick,
     YouTube,
+    TikTok,
 }
 
 impl Platform {
-    pub const ALL: [Platform; 3] = [Platform::Twitch, Platform::Kick, Platform::YouTube];
+    pub const ALL: [Platform; 4] = [Platform::Twitch, Platform::Kick, Platform::YouTube, Platform::TikTok];
+
+    /// Chat can be read but not written (no sending, accounts or moderation).
+    pub fn read_only(self) -> bool {
+        self == Platform::TikTok
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Platform::Twitch => "Twitch",
             Platform::Kick => "Kick",
             Platform::YouTube => "YouTube",
+            Platform::TikTok => "TikTok",
         }
     }
 
@@ -38,6 +45,7 @@ impl Platform {
             Platform::Twitch => rgba_u32(0x9146FFFF),
             Platform::Kick => rgba_u32(0x53FC18FF),
             Platform::YouTube => rgba_u32(0xFF0033FF),
+            Platform::TikTok => rgba_u32(0xFE2C55FF),
         }
     }
 
@@ -47,6 +55,7 @@ impl Platform {
             Platform::Twitch => "twitch",
             Platform::Kick => "kick",
             Platform::YouTube => "youtube",
+            Platform::TikTok => "tiktok",
         }
     }
 
@@ -56,6 +65,7 @@ impl Platform {
             Platform::Twitch => "TWITCH",
             Platform::Kick => "KICK",
             Platform::YouTube => "YOUTUBE",
+            Platform::TikTok => "TIKTOK",
         }
     }
 
@@ -132,6 +142,7 @@ impl ChannelInfo {
                     format!("https://youtube.com/channel/{}", self.id)
                 }
             }
+            Platform::TikTok => format!("https://www.tiktok.com/@{}/live", self.login),
         }
     }
 }
@@ -158,6 +169,7 @@ pub enum EmoteProvider {
     Bttv,
     Ffz,
     YouTube,
+    TikTok,
 }
 
 impl EmoteProvider {
@@ -169,6 +181,7 @@ impl EmoteProvider {
             EmoteProvider::Bttv => "BetterTTV",
             EmoteProvider::Ffz => "FrankerFaceZ",
             EmoteProvider::YouTube => "YouTube",
+            EmoteProvider::TikTok => "TikTok",
         }
     }
 }

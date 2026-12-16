@@ -42,6 +42,7 @@ pub async fn login(
         Platform::Twitch => twitch_login(on_prompt).await,
         Platform::Kick => kick_login().await,
         Platform::YouTube => google_login().await,
+        Platform::TikTok => anyhow::bail!("TikTok chat is read-only; there is nothing to sign in to"),
     }
 }
 
@@ -55,7 +56,7 @@ pub fn store(account: Account) {
 pub async fn refresh(account: Account) -> anyhow::Result<Account> {
     match account.platform {
         Platform::Twitch => twitch_refresh(account).await,
-        Platform::Kick | Platform::YouTube => {
+        Platform::Kick | Platform::YouTube | Platform::TikTok => {
             let still_valid = account.expires_at.is_some_and(|e| e > now() + 120);
             if still_valid || account.expires_at.is_none() && account.refresh_token.is_none() {
                 return Ok(account);
@@ -254,7 +255,7 @@ async fn oauth_refresh(mut account: Account) -> anyhow::Result<Account> {
     let (url, id, secret) = match account.platform {
         Platform::Kick => ("https://id.kick.com/oauth/token", creds.kick_client_id, creds.kick_client_secret),
         Platform::YouTube => ("https://oauth2.googleapis.com/token", creds.google_client_id, creds.google_client_secret),
-        Platform::Twitch => unreachable!(),
+        Platform::Twitch | Platform::TikTok => unreachable!(),
     };
     if id.is_empty() {
         bail!("No {} client id configured; cannot refresh the session", account.platform.label());

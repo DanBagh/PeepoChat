@@ -159,6 +159,10 @@ pub async fn load_globals() {
 /// updates. Errors are logged, never fatal.
 pub async fn load_channel(channel: Arc<ChannelState>, tx: futures::channel::mpsc::UnboundedSender<ChatEvent>) {
     let platform = channel.key.platform;
+    // 7TV/BTTV/FFZ don't know TikTok channels; global emotes still apply.
+    if platform == Platform::TikTok {
+        return;
+    }
     let seventv_fut = seventv::load_channel(channel.clone());
     let bttv_fut = async {
         if platform == Platform::Twitch { bttv::load_channel(channel.clone()).await } else { Ok(()) }
@@ -170,7 +174,7 @@ pub async fn load_channel(channel: Arc<ChannelState>, tx: futures::channel::mpsc
         match platform {
             Platform::Twitch => twitch::load_channel_badges(channel.clone()).await,
             Platform::Kick => crate::platforms::kick::load_emotes(channel.clone()).await,
-            Platform::YouTube => Ok(()),
+            Platform::YouTube | Platform::TikTok => Ok(()),
         }
     };
     let (a, b, c, d) = futures::join!(seventv_fut, bttv_fut, ffz_fut, badges_fut);

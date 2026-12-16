@@ -27,6 +27,7 @@ chrono = { version = "0.4", features = ["serde"] }
 bytes = "1"
 base64 = "0.22"
 sha2 = "0.10"
+flate2 = "1"
 
 [build-dependencies]
 winresource = "0.1"

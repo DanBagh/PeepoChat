@@ -132,6 +132,11 @@ impl Room {
         p
     }
 
+    /// Platforms in this room that can be chatted on (not read-only ones like TikTok).
+    pub fn send_platforms(&self) -> Vec<Platform> {
+        self.platforms().into_iter().filter(|p| !p.read_only()).collect()
+    }
+
     pub fn channel(&self, key: &ChannelKey) -> Option<&Arc<ChannelState>> {
         self.channels.iter().find(|c| &c.key == key)
     }
@@ -234,7 +239,7 @@ impl Room {
     /// Choose a sensible default send platform: keep the current one if still
     /// valid, else the first platform in the room we're logged into.
     pub fn pick_send_platform(&mut self) {
-        let platforms = self.platforms();
+        let platforms = self.send_platforms();
         if let Some(p) = self.send_platform {
             if platforms.contains(&p) && config::account(p).is_some() {
                 return;
