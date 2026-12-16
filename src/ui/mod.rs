@@ -902,7 +902,7 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_1p5()
-                    .child(div().size(px(7.)).rounded_full().bg(c(p.accent)))
+                    .child(gpui_kit::img("logo.png").size(px(18.)).flex_none())
                     .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c(p.muted)).child("PeepoChat")),
             )
             .child(
@@ -1591,10 +1591,7 @@ impl Workspace {
                     );
                 }
 
-                // Channels found on other platforms, offered for merging.
-                if room.detecting || !room.suggestions.is_empty() {
-                    body = body.child(sep()).child(heading("ALSO STREAMS ON".into()));
-                }
+                // Same section: channels found on other platforms, offered for merging, then a manual merge.
                 for (si, cand) in room.suggestions.iter().enumerate() {
                     let info = cand.info.clone();
                     let linked = cand.source == crate::sister::SisterSource::SevenTvLinked;
@@ -1603,9 +1600,11 @@ impl Workspace {
                         row(format!("rm-sug-{si}").into())
                             .child(platform_glyph(info.platform, 14.))
                             .child(div().flex_1().min_w_0().truncate().child(info.display_name.clone()))
+                            .opacity(0.8)
+                            .hover(|s| s.opacity(1.))
                             .child(div().text_size(px(10.5)).text_color(c(if linked { p.success } else { p.warning })).child(if linked { "7TV linked" } else { "same name" }))
-                            .child(icon("merge", 13., p.accent))
-                            .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text("Merge into this chat".into()), cx))
+                            .child(icon("plus", 13., p.accent))
+                            .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(if linked { "Also streams here (linked on 7TV). Click to merge into this chat".into() } else { "A channel with the same name. Click to merge into this chat".into() }), cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 close(this);
                                 let info = info.clone();
@@ -1619,6 +1618,11 @@ impl Workspace {
                         div().flex().items_center().gap_2().px(px(8.)).h(px(26.)).text_size(px(11.5)).text_color(c(p.faint)).child(icon("loader-circle", 12., p.faint)).child("Searching other platforms…"),
                     );
                 }
+                let weak2 = weak.clone();
+                body = body.child(row("rm-merge".into()).child(icon("combine", 14., p.muted)).child("Merge another channel…").on_click(cx.listener(move |this, _, window, cx| {
+                    close(this);
+                    this.open_add_dialog(Some(weak2.clone()), window, cx);
+                })));
                 // Folder: move to one, start one, or take it out.
                 let folders = config::config().read().folders.clone();
                 let current = room.folder.clone();
@@ -1644,15 +1648,7 @@ impl Workspace {
                         },
                     )));
                 }
-                let weak2 = weak.clone();
                 body = body
-                    .child(sep())
-                    .child(row("rm-merge".into()).child(icon("combine", 14., p.muted)).child("Merge another channel…").on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            close(this);
-                            this.open_add_dialog(Some(weak2.clone()), window, cx);
-                        },
-                    )))
                     .child(sep())
                     .child(
                         row("rm-remove".into())
@@ -1866,6 +1862,7 @@ impl Workspace {
             .gap_4()
             .p_4()
             .bg(c(p.bg))
+            .child(gpui_kit::img("logo.png").size(px(72.)))
             .child(div().text_size(px(22.)).font_weight(FontWeight::BOLD).text_color(c(p.text)).child("PeepoChat"))
             .child(
                 div()
