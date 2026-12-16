@@ -385,6 +385,8 @@ pub struct ReplyRef {
     pub author: SharedString,
     pub text: SharedString,
     pub parent_id: Option<String>,
+    /// First message of the thread, when the platform says (Twitch).
+    pub thread_id: Option<String>,
 }
 
 #[derive(Debug)]

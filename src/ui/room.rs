@@ -33,6 +33,8 @@ pub struct Room {
     /// Text to add to the message box of the pane showing this room (e.g. a
     /// mention from a user card window).
     pub pending_insert: Option<String>,
+    /// A reply line was clicked: the pane showing this room opens its thread.
+    pub pending_thread: Option<Arc<ChatMessage>>,
     /// Message jumped to from the Mentions page, highlighted for a moment.
     pub flash: Option<(Arc<ChatMessage>, std::time::Instant)>,
     flash_task: Option<Task<()>>,
@@ -102,6 +104,7 @@ impl Room {
             live_known: Default::default(),
             reply_to: None,
             pending_insert: None,
+            pending_thread: None,
             flash: None,
             flash_task: None,
             suggestions: Vec::new(),
@@ -403,12 +406,12 @@ impl Room {
     /// message is older than anything still loaded.
     /// Messages matching a search, oldest first. Words must all appear
     /// (case-insensitive); `from:name`, `has:link`, `has:emote`,
-    /// `is:mention` and `is:first` narrow it further.
+    /// `is:mention`, `is:first` and `is:reply` narrow it further.
     pub fn search(&self, query: &str) -> Vec<Arc<ChatMessage>> {
         use crate::model::Segment;
         let mut words: Vec<String> = Vec::new();
         let mut from: Vec<String> = Vec::new();
-        let (mut link, mut emote, mut mention, mut first) = (false, false, false, false);
+        let (mut link, mut emote, mut mention, mut first, mut reply) = (false, false, false, false, false);
         for w in query.split_whitespace() {
             let lw = w.to_lowercase();
             match lw.split_once(':') {
@@ -417,10 +420,11 @@ impl Room {
                 Some(("has", "emote")) => emote = true,
                 Some(("is", "mention")) => mention = true,
                 Some(("is", "first")) => first = true,
+                Some(("is", "reply")) => reply = true,
                 _ => words.push(lw),
             }
         }
-        if words.is_empty() && from.is_empty() && !(link || emote || mention || first) {
+        if words.is_empty() && from.is_empty() && !(link || emote || mention || first || reply) {
             return Vec::new();
         }
         self.messages
@@ -436,7 +440,7 @@ impl Room {
                 if emote && !m.segments.iter().any(|s| matches!(s, Segment::Emote { .. })) {
                     return false;
                 }
-                if (mention && !m.mentions_me) || (first && !matches!(m.kind, crate::model::MessageKind::FirstMessage)) {
+                if (mention && !m.mentions_me) || (first && !matches!(m.kind, crate::model::MessageKind::FirstMessage)) || (reply && m.reply.is_none()) {
                     return false;
                 }
                 let text = m.plain_text.to_lowercase();
@@ -497,6 +501,27 @@ impl Room {
             badges: Vec::new(),
             paint: None,
         })
+    }
+
+    /// The thread a message belongs to: its first message's id, and every loaded message in it, oldest first.
+    pub fn thread(&self, of: &ChatMessage) -> (String, Vec<Arc<ChatMessage>>) {
+        let root = of.reply.as_ref().and_then(|r| r.thread_id.clone().or_else(|| r.parent_id.clone())).unwrap_or_else(|| of.id.clone());
+        (root.clone(), self.thread_by_root(&root))
+    }
+
+    pub fn thread_by_root(&self, root: &str) -> Vec<Arc<ChatMessage>> {
+        let mut ids: std::collections::HashSet<String> = std::collections::HashSet::from([root.to_string()]);
+        let mut out = Vec::new();
+        for m in &self.messages {
+            let linked = m.reply.as_ref().is_some_and(|r| r.thread_id.as_ref().is_some_and(|t| ids.contains(t)) || r.parent_id.as_ref().is_some_and(|p| ids.contains(p)));
+            if linked || ids.contains(&m.id) {
+                if !m.id.is_empty() {
+                    ids.insert(m.id.clone());
+                }
+                out.push(m.clone());
+            }
+        }
+        out
     }
 
     /// A grey note in this chat (command output and errors).

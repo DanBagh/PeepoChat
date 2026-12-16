@@ -135,8 +135,20 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
     // --- container with reply header / event header -------------------------
     let mut col = div().flex().flex_col().gap(px(1.)).w_full();
     if let Some(reply) = &msg.reply {
+        let (room, m) = (ctx.room.clone(), msg.clone());
         col = col.child(
             div()
+                .id(("reply-head", ix))
+                .cursor_pointer()
+                .hover(|s| s.text_color(c(pal().text_dim)))
+                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Show the whole conversation".into()), cx))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    let _ = room.update(cx, |r, cx| {
+                        r.pending_thread = Some(m.clone());
+                        cx.notify();
+                    });
+                })
                 .flex()
                 .items_center()
                 .gap_1()

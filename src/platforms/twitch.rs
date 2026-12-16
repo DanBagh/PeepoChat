@@ -528,6 +528,7 @@ pub fn handle_message(channel: &ChannelState, msg: &IrcMessage, my_logins: &[Str
                     author: SharedString::from(parent_display.to_string()),
                     text: SharedString::from(msg.tag("reply-parent-msg-body").unwrap_or("").to_string()),
                     parent_id: Some(pid.to_string()),
+                    thread_id: msg.tag("reply-thread-parent-msg-id").map(str::to_string),
                 }
             });
 

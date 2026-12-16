@@ -957,7 +957,7 @@ impl Pane {
             return;
         }
         if self.search.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search this chat · from:name has:link has:emote is:mention"));
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search this chat · from:name has:link has:emote is:mention is:reply"));
             let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => {
                     if let Some(s) = &mut this.search {
@@ -973,7 +973,12 @@ impl Pane {
                 }
                 _ => {}
             });
-            self.search = Some(ChatSearch { input, results: Rc::new(Vec::new()), list: ListState::new(0, ListAlignment::Bottom, px(400.)), seen: usize::MAX, _sub: sub });
+            self.search = Some(ChatSearch { input, results: Rc::new(Vec::new()), list: ListState::new(0, ListAlignment::Bottom, px(400.)), seen: usize::MAX, thread: None, _sub: sub });
+        }
+        if let Some(s) = &mut self.search {
+            if s.thread.take().is_some() {
+                s.seen = usize::MAX;
+            }
         }
         if let Some(s) = &self.search {
             s.input.update(cx, |i, cx| gpui_kit::Focusable::focus_handle(i, cx).focus(window, cx));
@@ -988,6 +993,20 @@ impl Pane {
             s.input.update(cx, |i, cx| i.set_value(q.to_string(), window, cx));
             self.search.as_mut().unwrap().seen = usize::MAX;
         }
+        cx.notify();
+    }
+
+    /// Show the conversation `msg` is part of in place of the chat.
+    fn open_thread(&mut self, msg: std::sync::Arc<crate::model::ChatMessage>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(room) = self.room.clone() else { return };
+        let (root, _) = room.read(cx).thread(&msg);
+        let with = msg.reply.as_ref().map(|r| r.author.to_string()).or_else(|| msg.author.as_ref().map(|a| a.display_name.to_string())).unwrap_or_default();
+        self.open_search(window, cx);
+        if let Some(s) = &mut self.search {
+            s.thread = Some((root, format!("Conversation with @{with}").into()));
+            s.seen = usize::MAX;
+        }
+        self.focus_composer(window, cx);
         cx.notify();
     }
 
@@ -1017,8 +1036,10 @@ impl Pane {
             return;
         }
         s.seen = stamp;
-        let query = s.input.read(cx).value().to_string();
-        let results = room.search(&query);
+        let results = match &s.thread {
+            Some((root, _)) => room.thread_by_root(root),
+            None => room.search(&s.input.read(cx).value()),
+        };
         let follow = s.list.logical_scroll_top().item_ix + 30 >= s.results.len();
         s.results = Rc::new(results);
         s.list.reset(s.results.len());
@@ -1031,9 +1052,29 @@ impl Pane {
         self.refresh_search(cx);
         let s = self.search.as_ref()?;
         let p = pal();
-        let query_empty = s.input.read(cx).value().trim().is_empty();
+        let thread = s.thread.as_ref().map(|t| t.1.clone());
+        let query_empty = thread.is_none() && s.input.read(cx).value().trim().is_empty();
         let n = s.results.len();
-        let bar = div()
+        let bar = if let Some(title) = thread.clone() {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .border_b_1()
+                .border_color(c(p.border_soft))
+                .bg(c(p.panel))
+                .child(icon("messages-square", 14., p.muted))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(div().flex_none().text_size(px(11.5)).text_color(c(p.muted)).child(if n == 1 { "1 message".to_string() } else { format!("{n} messages") }))
+                .child(icon_button("thread-close", "x", 14.).tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Back to the chat (Esc)".into()), cx)).on_click(cx.listener(|this, _, window, cx| {
+                    this.close_search(cx);
+                    this.focus_composer(window, cx);
+                })))
+        } else {
+            div()
             .flex()
             .flex_none()
             .items_center()
@@ -1061,7 +1102,8 @@ impl Pane {
             .child(icon_button("search-close", "x", 14.).tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Close search (Esc)".into()), cx)).on_click(cx.listener(|this, _, window, cx| {
                 this.close_search(cx);
                 this.focus_composer(window, cx);
-            })));
+            })))
+        };
         if query_empty {
             return Some((bar.into_any_element(), None));
         }
@@ -1072,7 +1114,7 @@ impl Pane {
         let chat_font: SharedString = th().fonts.chat.clone().into();
         let me = cx.entity().downgrade();
         let body = if results.is_empty() {
-            div().flex_1().flex().items_center().justify_center().text_color(c(p.muted)).text_size(px(13.)).child("No messages match. Searches what's loaded in this chat.").into_any_element()
+            div().flex_1().flex().items_center().justify_center().text_color(c(p.muted)).text_size(px(13.)).child(if thread.is_some() { "The start of this conversation is no longer loaded." } else { "No messages match. Searches what's loaded in this chat." }).into_any_element()
         } else {
             list(s.list.clone(), move |ix, _, _| {
                 let Some(msg) = results.get(ix).cloned() else { return div().into_any_element() };
@@ -1092,7 +1134,7 @@ impl Pane {
             .into_any_element()
         };
         let panel = div().id("search-results").flex_1().min_h_0().flex().flex_col().bg(c(p.bg)).child(body).child(
-            div().flex_none().px_3().py_1().border_t_1().border_color(c(p.border_soft)).text_size(px(11.)).text_color(c(p.faint)).child("Click a message to see it in the chat · Enter jumps to the newest · Esc closes"),
+            div().flex_none().px_3().py_1().border_t_1().border_color(c(p.border_soft)).text_size(px(11.)).text_color(c(p.faint)).child(if thread.is_some() { "Click a message to see it in the chat · reply to keep the conversation going" } else { "Click a message to see it in the chat · Enter jumps to the newest · Esc closes" }),
         );
         Some((bar.into_any_element(), Some(panel.into_any_element())))
     }
@@ -1382,6 +1424,8 @@ impl Pane {
                                     r.reply_to = None;
                                     cx.notify();
                                 });
+                            } else if this.search.as_ref().is_some_and(|s| s.thread.is_some()) {
+                                this.close_search(cx);
                             } else {
                                 window.blur(cx);
                             }
@@ -1489,6 +1533,9 @@ impl Render for Pane {
             .unwrap_or_else(|| "Send a message…".into());
         // Text sent here from elsewhere (e.g. Mention in a user card window).
         if let Some(room) = self.room.clone() {
+            if let Some(m) = room.update(cx, |r, _| r.pending_thread.take()) {
+                self.open_thread(m, window, cx);
+            }
             if let Some(text) = room.update(cx, |r, _| r.pending_insert.take()) {
                 self.composer.update(cx, |input, cx| {
                     let current = input.value().to_string();
@@ -1568,6 +1615,8 @@ struct ChatSearch {
     list: ListState,
     /// Chat state the results were computed for (usize::MAX: query changed).
     seen: usize,
+    /// Showing a reply thread (its first message's id, and a title) instead of search results.
+    thread: Option<(String, SharedString)>,
     _sub: Subscription,
 }
 

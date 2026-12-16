@@ -405,6 +405,7 @@ pub fn chat_message(channel: &ChannelState, data: &Value, my_logins: &[String]) 
             author: SharedString::from(as_string(orig_sender.get("username")).unwrap_or_default()),
             text: SharedString::from(parse_kick_emotes(&body).0),
             parent_id: orig_msg.and_then(|o| as_string(o.get("id"))),
+            thread_id: None,
         })
     });
     let is_me = my_logins.iter().any(|m| m.eq_ignore_ascii_case(&author.login));
