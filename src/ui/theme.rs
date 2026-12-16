@@ -197,7 +197,7 @@ impl Layout {
     }
 }
 
-mod hex {
+pub(crate) mod hex {
     use super::*;
 
     pub fn serialize<S: Serializer>(v: &u32, s: S) -> Result<S::Ok, S::Error> {
@@ -517,7 +517,7 @@ fn file_name_for(name: &str) -> String {
     format!("{}.json", slug.trim_matches('-'))
 }
 
-fn unique_name(base: &str) -> String {
+pub(crate) fn unique_name(base: &str) -> String {
     let taken: Vec<String> = list().into_iter().map(|e| e.name).collect();
     if !taken.iter().any(|t| t == base) {
         return base.to_string();
@@ -525,7 +525,7 @@ fn unique_name(base: &str) -> String {
     (2..).map(|i| format!("{base} {i}")).find(|n| !taken.contains(n)).unwrap()
 }
 
-fn write_theme(theme: &Theme) -> anyhow::Result<PathBuf> {
+pub(crate) fn write_theme(theme: &Theme) -> anyhow::Result<PathBuf> {
     let dir = themes_dir();
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(file_name_for(&theme.name));

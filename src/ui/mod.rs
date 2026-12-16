@@ -10,6 +10,7 @@ pub mod pane;
 pub mod room;
 pub mod scrollbar;
 pub mod settings;
+pub mod theme_editor;
 pub mod theme;
 pub mod usercard;
 pub mod widgets;
@@ -32,7 +33,7 @@ use crate::model::ChannelInfo;
 use add_channel::{AddChannel, AddChannelEvent};
 use pane::{DraggedRoom, DropSide, Pane, PaneEvent};
 use room::Room;
-use settings::{SettingsEvent, SettingsPanel};
+use settings::{Page as SettingsPage, SettingsEvent, SettingsPanel};
 use theme::*;
 use widgets::{TooltipContent, TooltipView, icon, icon_button, platform_glyph};
 
@@ -100,7 +101,8 @@ pub struct Workspace {
     panes: Vec<(Entity<Pane>, Subscription)>,
     focused: usize,
     add_dialog: Option<(Entity<AddChannel>, Subscription)>,
-    settings: Option<(Entity<SettingsPanel>, Subscription)>,
+    /// The settings window, while open.
+    settings: Option<(gpui_kit::WeakEntity<SettingsPanel>, gpui_kit::AnyWindowHandle, Subscription)>,
     /// Layout being renamed: (index, name input).
     renaming: Option<(Rename, Entity<InputState>, Subscription)>,
     /// Channel search popup input.
@@ -245,7 +247,7 @@ impl Workspace {
                 dialog.update(cx, |d, cx| d.prefill_and_search(&q, window, cx));
             }
         } else if std::env::var("PEEPOCHAT_DEV_SETTINGS").is_ok() {
-            this.open_settings(window, cx);
+            this.open_settings(SettingsPage::Accounts, None, cx);
         }
         this
     }
@@ -868,30 +870,39 @@ impl Workspace {
         cx.notify();
     }
 
-    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let panel = cx.new(|cx| SettingsPanel::new(window, cx));
-        let sub = cx.subscribe_in(&panel, window, |this, _, ev: &SettingsEvent, _window, cx| match ev {
-            SettingsEvent::Close => {
-                this.settings = None;
-                cx.notify();
+    /// Open the settings window on `page` (or bring it forward), starting a
+    /// sign-in on `login` if given.
+    fn open_settings(&mut self, page: SettingsPage, login: Option<Platform>, cx: &mut Context<Self>) {
+        if let Some((weak, handle, _)) = &self.settings {
+            if let Some(panel) = weak.upgrade() {
+                panel.update(cx, |s, cx| match login {
+                    Some(p) => s.login(p, cx),
+                    None => s.set_page(page, cx),
+                });
+                let _ = handle.update(cx, |_, window, _| window.activate_window());
+                return;
             }
-            SettingsEvent::AccountsChanged => {
-                for room in this.rooms.clone() {
-                    room.update(cx, |r, cx| r.reconnect(cx));
-                }
-            }
-        });
-        self.settings = Some((panel, sub));
-        cx.notify();
+        }
+        let task = settings::open_window(page, login, cx);
+        cx.spawn(async move |this, cx| {
+            let Ok((handle, panel)) = task.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                let sub = cx.subscribe(&panel, |this, _, ev: &SettingsEvent, cx| match ev {
+                    SettingsEvent::AccountsChanged => {
+                        for room in this.rooms.clone() {
+                            room.update(cx, |r, cx| r.reconnect(cx));
+                        }
+                        cx.notify();
+                    }
+                });
+                this.settings = Some((panel.downgrade(), handle, sub));
+            });
+        })
+        .detach();
     }
 
-    fn sign_in(&mut self, platform: Platform, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings.is_none() {
-            self.open_settings(window, cx);
-        }
-        if let Some((panel, _)) = &self.settings {
-            panel.update(cx, |s, cx| s.login(platform, cx));
-        }
+    fn sign_in(&mut self, platform: Platform, _window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(SettingsPage::Accounts, Some(platform), cx);
     }
 
     fn sign_out(&mut self, platform: Platform, user_id: &str, cx: &mut Context<Self>) {
@@ -1620,8 +1631,9 @@ impl Workspace {
                 }
                 body = body.child(sep()).child(
                     row("menu-settings".into()).child(icon("settings", 14., p.muted)).child("Settings").on_click(cx.listener(|this, _, window, cx| {
+                        let _ = window;
                         close(this);
-                        this.open_settings(window, cx);
+                        this.open_settings(SettingsPage::Accounts, None, cx);
                     })),
                 );
             }
@@ -2115,7 +2127,7 @@ impl Render for Workspace {
             .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
                 let m = &ev.keystroke.modifiers;
                 // Enter with nothing else taking keys: type in the focused split.
-                if ev.keystroke.key == "enter" && !m.modified() && this.mentions_page.is_none() && this.add_dialog.is_none() && this.settings.is_none() && this.search.is_none() {
+                if ev.keystroke.key == "enter" && !m.modified() && this.mentions_page.is_none() && this.add_dialog.is_none() && this.search.is_none() {
                     if let Some((pane, _)) = this.panes.get(this.focused) {
                         cx.stop_propagation();
                         pane.update(cx, |p, cx| p.focus_composer(window, cx));
@@ -2142,9 +2154,6 @@ impl Render for Workspace {
         }
         if let Some((dialog, _)) = &self.add_dialog {
             root = root.child(modal_backdrop(dialog.clone().into_any_element()));
-        }
-        if let Some((panel, _)) = &self.settings {
-            root = root.child(modal_backdrop(panel.clone().into_any_element()));
         }
         root
     }
