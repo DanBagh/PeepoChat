@@ -183,6 +183,8 @@ impl Render for TooltipView {
                 let p = pal();
                 let mut col = div().flex().flex_col().gap(px(5.)).min_w(px(160.)).max_w(px(340.));
                 if let Some(url) = tip.image.as_ref().filter(|_| !crate::streamer::active()) {
+                    // Everything below wraps to the picture's width, so the tooltip is as wide as the picture.
+                    col = col.w(px(320.)).max_w(px(320.));
                     col = col.child(div().w(px(320.)).h(px(180.)).mb(px(2.)).rounded(px(6.)).overflow_hidden().bg(c(p.elevated_2)).child(crate::images::remote_image(url.clone(), 320., 180., 6.)));
                 }
                 if let Some((ic, title)) = &tip.title {
