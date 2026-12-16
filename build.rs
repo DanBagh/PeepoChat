@@ -2,7 +2,7 @@
 //! * bakes the app's developer credentials (`PEEPOCHAT_*`) into the binary,
 //!   from the environment or from `.env` at the repo root (see `.env.example`);
 //! * embeds the app icon in the Windows executable (resource id 1, which GPUI
-//!   uses for the window and taskbar icon).
+//!   uses for the window and taskbar icon) and the name Windows shows for it.
 
 const KEYS: [&str; 6] = [
     "PEEPOCHAT_TWITCH_CLIENT_ID",
@@ -58,6 +58,11 @@ fn icon() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon_with_id("assets/peepochat.ico", "1");
+        // The name Windows shows for the app (taskbar, Task Manager, "Open with").
+        res.set("FileDescription", "PeepoChat");
+        res.set("ProductName", "PeepoChat");
+        res.set("CompanyName", "PeepoChat");
+        res.set("LegalCopyright", "MIT License");
         if let Err(err) = res.compile() {
             // Not fatal: the app runs fine with the default icon.
             println!("cargo:warning=could not embed the app icon: {err}");
