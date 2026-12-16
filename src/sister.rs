@@ -4,9 +4,6 @@
 //! 2. For platforms not found that way, the same login/handle on the other
 //!    platform (needs user confirmation).
 
-use std::future::Future;
-use std::pin::Pin;
-
 use crate::model::{ChannelInfo, Platform};
 use crate::platforms::{kick, twitch, youtube};
 
@@ -24,7 +21,7 @@ pub struct SisterCandidate {
     pub source: SisterSource,
 }
 
-type Probe = Pin<Box<dyn Future<Output = Option<SisterCandidate>> + Send>>;
+type Probe = crate::rt::BoxFuture<'static, Option<SisterCandidate>>;
 
 fn probe(platform: Platform, query: String, source: SisterSource) -> Probe {
     Box::pin(async move {

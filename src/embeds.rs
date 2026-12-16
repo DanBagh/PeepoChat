@@ -6,7 +6,9 @@
 //! to redraw when it arrives.
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::rt::Instant;
 
 use gpui_kit::Rgba;
 use parking_lot::Mutex;
@@ -238,7 +240,7 @@ pub fn preview(url: &str) -> Option<Arc<LinkPreview>> {
 
     let url = url.to_string();
     crate::rt::spawn(async move {
-        let result = match tokio::time::timeout(Duration::from_secs(20), fetch(&url)).await {
+        let result = match crate::rt::timeout(Duration::from_secs(20), fetch(&url)).await {
             Ok(Ok(p)) => Some(Arc::new(p)),
             Ok(Err(err)) => {
                 log::debug!("link preview {url}: {err:#}");
@@ -596,6 +598,7 @@ async fn fetch_file(url: &str, kind: LinkKind) -> LinkPreview {
 const MAX_HTML: usize = 512 * 1024;
 
 async fn fetch_page(url: &str) -> anyhow::Result<LinkPreview> {
+    #[cfg_attr(target_family = "wasm", allow(unused_mut))]
     let mut resp = crate::rt::http()
         .get(url)
         .header(reqwest::header::USER_AGENT, crate::rt::BROWSER_USER_AGENT)
@@ -624,14 +627,25 @@ async fn fetch_page(url: &str) -> anyhow::Result<LinkPreview> {
         return Ok(p);
     }
 
-    let mut body = Vec::new();
-    while let Some(chunk) = resp.chunk().await? {
-        body.extend_from_slice(&chunk);
-        if body.len() >= MAX_HTML {
-            body.truncate(MAX_HTML);
-            break;
+    // Only the head of a page matters; desktop stops downloading there.
+    #[cfg(not(target_family = "wasm"))]
+    let body = {
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            body.extend_from_slice(&chunk);
+            if body.len() >= MAX_HTML {
+                body.truncate(MAX_HTML);
+                break;
+            }
         }
-    }
+        body
+    };
+    #[cfg(target_family = "wasm")]
+    let body = {
+        let mut body = resp.bytes().await?.to_vec();
+        body.truncate(MAX_HTML);
+        body
+    };
     let html = String::from_utf8_lossy(&body);
     let meta = extract_meta(&html);
 

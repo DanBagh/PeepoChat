@@ -16,7 +16,9 @@ pub mod theme;
 pub mod usercard;
 pub mod widgets;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::rt::Instant;
 
 use futures::StreamExt;
 use gpui_kit::component::TitleBar;
@@ -118,7 +120,7 @@ pub struct Workspace {
     shown_popup: Option<WsPopup>,
     /// Sidebar width currently on screen, and the slide in progress (start, from, to).
     sidebar_shown: f32,
-    sidebar_anim: Option<(std::time::Instant, f32, f32)>,
+    sidebar_anim: Option<(crate::rt::Instant, f32, f32)>,
     /// The Mentions page, shown in place of the chats while open.
     mentions_page: Option<(Entity<mentions::MentionsPage>, Subscription)>,
     /// Mentions store version last drawn (sidebar badge).
@@ -738,7 +740,7 @@ impl Workspace {
                         // Dropping onto a chat groups the two, like Discord.
                         let existing = self.rooms[t].read(cx).folder.clone();
                         Some(existing.unwrap_or_else(|| {
-                            let id = format!("f{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+                            let id = format!("f{}", crate::rt::SystemTime::now().duration_since(crate::rt::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
                             config::config().write().folders.push(config::Folder { id: id.clone(), name: "Folder".into(), expanded: true });
                             self.rooms[t].update(cx, |r, _| r.folder = Some(id.clone()));
                             id
@@ -841,7 +843,7 @@ impl Workspace {
     }
 
     fn new_folder_with(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let id = format!("f{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+        let id = format!("f{}", crate::rt::SystemTime::now().duration_since(crate::rt::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
         config::config().write().folders.push(config::Folder { id: id.clone(), name: "Folder".into(), expanded: true });
         self.set_room_folder(ix, Some(id), cx);
     }
@@ -1256,7 +1258,7 @@ impl Workspace {
     /// Moves the sidebar's shown width toward `target`, easing over a short slide.
     fn animate_sidebar(&mut self, target: f32, window: &mut Window) -> f32 {
         if (self.sidebar_shown - target).abs() > 0.5 && self.sidebar_anim.is_none_or(|(_, _, to)| to != target) {
-            self.sidebar_anim = Some((std::time::Instant::now(), self.sidebar_shown, target));
+            self.sidebar_anim = Some((crate::rt::Instant::now(), self.sidebar_shown, target));
         }
         if let Some((start, from, to)) = self.sidebar_anim {
             let t = (start.elapsed().as_secs_f32() / 0.18).min(1.);
@@ -2078,7 +2080,7 @@ impl Workspace {
                             .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(format!("Open on {}", info.platform.label()).into()), cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 close(this);
-                                let _ = open::that(&url);
+                                crate::rt::open_url(&url);
                                 cx.notify();
                             }))
                             .when(removable, |d| {

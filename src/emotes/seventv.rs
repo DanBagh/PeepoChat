@@ -217,7 +217,8 @@ pub(crate) fn parse_badge(data: &Value) -> Option<Badge> {
 /// what makes your paint and badge show for other 7TV users there.
 pub fn send_presence(channel: ChannelKey) {
     use parking_lot::Mutex;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    use crate::rt::Instant;
     static LAST: OnceLock<Mutex<HashMap<ChannelKey, Instant>>> = OnceLock::new();
     // Your 7TV user id per (platform, platform user id); None when you have no 7TV account.
     static IDS: OnceLock<Mutex<HashMap<(Platform, String), Option<String>>>> = OnceLock::new();
@@ -373,7 +374,7 @@ pub mod events {
     use parking_lot::Mutex;
     use serde_json::{Value, json};
     use tokio::sync::mpsc;
-    use tokio_tungstenite::tungstenite::Message;
+    use crate::rt::ws::tungstenite::Message;
 
     use super::{parse_active_emote, parse_badge, parse_paint, str_of};
     use crate::channel::ChannelState;
@@ -548,7 +549,7 @@ pub mod events {
                     None => return,
                 }
             }
-            let started = std::time::Instant::now();
+            let started = crate::rt::Instant::now();
             match connection(&mut cmd_rx).await {
                 Ok(()) => log::info!("7tv eventapi: connection closed"),
                 Err(err) => log::warn!("7tv eventapi: {err:#}"),
@@ -556,13 +557,13 @@ pub mod events {
             if started.elapsed() > Duration::from_secs(60) {
                 backoff = Duration::from_secs(1);
             }
-            tokio::time::sleep(backoff + Duration::from_millis(rand::random::<u64>() % 1000)).await;
+            crate::rt::sleep(backoff + Duration::from_millis(rand::random::<u64>() % 1000)).await;
             backoff = (backoff * 2).min(Duration::from_secs(60));
         }
     }
 
     async fn connection(cmd_rx: &mut mpsc::UnboundedReceiver<Cmd>) -> anyhow::Result<()> {
-        let (ws, _) = tokio_tungstenite::connect_async(URL).await?;
+        let ws = crate::rt::ws::connect(URL).await?;
         let (mut sink, mut stream) = ws.split();
         log::info!("7tv eventapi: connected");
 
@@ -577,7 +578,7 @@ pub mod events {
         }
 
         let mut heartbeat = Duration::from_secs(45);
-        let mut deadline = tokio::time::Instant::now() + heartbeat * 3;
+        let mut deadline = crate::rt::Instant::now() + heartbeat * 3;
         loop {
             tokio::select! {
                 cmd = cmd_rx.recv() => {
@@ -608,14 +609,14 @@ pub mod events {
                         Message::Close(frame) => anyhow::bail!("closed by server: {frame:?}"),
                         _ => continue,
                     };
-                    deadline = tokio::time::Instant::now() + heartbeat * 3;
+                    deadline = crate::rt::Instant::now() + heartbeat * 3;
                     let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
                     let d = v.get("d").cloned().unwrap_or(Value::Null);
                     match v.get("op").and_then(Value::as_u64).unwrap_or(u64::MAX) {
                         1 => {
                             if let Some(ms) = d.get("heartbeat_interval").and_then(Value::as_u64) {
                                 heartbeat = Duration::from_millis(ms.max(1000));
-                                deadline = tokio::time::Instant::now() + heartbeat * 3;
+                                deadline = crate::rt::Instant::now() + heartbeat * 3;
                             }
                             log::debug!("7tv eventapi hello: {d}");
                         }
@@ -628,7 +629,7 @@ pub mod events {
                         _ => {}
                     }
                 }
-                _ = tokio::time::sleep_until(deadline) => {
+                _ = crate::rt::sleep_until(deadline) => {
                     anyhow::bail!("heartbeat timeout");
                 }
             }
@@ -1064,7 +1065,7 @@ mod tests {
             let (tx, _rx) = futures::channel::mpsc::unbounded();
             events::subscribe_channel(ch.clone(), tx.clone());
             events::subscribe_channel(ch.clone(), tx);
-            tokio::time::sleep(std::time::Duration::from_secs(40)).await;
+            crate::rt::sleep(std::time::Duration::from_secs(40)).await;
             let cos = crate::emotes::cosmetics().read();
             println!(
                 "paints {} badges {} user_paint {} user_badge {} user_sets {} personal_sets {} (non-empty {})",
@@ -1074,7 +1075,7 @@ mod tests {
             // Dispatches depend on chat activity; nothing to assert reliably.
             drop(cos);
             events::unsubscribe_channel(&ch.key);
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            crate::rt::sleep(std::time::Duration::from_secs(2)).await;
         });
     }
 
@@ -1085,16 +1086,16 @@ mod tests {
     fn eventapi_live() {
         use futures::{SinkExt, StreamExt};
         crate::rt::runtime().block_on(async {
-            let (mut ws, _) = tokio_tungstenite::connect_async("wss://events.7tv.io/v3").await.unwrap();
+            let mut ws = crate::rt::ws::connect("wss://events.7tv.io/v3").await.unwrap();
             for kind in ["cosmetic.create", "entitlement.create", "entitlement.delete"] {
                 let msg = json!({"op": 35, "d": {"type": kind, "condition": {"ctx": "channel", "platform": "TWITCH", "id": "71092938"}}});
-                ws.send(tokio_tungstenite::tungstenite::Message::text(msg.to_string())).await.unwrap();
+                ws.send(crate::rt::ws::tungstenite::Message::text(msg.to_string())).await.unwrap();
             }
-            let end = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+            let end = crate::rt::Instant::now() + std::time::Duration::from_secs(20);
             let mut n = 0;
             let mut seen: HashMap<String, usize> = HashMap::new();
-            while let Ok(Some(Ok(msg))) = tokio::time::timeout_at(end, ws.next()).await {
-                if let tokio_tungstenite::tungstenite::Message::Text(t) = msg {
+            while let Ok(Some(Ok(msg))) = crate::rt::timeout_at(end, ws.next()).await {
+                if let crate::rt::ws::tungstenite::Message::Text(t) = msg {
                     n += 1;
                     let v: serde_json::Value = serde_json::from_str(&t).unwrap();
                     let kind = v["d"]["type"].as_str().unwrap_or("-").to_string();

@@ -19,10 +19,10 @@ use futures::{SinkExt, StreamExt};
 use gpui_kit::SharedString;
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
-use tokio::time::Instant;
-use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::HeaderValue;
+use crate::rt::Instant;
+use crate::rt::ws::tungstenite::Message;
+use crate::rt::ws::tungstenite::client::IntoClientRequest;
+use crate::rt::ws::tungstenite::http::HeaderValue;
 
 use super::{Connection, backoff, emit, emit_status, emit_system, my_logins};
 use crate::channel::ChannelState;
@@ -576,7 +576,7 @@ enum Left {
 async fn pause(channel: &ChannelState, tx: &UnboundedSender<ChatEvent>, rx: &mut UnboundedReceiver<Outgoing>, delay: Duration) -> bool {
     let until = Instant::now() + delay;
     loop {
-        match tokio::time::timeout_at(until, rx.recv()).await {
+        match crate::rt::timeout_at(until, rx.recv()).await {
             Err(_) => return true,
             Ok(None) => return false,
             Ok(Some(_)) => {
@@ -685,7 +685,7 @@ async fn watch(
     joined: &mut bool,
     recent: &mut RecentIds,
 ) -> anyhow::Result<Left> {
-    use tokio_tungstenite::tungstenite::Error as WsError;
+    use crate::rt::ws::tungstenite::Error as WsError;
     let key = channel.key.clone();
     let mut request = socket_url(room_id).into_client_request()?;
     let headers = request.headers_mut();
@@ -693,8 +693,8 @@ async fn watch(
     headers.insert("Cookie", HeaderValue::from_str(cookie)?);
     headers.insert("Origin", HeaderValue::from_static(SITE));
     headers.insert("Referer", HeaderValue::from_static("https://www.tiktok.com/"));
-    let socket = match tokio_tungstenite::connect_async(request).await {
-        Ok((socket, _)) => socket,
+    let socket = match crate::rt::ws::connect_request(request).await {
+        Ok(socket) => socket,
         Err(WsError::Http(resp)) => {
             let status = resp.status().as_u16();
             if matches!(status, 401 | 403) {
@@ -711,13 +711,13 @@ async fn watch(
     let (mut send, mut receive) = socket.split();
     send.send(Message::Binary(ping(room_id).into())).await?;
     send.send(Message::Binary(join(room_id).into())).await?;
-    let mut pings = tokio::time::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
+    let mut pings = crate::rt::interval_at(Instant::now() + PING_EVERY, PING_EVERY);
     let mut silent_until = Instant::now() + SILENCE_LIMIT;
     let mine = my_logins(Platform::TikTok);
 
     loop {
         let data = tokio::select! {
-            next = tokio::time::timeout_at(silent_until, receive.next()) => match next {
+            next = crate::rt::timeout_at(silent_until, receive.next()) => match next {
                 Err(_) => return Ok(Left::Retry("TikTok chat stopped responding".into())),
                 Ok(None) => return Ok(Left::Retry("Connection closed".into())),
                 Ok(Some(Err(e))) => return Err(e.into()),
@@ -981,7 +981,7 @@ mod tests {
             });
             let end = Instant::now() + Duration::from_secs(30);
             let mut lines = 0;
-            while let Ok(Some(ev)) = tokio::time::timeout_at(end, events.next()).await {
+            while let Ok(Some(ev)) = crate::rt::timeout_at(end, events.next()).await {
                 match ev {
                     ChatEvent::Message(m) => {
                         println!("{}: {}", m.author.as_ref().map(|a| a.display_name.to_string()).unwrap_or_default(), m.plain_text);

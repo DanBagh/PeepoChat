@@ -9,7 +9,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::rt::Instant;
 
 use gpui_kit::{
     Bounds, Corners, EntityId, Image, ImageFormat, IntoElement, ParentElement, Pixels, RenderImage, Styled,
@@ -198,7 +200,7 @@ async fn fetch_and_decode(url: &str) -> anyhow::Result<Loaded> {
         anyhow::bail!("HTTP {}", resp.status());
     }
     let bytes = resp.bytes().await?.to_vec();
-    tokio::task::spawn_blocking(move || decode(bytes)).await?
+    crate::rt::spawn_blocking(move || decode(bytes)).await?
 }
 
 /// Colours across an image, left to right, as gradient stops: how image

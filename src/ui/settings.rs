@@ -433,7 +433,7 @@ impl SettingsPanel {
                             .cursor_pointer()
                             .hover(|s| s.underline())
                             .on_click(move |_, _, _| {
-                                let _ = open::that(&url);
+                                crate::rt::open_url(&url);
                             })
                             .child("Open it again")
                     }),
@@ -586,7 +586,7 @@ impl SettingsPanel {
                     .child(button("theme-folder", "Open themes folder", false).on_click(|_, _, _| {
                         let dir = crate::ui::theme::themes_dir();
                         let _ = std::fs::create_dir_all(&dir);
-                        let _ = open::that(dir);
+                        crate::rt::open_path(&dir);
                     })),
             )
             .when_some(theme_note, |d, (ok, text)| d.child(div().text_size(px(12.)).text_color(if ok { c(p.muted) } else { c(p.danger) }).child(text)))
@@ -931,7 +931,7 @@ impl SettingsPanel {
                     .text_color(c(p.link))
                     .cursor_pointer()
                     .on_click(|_, _, _| {
-                        let _ = open::that(update::RELEASES_PAGE);
+                        crate::rt::open_url(update::RELEASES_PAGE);
                     })
                     .child("All releases on GitHub"),
             )

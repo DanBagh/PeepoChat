@@ -38,7 +38,7 @@ pub struct Room {
     /// A reply line was clicked: the pane showing this room opens its thread.
     pub pending_thread: Option<Arc<ChatMessage>>,
     /// Message jumped to from the Mentions page, highlighted for a moment.
-    pub flash: Option<(Arc<ChatMessage>, std::time::Instant)>,
+    pub flash: Option<(Arc<ChatMessage>, crate::rt::Instant)>,
     flash_task: Option<Task<()>>,
     /// Channels on other platforms that probably belong to the same streamer,
     /// offered in the sidebar's right-click menu.
@@ -556,7 +556,7 @@ impl Room {
         let ix = ix.min(self.messages.len() - 1);
         self.list.set_follow_mode(gpui_kit::FollowMode::Normal);
         self.list.scroll_to_reveal_item(ix);
-        self.flash = Some((self.messages[ix].clone(), std::time::Instant::now()));
+        self.flash = Some((self.messages[ix].clone(), crate::rt::Instant::now()));
         self.flash_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(2500)).await;
             let _ = this.update(cx, |r, cx| {

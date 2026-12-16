@@ -1,6 +1,10 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+// The browser build leaves out the desktop-only paths (keyring, OBS check,
+// updater, loopback sign-in) that use some shared helpers.
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
 
 mod assets;
+#[cfg_attr(target_family = "wasm", path = "web/audio.rs")]
 mod audio;
 mod auth;
 mod channel;
@@ -14,8 +18,10 @@ mod model;
 mod notify;
 mod platforms;
 mod rt;
+#[cfg_attr(target_family = "wasm", path = "web/secrets.rs")]
 mod secrets;
 mod sister;
+mod store;
 mod streamer;
 mod tokenize;
 mod ui;
@@ -24,6 +30,7 @@ mod update;
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 
+#[cfg(not(target_family = "wasm"))]
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("peepochat=info")).init();
     let _ = rt::runtime();
@@ -32,9 +39,42 @@ fn main() {
     if config::config().read().accounts.list.iter().any(|a| !a.access_token.is_empty()) && secrets::supported() {
         config::save();
     }
+    run(gpui_kit::application());
+}
 
-    gpui_kit::application().with_assets(assets::Assets).run(move |cx| {
+/// The browser build: wasm-bindgen calls this once the module has loaded (see web/app/).
+/// The page is single-threaded, so this builds on stable Rust and needs no
+/// cross-origin isolation.
+#[cfg(target_family = "wasm")]
+fn main() {
+    gpui_kit::platform::web_init();
+    let _ = config::config();
+    run(gpui_kit::platform::single_threaded_web());
+}
+
+/// A web page can't use the system's fonts, so the browser build brings its own
+/// (Inter and Fira Mono, both under the SIL Open Font License; see assets/fonts).
+#[cfg(target_family = "wasm")]
+fn web_fonts(cx: &mut App) {
+    let fonts = vec![
+        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/InterVariable.ttf").as_slice()),
+        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/FiraMono-Medium.ttf").as_slice()),
+    ];
+    if let Err(err) = cx.text_system().add_fonts(fonts) {
+        log::error!("could not load the bundled fonts: {err:#}");
+        return;
+    }
+    let names = cx.text_system().all_font_names();
+    log::debug!("fonts: {names:?}");
+    let pick = |want: &str| names.iter().find(|n| n.starts_with(want)).cloned().unwrap_or_else(|| want.to_string());
+    ui::theme::set_web_fonts(pick("Inter"), pick("Fira Mono"));
+}
+
+fn run(app: gpui_kit::Application) {
+    app.with_assets(assets::Assets).run(move |cx| {
         gpui_kit::init(cx);
+        #[cfg(target_family = "wasm")]
+        web_fonts(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         ui::theme::init();
         ui::theme::sync_kit(cx);

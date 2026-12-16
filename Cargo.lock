@@ -2283,6 +2283,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "gloo-timers"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbb143cf96099802033e0d4f4963b19fd2e0b728bcf076cd9cf7f6634f092994"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "js-sys",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "glow"
 version = "0.18.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5357,7 +5369,10 @@ dependencies = [
  "env_logger",
  "flate2",
  "futures",
+ "getrandom 0.3.4",
+ "gloo-timers",
  "gpui-kit",
+ "js-sys",
  "keyring",
  "linkify",
  "log",
@@ -5376,7 +5391,12 @@ dependencies = [
  "tar",
  "tokio",
  "tokio-tungstenite",
+ "tungstenite",
  "url",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
  "winresource",
  "zip",
 ]

@@ -11,7 +11,7 @@ use futures::channel::mpsc::UnboundedSender;
 use futures::{SinkExt, StreamExt};
 use gpui_kit::SharedString;
 use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::Message;
+use crate::rt::ws::tungstenite::Message;
 
 use super::{Connection, backoff, emit, emit_status, emit_system, my_logins};
 use crate::channel::ChannelState;
@@ -685,7 +685,7 @@ async fn run(
             return;
         }
         let delay = if long_wait { Duration::from_secs(60) } else { backoff(attempt) };
-        let sleep = tokio::time::sleep(delay);
+        let sleep = crate::rt::sleep(delay);
         tokio::pin!(sleep);
         attempt = attempt.saturating_add(1);
         loop {
@@ -712,22 +712,22 @@ async fn session(
     connected: &mut bool,
 ) -> anyhow::Result<SessionEnd> {
     let key = channel.key.clone();
-    let (ws, _) = tokio_tungstenite::connect_async(pusher_url).await?;
+    let ws = crate::rt::ws::connect(pusher_url).await?;
     let (mut sink, mut stream) = ws.split();
     let my_logins = my_logins(crate::model::Platform::Kick);
     let room = format!("chatrooms.{chatroom}.v2");
-    let mut deadline = tokio::time::Instant::now() + READ_TIMEOUT;
+    let mut deadline = crate::rt::Instant::now() + READ_TIMEOUT;
 
     loop {
         tokio::select! {
-            frame = tokio::time::timeout_at(deadline, stream.next()) => {
+            frame = crate::rt::timeout_at(deadline, stream.next()) => {
                 let frame = match frame {
                     Err(_) => return Ok(SessionEnd::Reconnect("Connection timed out".into())),
                     Ok(None) => return Ok(SessionEnd::Reconnect("Connection closed".into())),
                     Ok(Some(Err(e))) => return Err(e.into()),
                     Ok(Some(Ok(f))) => f,
                 };
-                deadline = tokio::time::Instant::now() + READ_TIMEOUT;
+                deadline = crate::rt::Instant::now() + READ_TIMEOUT;
                 let text = match frame {
                     Message::Text(t) => t.to_string(),
                     Message::Close(_) => return Ok(SessionEnd::Reconnect("Connection closed by server".into())),
@@ -922,11 +922,11 @@ mod tests {
             let creds = fetch_pusher_creds(info.kick_channel_id).await.expect("pusher creds");
             println!("creds: {creds:?}");
             let ch = ChannelState::new(info.clone());
-            let (ws, _) = tokio_tungstenite::connect_async(creds.url()).await.unwrap();
+            let ws = crate::rt::ws::connect(&creds.url()).await.unwrap();
             let (mut sink, mut stream) = ws.split();
-            let end = tokio::time::Instant::now() + Duration::from_secs(20);
+            let end = crate::rt::Instant::now() + Duration::from_secs(20);
             let mut got_chat = false;
-            while let Ok(Some(Ok(f))) = tokio::time::timeout_at(end, stream.next()).await {
+            while let Ok(Some(Ok(f))) = crate::rt::timeout_at(end, stream.next()).await {
                 let Message::Text(t) = f else { continue };
                 let env: Value = serde_json::from_str(t.as_str()).unwrap();
                 let event = env["event"].as_str().unwrap_or("").to_string();

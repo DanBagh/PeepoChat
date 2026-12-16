@@ -1,5 +1,7 @@
 //! Asset source: our bundled brand icons (Simple Icons, CC0) layered over
-//! GPUI Kit's Lucide icon set.
+//! GPUI Kit's Lucide icon set. On desktop the icons are in the binary; the
+//! browser build fetches each from `/assets/icons/` the first time it's drawn
+//! (web/app/build.ts copies them there).
 
 use std::borrow::Cow;
 
@@ -21,12 +23,26 @@ impl AssetSource for Assets {
         if let Some((_, bytes)) = BRAND.iter().find(|(p, _)| *p == path) {
             return Ok(Some(Cow::Borrowed(*bytes)));
         }
-        gpui_kit::assets::AllAssets.load(path)
+        icons().load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut out: Vec<SharedString> = BRAND.iter().filter(|(p, _)| p.starts_with(path)).map(|(p, _)| (*p).into()).collect();
-        out.extend(gpui_kit::assets::AllAssets.list(path)?);
+        out.extend(icons().list(path)?);
         Ok(out)
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn icons() -> gpui_kit::assets::AllAssets {
+    gpui_kit::assets::AllAssets
+}
+
+#[cfg(target_family = "wasm")]
+fn icons() -> &'static gpui_kit::assets::AllAssets {
+    static ICONS: std::sync::OnceLock<gpui_kit::assets::AllAssets> = std::sync::OnceLock::new();
+    ICONS.get_or_init(|| {
+        let origin = web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default();
+        gpui_kit::assets::AllAssets::new(origin)
+    })
 }

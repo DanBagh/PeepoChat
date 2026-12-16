@@ -332,7 +332,33 @@ struct Active {
 
 fn active() -> &'static RwLock<Active> {
     static ACTIVE: OnceLock<RwLock<Active>> = OnceLock::new();
-    ACTIVE.get_or_init(|| RwLock::new(Active { theme: Arc::new(Theme::default()), file: None }))
+    ACTIVE.get_or_init(|| RwLock::new(Active { theme: Arc::new(for_platform(Theme::default())), file: None }))
+}
+
+fn set_active(theme: Theme, file: Option<(PathBuf, Option<SystemTime>)>) {
+    *active().write() = Active { theme: Arc::new(for_platform(theme)), file };
+}
+
+/// The browser has only the fonts the app brings (see `main.rs`): (ui and chat, mono).
+static WEB_FONTS: OnceLock<(String, String)> = OnceLock::new();
+
+/// Called once in the browser, after the bundled fonts are registered.
+#[cfg_attr(not(target_family = "wasm"), allow(dead_code))]
+pub fn set_web_fonts(ui: String, mono: String) {
+    let _ = WEB_FONTS.set((ui, mono));
+    let theme = (*th()).clone();
+    let file = active().read().file.clone();
+    set_active(theme, file);
+}
+
+/// A theme's fonts, swapped for bundled ones where the system's can't be used.
+fn for_platform(mut theme: Theme) -> Theme {
+    if let Some((ui, mono)) = WEB_FONTS.get() {
+        theme.fonts.ui = ui.clone();
+        theme.fonts.chat = ui.clone();
+        theme.fonts.mono = mono.clone();
+    }
+    theme
 }
 
 /// The active theme.
@@ -477,7 +503,7 @@ pub fn apply(name: &str) -> bool {
     if follow {
         let pick = if SYSTEM_DARK.load(Ordering::Relaxed) { DEFAULT_THEME } else { "Daylight" };
         let theme = builtin().into_iter().find(|t| t.name == pick).unwrap_or_default();
-        *active().write() = Active { theme: Arc::new(theme), file: None };
+        set_active(theme, None);
         crate::config::config().write().settings.theme = SYSTEM_THEME.to_string();
         return true;
     }
@@ -495,7 +521,7 @@ pub fn apply(name: &str) -> bool {
                 Err(_) => continue,
             },
         };
-        *active().write() = Active { theme: Arc::new(theme), file };
+        set_active(theme, file);
         crate::config::config().write().settings.theme = name.to_string();
         return true;
     }
@@ -522,7 +548,7 @@ pub fn poll_reload() -> bool {
     }
     match load_file(&path) {
         Ok(theme) => {
-            *active().write() = Active { theme: Arc::new(theme), file: Some((path, now)) };
+            set_active(theme, Some((path, now)));
             true
         }
         Err(err) => {

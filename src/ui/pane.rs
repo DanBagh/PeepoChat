@@ -111,7 +111,7 @@ pub struct Pane {
 struct AutoScroll {
     anchor: gpui_kit::Point<gpui_kit::Pixels>,
     current_y: gpui_kit::Pixels,
-    started: std::time::Instant,
+    started: crate::rt::Instant,
     /// Started by a quick click: keeps scrolling until the next click.
     sticky: bool,
 }
@@ -239,7 +239,7 @@ impl Pane {
     }
 
     fn start_autoscroll(&mut self, at: gpui_kit::Point<gpui_kit::Pixels>, cx: &mut Context<Self>) {
-        self.autoscroll = Some(AutoScroll { anchor: at, current_y: at.y, started: std::time::Instant::now(), sticky: false });
+        self.autoscroll = Some(AutoScroll { anchor: at, current_y: at.y, started: crate::rt::Instant::now(), sticky: false });
         self.autoscroll_task = Some(cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
             let alive = this.update(cx, |this, cx| {
@@ -673,7 +673,7 @@ impl Pane {
             "stream" | "open" => {
                 let urls: Vec<String> = room.read(cx).channels.iter().map(|c| c.info().url()).collect();
                 for u in urls.into_iter().take(1) {
-                    let _ = open::that(u);
+                    crate::rt::open_url(&u);
                 }
             }
             _ => return false,
@@ -994,7 +994,7 @@ impl Pane {
                     .hover(|s| s.bg(c(p.hover)))
                     .tooltip(move |_, cx| TooltipView::build(TooltipContent::Rich(tip.clone()), cx))
                     .on_click(move |_, _, _| {
-                        let _ = open::that(&url);
+                        crate::rt::open_url(&url);
                     })
                     .on_mouse_down(
                         gpui_kit::MouseButton::Right,
@@ -1188,7 +1188,7 @@ impl Pane {
                 body = body.child(div().flex().items_center().gap_1p5().px(px(8.)).py(px(5.)).child(platform_glyph(info.platform, 13.)).child(div().font_weight(FontWeight::BOLD).text_size(px(l.ui_font_size)).child(info.display_name.clone())));
                 for (i, (ic, label, url)) in links.into_iter().enumerate() {
                     body = body.child(row(format!("hm-{i}"), ic, label.into()).on_click(cx.listener(move |this, _, _, cx| {
-                        let _ = open::that(&url);
+                        crate::rt::open_url(&url);
                         close(this, cx);
                     })));
                 }

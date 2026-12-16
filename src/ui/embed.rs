@@ -92,7 +92,7 @@ pub fn render_link(url: &SharedString, id: usize, settings: &Settings) -> AnyEle
     };
 
     let mut el = chip(("link", id)).on_click(move |_, _, _| {
-        let _ = open::that(&open_url);
+        crate::rt::open_url(&open_url);
     });
 
     // Leading visual: the picture itself for image links, else the site's favicon (its name shows on hover), else a kind icon.
@@ -263,7 +263,7 @@ fn render_audio(url: &SharedString, id: usize) -> AnyElement {
                 .cursor_pointer()
                 .hover(|s| s.underline())
                 .on_click(move |_, _, _| {
-                    let _ = open::that(&open_url);
+                    crate::rt::open_url(&open_url);
                 })
                 // Sites like Vocaroo and Clyp have a title; files show their name.
                 .child(embeds::preview(url).and_then(|p| p.title.clone()).unwrap_or_else(|| file_name(url))),

@@ -285,24 +285,23 @@ pub fn is_active(account: &Account) -> bool {
 
 static CONFIG: OnceLock<RwLock<Config>> = OnceLock::new();
 
+/// Where the app keeps its files on desktop. The browser has no folder: see `crate::store`.
 pub fn config_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("PEEPOCHAT_CONFIG_DIR") {
         if !dir.is_empty() {
             return PathBuf::from(dir);
         }
     }
-    dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("PeepoChat")
-}
-
-fn config_path() -> PathBuf {
-    config_dir().join("config.json")
+    #[cfg(not(target_family = "wasm"))]
+    return dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("PeepoChat");
+    #[cfg(target_family = "wasm")]
+    return PathBuf::from("PeepoChat");
 }
 
 /// Global config, loaded lazily from disk.
 pub fn config() -> &'static RwLock<Config> {
     CONFIG.get_or_init(|| {
-        let cfg = std::fs::read_to_string(config_path())
-            .ok()
+        let cfg = crate::store::read("config.json")
             .and_then(|s| serde_json::from_str::<Config>(&s).ok())
             .unwrap_or_default();
         let mut cfg = cfg;
@@ -322,22 +321,12 @@ pub fn account(p: Platform) -> Option<Account> {
     config().read().accounts.get(p).cloned()
 }
 
-/// Write the config to disk (atomically via a temp file).
+/// Save the config (to disk atomically on desktop, to localStorage in the browser).
 pub fn save() {
     let mut snapshot = config().read().clone();
     crate::secrets::store(&mut snapshot.accounts.list);
-    let dir = config_dir();
-    if let Err(err) = std::fs::create_dir_all(&dir) {
-        log::error!("could not create config dir: {err}");
-        return;
-    }
     match serde_json::to_string_pretty(&snapshot) {
-        Ok(json) => {
-            let tmp = dir.join("config.json.tmp");
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(&tmp, config_path());
-            }
-        }
+        Ok(json) => crate::store::write("config.json", &json),
         Err(err) => log::error!("could not serialize config: {err}"),
     }
 }

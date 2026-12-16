@@ -61,7 +61,12 @@ pub fn current_state() -> State {
 }
 
 /// Local development builds don't check, so a release never replaces a build you're working on. Set `PEEPOCHAT_UPDATE_CHECK=1` to try it anyway.
+///
+/// The browser build never checks: reloading the page is its update.
 fn checks_enabled() -> bool {
+    if cfg!(target_family = "wasm") {
+        return false;
+    }
     !cfg!(debug_assertions) || std::env::var("PEEPOCHAT_UPDATE_CHECK").is_ok_and(|v| v == "1")
 }
 
@@ -71,12 +76,12 @@ pub fn start() {
         return;
     }
     crate::rt::spawn(async {
-        tokio::time::sleep(FIRST_CHECK_AFTER).await;
+        crate::rt::sleep(FIRST_CHECK_AFTER).await;
         loop {
             if let Err(e) = check().await {
                 log::info!("update check failed: {e:#}");
             }
-            tokio::time::sleep(CHECK_EVERY).await;
+            crate::rt::sleep(CHECK_EVERY).await;
         }
     });
 }
@@ -139,7 +144,7 @@ pub fn install() {
         _ => return,
     };
     let Some(url) = release.asset.clone() else {
-        let _ = open::that(&release.page);
+        crate::rt::open_url(&release.page);
         return;
     };
     *state().write() = State::Installing(release.clone());
@@ -147,7 +152,7 @@ pub fn install() {
     crate::rt::spawn(async move {
         let result = async {
             let bytes = crate::rt::http().get(&url).header("User-Agent", "PeepoChat").send().await?.error_for_status()?.bytes().await?;
-            tokio::task::spawn_blocking(move || replace_with(&bytes)).await?
+            crate::rt::spawn_blocking(move || replace_with(&bytes)).await?
         }
         .await;
         *state().write() = match result {
@@ -161,7 +166,17 @@ pub fn install() {
     });
 }
 
+/// Reload the page (the browser build).
+#[cfg(target_family = "wasm")]
+pub fn restart(_cx: &mut gpui_kit::App) {
+    crate::config::save();
+    if let Some(w) = web_sys::window() {
+        let _ = w.location().reload();
+    }
+}
+
 /// Start the installed version and quit this one.
+#[cfg(not(target_family = "wasm"))]
 pub fn restart(cx: &mut gpui_kit::App) {
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::process::Command::new(exe).spawn();
@@ -175,6 +190,12 @@ fn binary_name() -> &'static str {
     if cfg!(windows) { "peepochat.exe" } else { "peepochat" }
 }
 
+#[cfg(target_family = "wasm")]
+fn replace_with(_archive: &[u8]) -> anyhow::Result<()> {
+    anyhow::bail!("the browser version updates when the page reloads")
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn replace_with(archive: &[u8]) -> anyhow::Result<()> {
     let binary = extract(archive)?;
     let dir = std::env::temp_dir().join("peepochat-update");
@@ -191,6 +212,7 @@ fn replace_with(archive: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn extract(archive: &[u8]) -> anyhow::Result<Vec<u8>> {
     use std::io::Read;
     let name = binary_name();

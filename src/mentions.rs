@@ -7,7 +7,6 @@
 //! with its own [`MentionSource`]. Duplicates are dropped by message id, so
 //! the two can overlap safely.
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -19,6 +18,8 @@ use crate::model::{ChannelKey, ChatMessage, Platform};
 
 /// How many mentions are kept.
 const MAX: usize = 1000;
+/// Where the list is kept (see `crate::store`).
+const FILE: &str = "mentions.json";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MentionSource {
@@ -122,10 +123,6 @@ static STORE: OnceLock<Mutex<Store>> = OnceLock::new();
 /// Bumped on every change, so views can tell when to redraw.
 static VERSION: AtomicU64 = AtomicU64::new(0);
 
-fn path() -> PathBuf {
-    crate::config::config_dir().join("mentions.json")
-}
-
 fn store() -> &'static Mutex<Store> {
     STORE.get_or_init(|| Mutex::new(Store { list: Vec::new(), loaded: false }))
 }
@@ -134,7 +131,7 @@ fn with<R>(f: impl FnOnce(&mut Vec<Mention>) -> R) -> R {
     let mut s = store().lock();
     if !s.loaded {
         s.loaded = true;
-        s.list = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        s.list = crate::store::read(FILE).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     }
     f(&mut s.list)
 }
@@ -144,13 +141,8 @@ fn changed() {
     let list = with(|l| l.clone());
     // Written off the UI thread; the list is small.
     crate::rt::spawn(async move {
-        let dir = crate::config::config_dir();
-        let _ = std::fs::create_dir_all(&dir);
         if let Ok(json) = serde_json::to_string(&list) {
-            let tmp = dir.join("mentions.json.tmp");
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(&tmp, path());
-            }
+            crate::store::write(FILE, &json);
         }
     });
 }

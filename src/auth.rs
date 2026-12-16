@@ -13,7 +13,6 @@ use base64::Engine;
 use rand::Rng;
 use serde_json::Value;
 use sha2::Digest;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::config::Account;
 use crate::model::Platform;
@@ -156,14 +155,12 @@ async fn twitch_login(on_prompt: Box<dyn Fn(DeviceCodePrompt) + Send + Sync>) ->
     let expires_in = dev.get("expires_in").and_then(|v| v.as_u64()).unwrap_or(1800);
 
     on_prompt(DeviceCodePrompt { verification_uri: verification_uri.clone(), user_code });
-    if let Err(err) = open::that(&verification_uri) {
-        log::warn!("could not open browser: {err}");
-    }
+    crate::rt::open_url(&verification_uri);
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(expires_in.min(LOGIN_TIMEOUT.as_secs()));
+    let deadline = crate::rt::Instant::now() + Duration::from_secs(expires_in.min(LOGIN_TIMEOUT.as_secs()));
     let token = loop {
-        tokio::time::sleep(Duration::from_secs(interval)).await;
-        if tokio::time::Instant::now() > deadline {
+        crate::rt::sleep(Duration::from_secs(interval)).await;
+        if crate::rt::Instant::now() > deadline {
             bail!("Twitch login timed out");
         }
         let (status, tok) = post_form(
@@ -311,21 +308,27 @@ const DONE_PAGE: &str = "<!doctype html><html><head><meta charset=\"utf-8\"><tit
 
 /// Bind `127.0.0.1:port`, open `authorize_url` in the browser and wait (up to
 /// 5 minutes) for the redirect to `/callback`. Returns the `code`.
+#[cfg(target_family = "wasm")]
+pub async fn loopback_authorize(_port: u16, _authorize_url: &str, _expected_state: &str) -> anyhow::Result<String> {
+    // Needs a redirect page and a server-side token exchange (see web/README.md).
+    bail!("Signing in to this platform isn't available in the browser yet")
+}
+
+#[cfg(not(target_family = "wasm"))]
 pub async fn loopback_authorize(port: u16, authorize_url: &str, expected_state: &str) -> anyhow::Result<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .with_context(|| format!("could not listen on 127.0.0.1:{port} (is another login in progress?)"))?;
-    if let Err(err) = open::that(authorize_url) {
-        log::warn!("could not open browser: {err}");
-    }
-    tokio::time::timeout(LOGIN_TIMEOUT, async {
+    crate::rt::open_url(authorize_url);
+    crate::rt::timeout(LOGIN_TIMEOUT, async {
         loop {
             let (mut sock, _) = listener.accept().await?;
             let mut buf = Vec::with_capacity(2048);
             let mut chunk = [0u8; 2048];
             // Read the request head.
             loop {
-                let n = match tokio::time::timeout(Duration::from_secs(10), sock.read(&mut chunk)).await {
+                let n = match crate::rt::timeout(Duration::from_secs(10), sock.read(&mut chunk)).await {
                     Ok(Ok(n)) => n,
                     _ => 0,
                 };

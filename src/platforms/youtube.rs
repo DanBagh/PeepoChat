@@ -13,7 +13,9 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::rt::Instant;
 
 use chrono::{DateTime, Local, TimeZone};
 use futures::channel::mpsc::UnboundedSender;
@@ -1163,7 +1165,7 @@ async fn wait(
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<Outgoing>,
     ctx: &mut SendCtx,
 ) -> bool {
-    let sleep = tokio::time::sleep(dur);
+    let sleep = crate::rt::sleep(dur);
     tokio::pin!(sleep);
     loop {
         tokio::select! {
@@ -1773,18 +1775,18 @@ mod tests {
             let ch = ChannelState::new(info);
             let (tx, mut rx) = futures::channel::mpsc::unbounded();
             let conn = connect(ch, tx);
-            let start = tokio::time::Instant::now();
+            let start = crate::rt::Instant::now();
             let end = start + Duration::from_secs(30);
             let (mut connected, mut chats, mut emotes) = (false, 0, 0);
             let mut connected_at = None;
             let mut after_backlog = 0;
-            while let Ok(Some(ev)) = tokio::time::timeout_at(end, rx.next()).await {
+            while let Ok(Some(ev)) = crate::rt::timeout_at(end, rx.next()).await {
                 match ev {
                     ChatEvent::Status { status, .. } => {
                         println!("status: {status:?}");
                         if status == ConnStatus::Connected {
                             connected = true;
-                            connected_at = Some(tokio::time::Instant::now());
+                            connected_at = Some(crate::rt::Instant::now());
                         }
                     }
                     ChatEvent::Message(m) => {

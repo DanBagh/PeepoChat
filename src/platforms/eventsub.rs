@@ -10,7 +10,7 @@ use std::time::Duration;
 use futures::{SinkExt, StreamExt};
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
-use tokio_tungstenite::tungstenite::Message;
+use crate::rt::ws::tungstenite::Message;
 
 use crate::config::Account;
 use crate::model::Platform;
@@ -103,7 +103,7 @@ async fn run(generation: u64) {
             Ok(s) => s,
             Err(err) => {
                 log::warn!("eventsub: could not check the Twitch token: {err:#}");
-                tokio::time::sleep(Duration::from_secs(60)).await;
+                crate::rt::sleep(Duration::from_secs(60)).await;
                 continue;
             }
         };
@@ -113,14 +113,14 @@ async fn run(generation: u64) {
             log::info!("eventsub: the Twitch account needs to sign in again for whispers and AutoMod");
             return;
         }
-        let started = std::time::Instant::now();
+        let started = crate::rt::Instant::now();
         if let Err(err) = session(generation, &account, whispers, automod).await {
             log::warn!("eventsub: {err:#}");
         }
         if started.elapsed() > Duration::from_secs(60) {
             backoff = 2;
         }
-        tokio::time::sleep(Duration::from_secs(backoff)).await;
+        crate::rt::sleep(Duration::from_secs(backoff)).await;
         backoff = (backoff * 2).min(120);
     }
 }
@@ -149,12 +149,12 @@ async fn subscribe(account: &Account, session_id: &str, kind: &str, version: &st
 }
 
 async fn session(generation: u64, account: &Account, whispers: bool, automod: bool) -> anyhow::Result<()> {
-    let (mut ws, _) = tokio_tungstenite::connect_async(WS_URL).await?;
+    let mut ws = crate::rt::ws::connect(WS_URL).await?;
     let mut session_id = String::new();
     let mut keepalive = Duration::from_secs(10);
     // Wait for the welcome, which carries the session id.
     while session_id.is_empty() {
-        let msg = tokio::time::timeout(Duration::from_secs(15), ws.next()).await?.ok_or_else(|| anyhow::anyhow!("closed before welcome"))??;
+        let msg = crate::rt::timeout(Duration::from_secs(15), ws.next()).await?.ok_or_else(|| anyhow::anyhow!("closed before welcome"))??;
         if let Message::Text(t) = msg {
             let v: Value = serde_json::from_str(&t)?;
             if v.pointer("/metadata/message_type").and_then(Value::as_str) == Some("session_welcome") {
@@ -175,10 +175,10 @@ async fn session(generation: u64, account: &Account, whispers: bool, automod: bo
     // Channels subscribed for AutoMod, and ones where the account isn't a moderator.
     let mut watched: HashSet<String> = HashSet::new();
     let mut refused: HashSet<String> = HashSet::new();
-    let mut check = tokio::time::interval(Duration::from_secs(5));
+    let mut check = crate::rt::interval(Duration::from_secs(5));
     loop {
         tokio::select! {
-            msg = tokio::time::timeout(keepalive + Duration::from_secs(10), ws.next()) => {
+            msg = crate::rt::timeout(keepalive + Duration::from_secs(10), ws.next()) => {
                 let msg = msg.map_err(|_| anyhow::anyhow!("no keepalive"))?.ok_or_else(|| anyhow::anyhow!("closed"))??;
                 match msg {
                     Message::Text(t) => {
@@ -197,7 +197,7 @@ async fn session(generation: u64, account: &Account, whispers: bool, automod: bo
             }
             _ = check.tick() => {
                 if !current(generation) {
-                    let _ = ws.close(None).await;
+                    let _ = futures::SinkExt::close(&mut ws).await;
                     return Ok(());
                 }
                 if !automod {

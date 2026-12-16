@@ -372,7 +372,7 @@ impl UserCard {
                     window.remove_window();
                 }))
                 .child(widgets::button("uc-open", format!("Open on {}", author.platform.label()), false).on_click(move |_, _, _| {
-                    let _ = open::that(&channel_url);
+                    crate::rt::open_url(&channel_url);
                 }))
                 .child({
                     let login = author.login.clone();

@@ -16,7 +16,7 @@ use crate::model::{ChannelInfo, ChatEvent, Outgoing, Platform};
 /// A live chat connection. Dropping it closes the connection.
 pub struct Connection {
     pub outgoing: tokio::sync::mpsc::UnboundedSender<Outgoing>,
-    pub task: tokio::task::AbortHandle,
+    pub task: crate::rt::AbortHandle,
 }
 
 impl Drop for Connection {
@@ -40,7 +40,7 @@ pub fn connect(channel: Arc<ChannelState>, tx: UnboundedSender<ChatEvent>) -> Co
 pub async fn history(channel: Arc<ChannelState>) -> Vec<Arc<crate::model::ChatMessage>> {
     if channel.key.platform == Platform::Kick && channel.info.read().kick_channel_id.is_none() {
         // The channel id arrives with the connection's channel refresh.
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        crate::rt::sleep(std::time::Duration::from_secs(3)).await;
     }
     let res = match channel.key.platform {
         Platform::Twitch => twitch::history(&channel).await,

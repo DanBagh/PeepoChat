@@ -244,14 +244,14 @@ pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, viewport_w: Pixels, room
         for (label, url) in sizes {
             let u = url.clone();
             opens.push(row(&format!("mm-e{ei}-open-{label}"), "image", format!("{label} image"), false, close.clone(), move |_, _| {
-                let _ = open::that(&u);
+                crate::rt::open_url(&u);
             }));
         }
         let mut copies: Vec<AnyElement> = Vec::new();
         if let Some((site, url)) = page {
             let (u, u2) = (url.clone(), url);
             opens.push(row(&format!("mm-e{ei}-page"), "external-link", format!("Open on {site}"), false, close.clone(), move |_, _| {
-                let _ = open::that(&u);
+                crate::rt::open_url(&u);
             }));
             copies.push(row(&format!("mm-e{ei}-copy-link"), "link", "Emote link".to_string(), false, close.clone(), move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(u2.clone()))));
         }

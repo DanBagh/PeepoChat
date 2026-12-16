@@ -4,13 +4,15 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::rt::Instant;
 
 use chrono::Local;
 use futures::channel::mpsc::UnboundedSender;
 use futures::{SinkExt, StreamExt};
 use gpui_kit::SharedString;
-use tokio_tungstenite::tungstenite::Message;
+use crate::rt::ws::tungstenite::Message;
 
 use super::{Connection, backoff, emit, emit_status, emit_system, my_logins};
 use crate::channel::ChannelState;
@@ -209,7 +211,7 @@ async fn run(
             return;
         }
         // Wait before reconnecting, but keep answering the input box.
-        let sleep = tokio::time::sleep(backoff(attempt));
+        let sleep = crate::rt::sleep(backoff(attempt));
         tokio::pin!(sleep);
         attempt = attempt.saturating_add(1);
         loop {
@@ -245,7 +247,7 @@ async fn session(
         account = Some(crate::auth::ensure_fresh(acct).await);
     }
 
-    let (ws, _) = tokio_tungstenite::connect_async(IRC_URL).await?;
+    let ws = crate::rt::ws::connect(IRC_URL).await?;
     let (mut sink, mut stream) = ws.split();
 
     let nick = match &account {
@@ -266,19 +268,19 @@ async fn session(
     let my_logins = my_logins(crate::model::Platform::Twitch);
     let mut me = SelfState::default();
     let mut pending: VecDeque<Pending> = VecDeque::new();
-    let mut deadline = tokio::time::Instant::now() + READ_TIMEOUT;
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let mut deadline = crate::rt::Instant::now() + READ_TIMEOUT;
+    let mut tick = crate::rt::interval(Duration::from_secs(1));
 
     loop {
         tokio::select! {
-            frame = tokio::time::timeout_at(deadline, stream.next()) => {
+            frame = crate::rt::timeout_at(deadline, stream.next()) => {
                 let frame = match frame {
                     Err(_) => return Ok(SessionEnd::Reconnect("Connection timed out".into())),
                     Ok(None) => return Ok(SessionEnd::Reconnect("Connection closed".into())),
                     Ok(Some(Err(e))) => return Err(e.into()),
                     Ok(Some(Ok(f))) => f,
                 };
-                deadline = tokio::time::Instant::now() + READ_TIMEOUT;
+                deadline = crate::rt::Instant::now() + READ_TIMEOUT;
                 let text = match frame {
                     Message::Text(t) => t.to_string(),
                     Message::Close(_) => return Ok(SessionEnd::Reconnect("Connection closed by server".into())),
@@ -961,9 +963,9 @@ mod tests {
             let ch = ChannelState::new(info);
             let (tx, mut rx) = futures::channel::mpsc::unbounded();
             let conn = connect(ch, tx);
-            let end = tokio::time::Instant::now() + Duration::from_secs(20);
+            let end = crate::rt::Instant::now() + Duration::from_secs(20);
             let (mut connected, mut chats) = (false, 0);
-            while let Ok(Some(ev)) = tokio::time::timeout_at(end, rx.next()).await {
+            while let Ok(Some(ev)) = crate::rt::timeout_at(end, rx.next()).await {
                 match ev {
                     ChatEvent::Status { status, .. } => {
                         println!("status: {status:?}");
