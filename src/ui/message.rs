@@ -53,14 +53,28 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
         row = row.child(platform_glyph(msg.channel.platform, fs * 0.95));
     }
 
+    // Events with no message of their own (gifts, plain subs): one line, not
+    // a summary above an empty "name:" row.
+    let empty_event = msg.segments.is_empty() && msg.system_text.is_some() && msg.author.is_some();
+    let names_author = empty_event
+        && msg.author.as_ref().zip(msg.system_text.as_ref()).is_some_and(|(a, t)| {
+            let t = t.to_lowercase();
+            t.starts_with(&a.display_name.to_lowercase()) || t.starts_with(&a.login.to_lowercase())
+        });
     let mut name_color = c(pal().text);
     if let Some(author) = &msg.author {
         for (bi, badge) in author.badges.iter().enumerate() {
             row = row.child(render_badge(badge, ix, bi));
         }
         name_color = name_color_of(author).into();
-        row = row.child(render_name(author, ix, msg.kind == MessageKind::Action, ctx));
-        if msg.kind != MessageKind::Action && l.colon_after_name {
+        if !names_author {
+            row = row.child(render_name(author, ix, msg.kind == MessageKind::Action, ctx));
+        }
+        if empty_event {
+            if let Some(sys) = &msg.system_text {
+                row = row.child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(pal().text)).child(sys.clone()));
+            }
+        } else if msg.kind != MessageKind::Action && l.colon_after_name {
             row = row.child(div().ml(px(-4.)).text_color(c(pal().text_dim)).child(":"));
         }
     }
@@ -125,7 +139,7 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                 .child(div().truncate().max_w(px(520.)).child(reply.text.clone())),
         );
     }
-    if let Some(sys) = &msg.system_text {
+    if let Some(sys) = msg.system_text.as_ref().filter(|_| !empty_event) {
         col = col.child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(pal().text)).child(sys.clone()));
     }
     let has_body = msg.author.is_some() || !msg.segments.is_empty();
