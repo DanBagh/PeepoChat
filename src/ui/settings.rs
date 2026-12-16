@@ -459,7 +459,7 @@ impl SettingsPanel {
             let selected = entry.name == current;
             let preview = theme::parse(&format!("{{\"base\":{:?}}}", entry.name)).ok();
             let swatches: Vec<u32> = match (&entry.path, preview) {
-                _ if entry.name == theme::SYSTEM_THEME => vec![0x0F1013FF, 0x8B7BFFFF, 0xFAFAFBFF, 0x6B5BE6FF],
+                _ if entry.name == theme::SYSTEM_THEME => vec![0x0F1013FF, 0x33F594FF, 0xFAFAFBFF, 0x01B85DFF],
                 (None, Some(t)) => vec![t.colors.bg, t.colors.panel, t.colors.accent, t.colors.text],
                 _ => entry
                     .path

@@ -100,8 +100,9 @@ colors! {
     text_dim = 0xB9BCC6FF,
     muted = 0x81858FFF,
     faint = 0x5B5F69FF,
-    accent = 0x8B7BFFFF,
-    accent_soft = 0x8B7BFF26,
+    // Spring green, the accent of the original PeepoChat (Nuxt UI's dark-mode shade, 400).
+    accent = 0x33F594FF,
+    accent_soft = 0x33F59426,
     /// Text drawn on top of `accent`.
     on_accent = 0x0B0B10FF,
     hover = 0xFFFFFF0A,
@@ -109,7 +110,7 @@ colors! {
     row_separator = 0xFFFFFF08,
     mention_bg = 0xFF4D6D1F,
     mention_bar = 0xFF4D6DFF,
-    mention_text = 0xC9C1FFFF,
+    mention_text = 0xB2FFD7FF,
     first_msg_bg = 0x3BD67F14,
     first_msg_bar = 0x3BD67FFF,
     live = 0xFF3B47FF,
@@ -245,9 +246,9 @@ pub fn builtin() -> Vec<Theme> {
         border: 0x232329FF,
         border_soft: 0x16161BFF,
         row_alt: 0xFFFFFF05,
-        accent: 0x6EA8FFFF,
-        accent_soft: 0x6EA8FF26,
-        mention_text: 0xBBD4FFFF,
+        accent: 0x33F594FF,
+        accent_soft: 0x33F59426,
+        mention_text: 0xB2FFD7FF,
         ..Colors::default()
     };
 
@@ -262,9 +263,9 @@ pub fn builtin() -> Vec<Theme> {
         border: 0x333333FF,
         border_soft: 0x262626FF,
         row_alt: 0xFFFFFF07,
-        accent: 0x4FA3FFFF,
-        accent_soft: 0x4FA3FF26,
-        mention_text: 0xA9D0FFFF,
+        accent: 0x33F594FF,
+        accent_soft: 0x33F59426,
+        mention_text: 0xB2FFD7FF,
         timestamp: 0x7A7A7AFF,
         ..Colors::default()
     };
@@ -299,14 +300,15 @@ pub fn builtin() -> Vec<Theme> {
         text_dim: 0x3A3D45FF,
         muted: 0x6A6E78FF,
         faint: 0x9A9EA8FF,
-        accent: 0x6B5BE6FF,
-        accent_soft: 0x6B5BE622,
-        on_accent: 0xFFFFFFFF,
+        // A deeper spring green: the bright one is hard to read on white, and so is white text on green.
+        accent: 0x01B85DFF,
+        accent_soft: 0x01B85D22,
+        on_accent: 0x0B0B10FF,
         hover: 0x0000000A,
         row_alt: 0x00000005,
         row_separator: 0x0000000A,
         mention_bg: 0xFF4D6D1A,
-        mention_text: 0x4A3CC2FF,
+        mention_text: 0x05904CFF,
         first_msg_bg: 0x1FAF5F14,
         live_text: 0xD1293AFF,
         link: 0x2D6FD6FF,
