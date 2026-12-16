@@ -14,6 +14,7 @@ mod model;
 mod notify;
 mod platforms;
 mod rt;
+mod secrets;
 mod sister;
 mod streamer;
 mod tokenize;
@@ -26,6 +27,10 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("peepochat=info")).init();
     let _ = rt::runtime();
     let _ = config::config();
+    // Move tokens an older config.json still holds into the credential store.
+    if config::config().read().accounts.list.iter().any(|a| !a.access_token.is_empty()) && secrets::supported() {
+        config::save();
+    }
 
     gpui_kit::application().with_assets(assets::Assets).run(move |cx| {
         gpui_kit::init(cx);

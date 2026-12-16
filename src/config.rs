@@ -304,6 +304,8 @@ pub fn config() -> &'static RwLock<Config> {
             .unwrap_or_default();
         let mut cfg = cfg;
         cfg.accounts.migrate();
+        // Tokens are kept in the OS credential store; older configs still have them here and move over on the next save.
+        crate::secrets::load(&mut cfg.accounts.list);
         RwLock::new(cfg)
     })
 }
@@ -319,7 +321,8 @@ pub fn account(p: Platform) -> Option<Account> {
 
 /// Write the config to disk (atomically via a temp file).
 pub fn save() {
-    let snapshot = config().read().clone();
+    let mut snapshot = config().read().clone();
+    crate::secrets::store(&mut snapshot.accounts.list);
     let dir = config_dir();
     if let Err(err) = std::fs::create_dir_all(&dir) {
         log::error!("could not create config dir: {err}");

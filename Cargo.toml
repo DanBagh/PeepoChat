@@ -19,6 +19,7 @@ linkify = "0.10"
 parking_lot = "0.12"
 regex = "1"
 notify-rust = "4"
+keyring = { version = "3", features = ["windows-native", "apple-native"] }
 dirs = "6"
 rand = "0.9"
 log = "0.4"
