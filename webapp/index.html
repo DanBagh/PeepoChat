@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PeepoChat</title>
+  <link rel="icon" href="logo.png">
+  <style>
+    /* GPUI adds one canvas to <body> and sizes it to the page. */
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #0f1013; color: #c8c8d0; }
+    #loading { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      font: 14px system-ui, sans-serif; }
+  </style>
+</head>
+<body>
+  <div id="loading">Loading PeepoChat…</div>
+  <script type="module">
+    import init from "./pkg/peepochat.js";
+    try {
+      // Runs the app's `main`, which opens the window and keeps running.
+      await init();
+    } catch (err) {
+      document.getElementById("loading").textContent = "PeepoChat could not start: " + err;
+      throw err;
+    }
+    document.getElementById("loading").remove();
+  </script>
+</body>
+</html>

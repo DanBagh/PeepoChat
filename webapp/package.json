@@ -1,0 +1,9 @@
+{
+  "name": "peepochat-webapp",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build.ts",
+    "serve": "bun serve.ts"
+  }
+}
