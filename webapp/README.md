@@ -27,7 +27,8 @@ Always go through `bun run`, which puts `wasm-opt` from node_modules on the PATH
 
 ## Deploy
 
-`wrangler.jsonc` serves `dist/` as static assets. The code lives under
+`wrangler.jsonc` serves `dist/` as static assets, and `worker.ts` answers
+`/api/*` (only the Kick token exchange so far). The code lives under
 `pkg/<hash>/` and is cached for a year; `index.html` is always revalidated
 (see `_headers`). Workers allow 25 MiB per file, and the release wasm is well under that.
 
@@ -38,6 +39,16 @@ bun run deploy:preview   # release build, then wrangler deploy --env preview
 The preview environment is the Worker `peepochat-web-preview`, on
 https://preview.peepochat.com (custom domain) and on its workers.dev address.
 Production (app.peepochat.com) isn't configured yet.
+
+The build takes the client ids from `.env` at the repo root, like the desktop
+build, but only the `*_CLIENT_ID` values go into the wasm (build.rs and
+`Credentials::built_in`): everything in it is public. Kick's secret is a
+Worker secret, set once per environment:
+
+```sh
+bunx wrangler secret put PEEPOCHAT_KICK_CLIENT_ID --env preview
+bunx wrangler secret put PEEPOCHAT_KICK_CLIENT_SECRET --env preview
+```
 
 `CARGO_TARGET_DIR` is respected, so the wasm build can share a target folder with other checkouts.
 
@@ -56,10 +67,13 @@ The desktop code is shared. Only what a browser can't do is split, with `cfg(tar
 | Settings, mentions (`src/store.rs`) | files in the config folder | `localStorage` (`peepochat/config.json`, …) |
 | Fonts | system fonts | Inter and Fira Mono bundled in the wasm (`assets/fonts`, SIL OFL) |
 | Icons | embedded | fetched from `/assets/icons/` on first use (copied there by `build.ts`) |
+| Sign-in (`src/auth.rs`, `auth::web`) | device code (Twitch), loopback redirect (Kick, YouTube) | a pop-up that redirects to `/auth/<platform>` (`auth.html`), which hands the result back over a `BroadcastChannel`. Twitch: implicit flow. Kick: code + PKCE, exchanged and refreshed by `worker.ts`. YouTube: not offered yet |
 | Tokens (`src/web/secrets.rs`) | OS credential store | stored with the config for now |
 | Audio (`src/web/audio.rs`) | rodio | stand-in that says "Not in the browser yet" |
 | Notifications, OBS detection, updater | OS | off (a page reload is the update) |
 | Links | `open` | `window.open` in a new tab |
+| Title bar | update button | also "Download for desktop" (the newest release's file for the visitor's OS, `src/web/download.rs`) and a GitHub link |
+| Right-click | the OS sends a right-button press | also a lone `contextmenu` (Ctrl+click on a Mac, long press), turned into one by `index.html` |
 
 Rules for new code: use `crate::rt::{spawn, sleep, timeout, Instant}` and
 `crate::rt::ws`, not tokio's timers or sockets directly. tokio's channels and
@@ -71,9 +85,9 @@ cargo check --target wasm32-unknown-unknown
 
 ## What works now
 
-Signed out, read-only Twitch: add a channel, 7TV sister detection, recent
-history, badges, 7TV/BTTV/FFZ emotes, replies and live messages over Twitch
-IRC (wss), with the channel list kept across reloads.
+Twitch chat (history, badges, 7TV/BTTV/FFZ emotes, replies, live messages over
+IRC on wss) with 7TV sister detection, and signing in to Twitch and Kick to
+send. The channel list and accounts are kept across reloads.
 
 ## Plan for the rest
 
@@ -95,18 +109,14 @@ the Worker (`wrangler secret put`), never in the wasm.
    13.5 MiB (5.4 MB gzipped). To go further, check what pulls in the most code
    (`twiggy top`). The likely candidates are TikTok's protobuf code, the
    tree-sitter/markdown parts of gpui-component and the image decoders.
-2. **Sign-in.**
-   - Twitch: the implicit OAuth flow with a redirect back to the app
-     (`/auth/twitch`), so it needs no secret and no Worker. The device-code
-     flow the desktop uses also works if id.twitch.tv allows the origin.
-   - Kick and YouTube (Google): authorization code + PKCE with a redirect to
-     `/auth/<platform>`. The code-for-token exchange and refreshes go
-     through Worker routes (`/api/auth/kick/token`, `/api/auth/google/token`),
-     which add the client secret. `auth::loopback_authorize` becomes a page
-     redirect on the web.
-   - Tokens: start in `localStorage`, like the config. Better later: the
-     Worker keeps refresh tokens in an HttpOnly cookie session, and the page
-     only ever holds short-lived access tokens.
+2. **Sign-in.** Twitch and Kick work (see the table). Still to do:
+   - YouTube: the same as Kick (`/auth/youtube`, `/api/auth/google/token`
+     and refresh), once Google raises the quota and there is a privacy policy.
+   - Twitch's implicit flow has no refresh token: when the token expires
+     (about two months) the user signs in again.
+   - Tokens are in `localStorage` with the config. Better later: the Worker
+     keeps refresh tokens in an HttpOnly cookie session, and the page only
+     ever holds short-lived access tokens.
 3. **Kick.** The Pusher chat socket works from a page. kick.com's JSON API
    doesn't send CORS headers and sits behind bot protection, so channel lookup,
    history and sending go through a Worker proxy (`/api/kick/*`) limited to
