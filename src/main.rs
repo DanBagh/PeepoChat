@@ -11,6 +11,7 @@ mod highlights;
 mod images;
 mod mentions;
 mod model;
+mod notify;
 mod platforms;
 mod rt;
 mod sister;

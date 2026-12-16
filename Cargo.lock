@@ -5302,6 +5302,7 @@ dependencies = [
  "gpui-kit",
  "linkify",
  "log",
+ "notify-rust",
  "open",
  "parking_lot",
  "rand 0.9.5",

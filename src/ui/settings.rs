@@ -533,6 +533,7 @@ impl SettingsPanel {
             .child(Self::toggle("Animated emotes", "Play GIF and animated WebP emotes", s.animate_emotes, |s, v| s.animate_emotes = v, cx))
             .child(Self::toggle("Link previews", "Show titles and details for links (contacts the linked site)", s.link_previews, |s, v| s.link_previews = v, cx))
             .child(Self::toggle("Inline audio player", "Play .mp3, .ogg and .wav links right in chat", s.inline_audio, |s, v| s.inline_audio = v, cx))
+            .child(Self::toggle("Live notifications", "A desktop notification when one of your channels goes live (a note is always added to its chat)", s.live_notifications, |s, v| s.live_notifications = v, cx))
     }
 
     fn page_mentions(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

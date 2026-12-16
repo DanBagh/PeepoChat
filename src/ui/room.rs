@@ -27,6 +27,8 @@ pub struct Room {
     pub is_active: bool,
     /// Platform used for sending (must be one of the room's platforms).
     pub send_platform: Option<Platform>,
+    /// Channels whose live status has been reported at least once.
+    live_known: std::collections::HashSet<ChannelKey>,
     pub reply_to: Option<Arc<ChatMessage>>,
     /// Text to add to the message box of the pane showing this room (e.g. a
     /// mention from a user card window).
@@ -97,6 +99,7 @@ impl Room {
             unread_mention: false,
             is_active: false,
             send_platform: None,
+            live_known: Default::default(),
             reply_to: None,
             pending_insert: None,
             flash: None,
@@ -275,7 +278,20 @@ impl Room {
     }
 
     fn apply_channel_update(&mut self, fresh: ChannelInfo, cx: &mut Context<Self>) {
-        if let Some(ch) = self.channels.iter().find(|c| c.key == fresh.key()) {
+        let key = fresh.key();
+        // Only a change seen after the first update counts as going live, so opening the app doesn't announce every channel that is already live.
+        let known = !self.live_known.insert(key.clone());
+        if let Some(ch) = self.channels.iter().find(|c| c.key == key).cloned() {
+            let was_live = ch.info.read().live.is_some();
+            if known && !was_live {
+                if let Some(lv) = &fresh.live {
+                    let title = lv.title.clone();
+                    self.note(format!("{} went live on {}{}", fresh.display_name, fresh.platform.label(), if title.is_empty() { String::new() } else { format!(": {title}") }), cx);
+                    if config::config().read().settings.live_notifications {
+                        crate::notify::went_live(&fresh.display_name, fresh.platform.label(), &title);
+                    }
+                }
+            }
             let mut info = ch.info.write();
             if let Some(lv) = &fresh.live {
                 info.last_title = Some(lv.title.clone());
