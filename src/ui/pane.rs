@@ -5,8 +5,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, anchored, deferred, div, list, prelude::*, px,
+    Window, anchored, deferred, div, list, prelude::*, px, ListAlignment, ListState,
 };
+use std::rc::Rc;
 
 use crate::config;
 use crate::model::{ConnStatus, Platform};
@@ -97,6 +98,8 @@ pub struct Pane {
     pick_search: Entity<InputState>,
     /// Room on the left for the sidebar button over the message box.
     pub gutter: f32,
+    /// Ctrl+F search in this chat.
+    search: Option<ChatSearch>,
     _subs: Vec<Subscription>,
 }
 
@@ -172,6 +175,7 @@ impl Pane {
             autoscroll_task: None,
             pick_search,
             gutter: 0.,
+            search: None,
             _subs: vec![sub, pick_sub],
         };
         this.set_room(room, cx);
@@ -825,6 +829,152 @@ impl Pane {
         Some(deferred(anchored().position(at).snap_to_window_with_margin(px(8.)).child(panel)).with_priority(2).into_any_element())
     }
 
+    /// Open (or focus) the search bar of this chat.
+    pub fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.room.is_none() {
+            return;
+        }
+        if self.search.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search this chat · from:name has:link has:emote is:mention"));
+            let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    if let Some(s) = &mut this.search {
+                        s.seen = usize::MAX;
+                    }
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => {
+                    // Enter jumps to the newest match.
+                    if let Some(m) = this.search.as_ref().and_then(|s| s.results.last().cloned()) {
+                        this.jump_to(m, window, cx);
+                    }
+                }
+                _ => {}
+            });
+            self.search = Some(ChatSearch { input, results: Rc::new(Vec::new()), list: ListState::new(0, ListAlignment::Bottom, px(400.)), seen: usize::MAX, _sub: sub });
+        }
+        if let Some(s) = &self.search {
+            s.input.update(cx, |i, cx| gpui_kit::Focusable::focus_handle(i, cx).focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Developer hook: open the search with `q` typed in.
+    pub fn dev_search(&mut self, q: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_search(window, cx);
+        if let Some(s) = &self.search {
+            s.input.update(cx, |i, cx| i.set_value(q.to_string(), window, cx));
+            self.search.as_mut().unwrap().seen = usize::MAX;
+        }
+        cx.notify();
+    }
+
+    pub fn close_search(&mut self, cx: &mut Context<Self>) {
+        self.search = None;
+        cx.notify();
+    }
+
+    /// Close the search and show `msg` in the chat, highlighted.
+    fn jump_to(&mut self, msg: std::sync::Arc<crate::model::ChatMessage>, window: &mut Window, cx: &mut Context<Self>) {
+        self.search = None;
+        if let Some(room) = &self.room {
+            room.update(cx, |r, cx| {
+                r.reveal(&msg.id, msg.received_at, cx);
+            });
+        }
+        self.focus_composer(window, cx);
+        cx.notify();
+    }
+
+    /// Re-run the search when the query or the chat changed.
+    fn refresh_search(&mut self, cx: &mut Context<Self>) {
+        let (Some(s), Some(room)) = (&mut self.search, &self.room) else { return };
+        let room = room.read(cx);
+        let stamp = room.messages.len() ^ room.messages.back().map(|m| m.received_at.timestamp_millis() as usize).unwrap_or(0);
+        if stamp == s.seen {
+            return;
+        }
+        s.seen = stamp;
+        let query = s.input.read(cx).value().to_string();
+        let results = room.search(&query);
+        let follow = s.list.logical_scroll_top().item_ix + 30 >= s.results.len();
+        s.results = Rc::new(results);
+        s.list.reset(s.results.len());
+        if follow {
+            s.list.scroll_to(gpui_kit::ListOffset { item_ix: s.results.len(), offset_in_item: px(0.) });
+        }
+    }
+
+    fn render_search(&mut self, room_entity: &Entity<Room>, cx: &mut Context<Self>) -> Option<(AnyElement, Option<AnyElement>)> {
+        self.refresh_search(cx);
+        let s = self.search.as_ref()?;
+        let p = pal();
+        let query_empty = s.input.read(cx).value().trim().is_empty();
+        let n = s.results.len();
+        let bar = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1p5()
+            .border_b_1()
+            .border_color(c(p.border_soft))
+            .bg(c(p.panel))
+            .child(icon("search", 14., p.muted))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .capture_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
+                        if ev.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            this.close_search(cx);
+                            this.focus_composer(window, cx);
+                        }
+                    }))
+                    .child(Input::new(&s.input)),
+            )
+            .child(div().flex_none().text_size(px(11.5)).text_color(c(p.muted)).child(if query_empty { String::new() } else if n == 1 { "1 match".into() } else { format!("{n} matches") }))
+            .child(icon_button("search-close", "x", 14.).tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Close search (Esc)".into()), cx)).on_click(cx.listener(|this, _, window, cx| {
+                this.close_search(cx);
+                this.focus_composer(window, cx);
+            })));
+        if query_empty {
+            return Some((bar.into_any_element(), None));
+        }
+        let results = s.results.clone();
+        let room = room_entity.read(cx);
+        let multi = room.platforms().len() > 1;
+        let weak = room_entity.downgrade();
+        let chat_font: SharedString = th().fonts.chat.clone().into();
+        let me = cx.entity().downgrade();
+        let body = if results.is_empty() {
+            div().flex_1().flex().items_center().justify_center().text_color(c(p.muted)).text_size(px(13.)).child("No messages match. Searches what's loaded in this chat.").into_any_element()
+        } else {
+            list(s.list.clone(), move |ix, _, _| {
+                let Some(msg) = results.get(ix).cloned() else { return div().into_any_element() };
+                let ctx = RowCtx { room: weak.clone(), settings: config::config().read().settings.clone(), multi_platform: multi, layout: lay(), chat_font: chat_font.clone(), on_menu: None, flash: None, tint_mentions: true };
+                let me = me.clone();
+                let m2 = msg.clone();
+                div()
+                    .id(("search-hit", ix))
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| {
+                        let _ = me.update(cx, |this, cx| this.jump_to(m2.clone(), window, cx));
+                    })
+                    .child(render_message(&msg, ix, &ctx))
+                    .into_any_element()
+            })
+            .size_full()
+            .into_any_element()
+        };
+        let panel = div().id("search-results").flex_1().min_h_0().flex().flex_col().bg(c(p.bg)).child(body).child(
+            div().flex_none().px_3().py_1().border_t_1().border_color(c(p.border_soft)).text_size(px(11.)).text_color(c(p.faint)).child("Click a message to see it in the chat · Enter jumps to the newest · Esc closes"),
+        );
+        Some((bar.into_any_element(), Some(panel.into_any_element())))
+    }
+
     fn render_chat(&self, room_entity: &Entity<Room>, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let room = room_entity.read(cx);
@@ -1231,7 +1381,19 @@ impl Render for Pane {
             self.composer.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
         }
         let body: Vec<AnyElement> = match self.room.clone() {
-            Some(room) => vec![self.render_header(&room, cx), self.render_chat(&room, cx), self.render_composer(&room, cx)],
+            Some(room) => {
+                let header = self.render_header(&room, cx);
+                let chat = match self.render_search(&room, cx) {
+                    // Searching: the bar, then the matches in place of the chat.
+                    Some((bar, Some(results))) => vec![bar, results],
+                    Some((bar, None)) => vec![bar, self.render_chat(&room, cx)],
+                    None => vec![self.render_chat(&room, cx)],
+                };
+                let mut v = vec![header];
+                v.extend(chat);
+                v.push(self.render_composer(&room, cx));
+                v
+            }
             None => vec![self.render_picker(cx)],
         };
         let dragging = cx.has_active_drag() && !crate::ui::RESIZING.load(std::sync::atomic::Ordering::Relaxed);
@@ -1276,4 +1438,13 @@ impl Render for Pane {
             .children(body)
             .children(overlay)
     }
+}
+
+struct ChatSearch {
+    input: Entity<InputState>,
+    results: Rc<Vec<std::sync::Arc<crate::model::ChatMessage>>>,
+    list: ListState,
+    /// Chat state the results were computed for (usize::MAX: query changed).
+    seen: usize,
+    _sub: Subscription,
 }

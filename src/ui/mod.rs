@@ -248,6 +248,18 @@ impl Workspace {
             }
         } else if std::env::var("PEEPOCHAT_DEV_SETTINGS").is_ok() {
             this.open_settings(SettingsPage::Accounts, None, cx);
+        } else if let Ok(q) = std::env::var("PEEPOCHAT_DEV_SEARCH") {
+            // Wait for some chat to arrive, then search the last split.
+            let last = this.panes.last().map(|(p, _)| p.downgrade());
+            window.spawn(cx, async move |cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(20)).await;
+                let _ = cx.update(|window, cx| {
+                    if let Some(p) = last.and_then(|p| p.upgrade()) {
+                        p.update(cx, |p, cx| p.dev_search(&q, window, cx));
+                    }
+                });
+            })
+            .detach();
         }
         this
     }
@@ -2147,6 +2159,12 @@ impl Render for Workspace {
                         pane.update(cx, |p, cx| p.focus_composer(window, cx));
                     }
                     return;
+                }
+                if ev.keystroke.key == "f" && (m.control || m.platform) && !m.shift {
+                    cx.stop_propagation();
+                    if let Some((pane, _)) = this.panes.get(this.focused) {
+                        pane.update(cx, |p, cx| p.open_search(window, cx));
+                    }
                 }
                 if ev.keystroke.key == "k" && (m.control || m.platform) {
                     cx.stop_propagation();

@@ -380,6 +380,51 @@ impl Room {
     /// Scroll to a message (by id, else the one closest in time) and stop
     /// following new messages so it stays in view. Returns false when the
     /// message is older than anything still loaded.
+    /// Messages matching a search, oldest first. Words must all appear
+    /// (case-insensitive); `from:name`, `has:link`, `has:emote`,
+    /// `is:mention` and `is:first` narrow it further.
+    pub fn search(&self, query: &str) -> Vec<Arc<ChatMessage>> {
+        use crate::model::Segment;
+        let mut words: Vec<String> = Vec::new();
+        let mut from: Vec<String> = Vec::new();
+        let (mut link, mut emote, mut mention, mut first) = (false, false, false, false);
+        for w in query.split_whitespace() {
+            let lw = w.to_lowercase();
+            match lw.split_once(':') {
+                Some(("from", name)) if !name.is_empty() => from.push(name.trim_start_matches('@').to_string()),
+                Some(("has", "link")) => link = true,
+                Some(("has", "emote")) => emote = true,
+                Some(("is", "mention")) => mention = true,
+                Some(("is", "first")) => first = true,
+                _ => words.push(lw),
+            }
+        }
+        if words.is_empty() && from.is_empty() && !(link || emote || mention || first) {
+            return Vec::new();
+        }
+        self.messages
+            .iter()
+            .filter(|m| {
+                let Some(a) = &m.author else { return false };
+                if !from.is_empty() && !from.iter().any(|f| a.login.to_lowercase().contains(f.as_str()) || a.display_name.to_lowercase().contains(f.as_str())) {
+                    return false;
+                }
+                if link && !m.segments.iter().any(|s| matches!(s, Segment::Link(_))) {
+                    return false;
+                }
+                if emote && !m.segments.iter().any(|s| matches!(s, Segment::Emote { .. })) {
+                    return false;
+                }
+                if (mention && !m.mentions_me) || (first && !matches!(m.kind, crate::model::MessageKind::FirstMessage)) {
+                    return false;
+                }
+                let text = m.plain_text.to_lowercase();
+                words.iter().all(|w| text.contains(w.as_str()))
+            })
+            .cloned()
+            .collect()
+    }
+
     pub fn reveal(&mut self, id: &str, at: chrono::DateTime<chrono::Local>, cx: &mut Context<Self>) -> bool {
         let found = (!id.is_empty()).then(|| self.messages.iter().position(|m| m.id == id)).flatten();
         let ix = found.unwrap_or_else(|| self.messages.partition_point(|m| m.received_at < at));
