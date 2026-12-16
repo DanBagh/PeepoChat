@@ -4,6 +4,7 @@
 //! personal 7TV emotes of the sender > channel 7TV > channel BTTV >
 //! channel FFZ > global 7TV > global BTTV > global FFZ.
 
+pub mod badges;
 pub mod bttv;
 pub mod ffz;
 pub mod seventv;
@@ -141,13 +142,14 @@ pub fn completion_names(channel: &ChannelState) -> Vec<String> {
 
 /// Load global emotes/badges from every provider. Safe to call once at start.
 pub async fn load_globals() {
-    let (a, b, c, d) = futures::join!(
+    let (a, b, c, d, e) = futures::join!(
         seventv::load_global(),
         bttv::load_global(),
         ffz::load_global(),
         twitch::load_global_badges(),
+        badges::load(),
     );
-    for (name, res) in [("7tv", a), ("bttv", b), ("ffz", c), ("twitch badges", d)] {
+    for (name, res) in [("7tv", a), ("bttv", b), ("ffz", c), ("twitch badges", d), ("ffz/bttv badges", e)] {
         if let Err(err) = res {
             log::warn!("failed to load global {name}: {err:#}");
         }

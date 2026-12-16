@@ -276,6 +276,7 @@ fn render_badge(badge: &Arc<crate::model::Badge>, ix: usize, bi: usize) -> AnyEl
     div()
         .id(("badge", ix * 64 + bi))
         .flex_none()
+        .when_some(crate::emotes::badges::background(badge), |d, bg| d.bg(c(bg)).rounded(px(2.)))
         .child(inner)
         .tooltip(move |_, cx| TooltipView::build(TooltipContent::Badge(b.clone()), cx))
         .into_any_element()

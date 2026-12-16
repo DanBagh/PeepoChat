@@ -423,6 +423,7 @@ fn build_author(
     if let Some(b) = crate::emotes::seventv_badge_for(Platform::Twitch, user_id) {
         out_badges.push(b);
     }
+    out_badges.extend(crate::emotes::badges::for_user(user_id));
     let paint = if crate::config::config().read().settings.seventv_paints {
         crate::emotes::paint_for(Platform::Twitch, user_id)
     } else {
