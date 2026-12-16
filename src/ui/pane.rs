@@ -90,7 +90,6 @@ pub struct Pane {
     /// Open emote picker.
     picker: Option<EmotePicker>,
     /// Right-clicked message and where.
-    msg_menu: Option<(std::sync::Arc<crate::model::ChatMessage>, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// Right-click menu of the header: a channel's glyph (index) or the chat.
     header_menu: Option<(Option<usize>, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// Middle-button autoscroll in progress.
@@ -191,7 +190,6 @@ impl Pane {
             room_sub: None,
             placeholder: SharedString::default(),
             picker: None,
-            msg_menu: None,
             header_menu: None,
             autoscroll: None,
             autoscroll_task: None,
@@ -215,7 +213,6 @@ impl Pane {
         self.room = room;
         self.completion = None;
         self.picker = None;
-        self.msg_menu = None;
         self.header_menu = None;
         cx.notify();
     }
@@ -1340,7 +1337,7 @@ impl Pane {
         Some((bar.into_any_element(), Some(panel.into_any_element())))
     }
 
-    fn render_chat(&self, room_entity: &Entity<Room>, viewport_w: gpui_kit::Pixels, cx: &mut Context<Self>) -> AnyElement {
+    fn render_chat(&self, room_entity: &Entity<Room>, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let room = room_entity.read(cx);
         let state = room.list.clone();
@@ -1350,13 +1347,8 @@ impl Pane {
         let following = state.is_following_tail();
         let empty = room.messages.is_empty();
         let chat_font: SharedString = th().fonts.chat.clone().into();
-        let me = cx.entity().downgrade();
-        let on_menu: crate::ui::message::MenuHandler = std::rc::Rc::new(move |m, at, _, cx| {
-            let _ = me.update(cx, |this, cx| {
-                this.msg_menu = Some((m, at));
-                cx.notify();
-            });
-        });
+        let menu_room = room_entity.downgrade();
+        let on_menu: crate::ui::message::MenuHandler = std::rc::Rc::new(move |m, at, window, cx| crate::ui::msg_menu::open(m, at, menu_room.clone(), window, cx));
 
         let chat_list = list(state.clone(), move |ix, _window, cx| {
             let ctx = RowCtx {
@@ -1455,16 +1447,6 @@ impl Pane {
             container = container.child(deferred(anchored().position(a.anchor - gpui_kit::point(px(11.), px(11.))).child(
                 div().size(px(22.)).rounded_full().bg(c(p.elevated)).border_1().border_color(c(p.border)).flex().items_center().justify_center().child(icon("chevrons-up-down", 13., p.text_dim)),
             )));
-        }
-        if let Some((msg, at)) = self.msg_menu.clone() {
-            let weak = cx.entity().downgrade();
-            let close: std::rc::Rc<dyn Fn(&mut gpui_kit::App)> = std::rc::Rc::new(move |cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    this.msg_menu = None;
-                    cx.notify();
-                });
-            });
-            container = container.child(deferred(crate::ui::msg_menu::render(msg, at, viewport_w, room_entity.downgrade(), close)).with_priority(2));
         }
         container.into_any_element()
     }
@@ -1761,8 +1743,8 @@ impl Render for Pane {
                 let chat = match self.render_search(&room, cx) {
                     // Searching: the bar, then the matches in place of the chat.
                     Some((bar, Some(results))) => vec![bar, results],
-                    Some((bar, None)) => vec![bar, self.render_chat(&room, window.viewport_size().width, cx)],
-                    None => vec![self.render_chat(&room, window.viewport_size().width, cx)],
+                    Some((bar, None)) => vec![bar, self.render_chat(&room, cx)],
+                    None => vec![self.render_chat(&room, cx)],
                 };
                 let mut v = vec![header];
                 v.extend(chat);

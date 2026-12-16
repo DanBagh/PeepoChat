@@ -7,6 +7,7 @@ pub mod mentions;
 pub mod message;
 pub mod msg_menu;
 pub mod pane;
+pub mod popup;
 pub mod room;
 pub mod scrollbar;
 pub mod settings;
@@ -234,7 +235,14 @@ impl Workspace {
             sidebar_anim: None,
             mentions_page: None,
             mention_version: crate::mentions::version(),
-            _subs: vec![appearance_sub],
+            _subs: vec![
+                appearance_sub,
+                cx.observe_window_activation(window, |_, window, cx| {
+                    if !window.is_window_active() {
+                        popup::owner_deactivated(cx);
+                    }
+                }),
+            ],
             _tasks: vec![redraw, ticker],
         };
         for (i, room) in saved.into_iter().enumerate() {
@@ -2740,6 +2748,8 @@ impl Render for Popout {
 
 /// A left click first lets go of the focused text box; a click on a text box focuses it again right after, so clicking the chat or empty space leaves nothing focused (Enter goes back to the message box).
 fn blur_on_click(ev: &gpui_kit::MouseDownEvent, window: &mut Window, cx: &mut App) {
+    // A click in the app closes any open menu, like outside a native one.
+    popup::close_all(cx);
     if ev.button == MouseButton::Left {
         window.blur(cx);
     }

@@ -10,7 +10,7 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ListAlignment,
     ListState, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, WeakEntity, Window, WindowBounds, WindowOptions, deferred, div,
+    Styled, Subscription, Task, WeakEntity, Window, WindowBounds, WindowOptions, div,
     list, prelude::*, px,
 };
 
@@ -67,7 +67,6 @@ pub struct UserCard {
     /// Why there is nothing older to load.
     end_note: Option<String>,
     /// Right-clicked message.
-    msg_menu: Option<(Arc<ChatMessage>, Point<Pixels>)>,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -80,9 +79,12 @@ impl UserCard {
     fn new(room: WeakEntity<Room>, author: Author, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subs = Vec::new();
         // Close when another window takes focus, unless pinned.
-        subs.push(cx.observe_window_activation(window, |this, window, _| {
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.was_active = true;
+            } else if crate::ui::popup::is_open() {
+                // A clicked message menu took activation (Windows); the card stays.
+                crate::ui::popup::owner_deactivated(cx);
             } else if this.was_active && !this.pinned {
                 window.remove_window();
             }
@@ -141,7 +143,6 @@ impl UserCard {
             months: None,
             loading: false,
             end_note: None,
-            msg_menu: None,
             _tasks: tasks,
             _subs: subs,
         };
@@ -426,7 +427,7 @@ impl UserCard {
         col.into_any_element()
     }
 
-    fn render_messages(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_messages(&self, _cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let messages: Rc<Vec<Arc<ChatMessage>>> = Rc::new(self.messages.clone());
         let status: SharedString = if self.loading {
@@ -437,13 +438,8 @@ impl UserCard {
             "Scroll up for older messages".into()
         };
         let room = self.room.clone();
-        let weak = cx.entity().downgrade();
-        let on_menu: Rc<dyn Fn(Arc<ChatMessage>, Point<Pixels>, &mut Window, &mut App)> = Rc::new(move |m, at, _, cx| {
-            let _ = weak.update(cx, |this, cx| {
-                this.msg_menu = Some((m, at));
-                cx.notify();
-            });
-        });
+        let menu_room = self.room.clone();
+        let on_menu: Rc<dyn Fn(Arc<ChatMessage>, Point<Pixels>, &mut Window, &mut App)> = Rc::new(move |m, at, window, cx| crate::ui::msg_menu::open(m, at, menu_room.clone(), window, cx));
         let chat_font: SharedString = th().fonts.chat.clone().into();
         let rows = list(self.list.clone(), move |ix, _, _| {
             if ix == 0 {
@@ -477,7 +473,7 @@ impl UserCard {
 }
 
 impl Render for UserCard {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal();
         let l = lay();
         let t = th();
@@ -517,19 +513,10 @@ impl Render for UserCard {
                             .on_click(|_, window, _| window.remove_window()),
                     ),
             );
-        let menu = self.msg_menu.clone().map(|(m, at)| {
-            let weak = cx.entity().downgrade();
-            let close: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
-                let _ = weak.update(cx, |this, cx| {
-                    this.msg_menu = None;
-                    cx.notify();
-                });
-            });
-            deferred(crate::ui::msg_menu::render(m, at, window.viewport_size().width, self.room.clone(), close)).with_priority(2)
-        });
         div()
             .id("user-card-window")
             .size_full()
+            .capture_any_mouse_down(|_, _, cx| crate::ui::popup::close_all(cx))
             .flex()
             .flex_col()
             .bg(c(p.panel))
@@ -539,6 +526,5 @@ impl Render for UserCard {
             .child(titlebar)
             .child(self.render_header(cx))
             .child(self.render_messages(cx))
-            .children(menu)
     }
 }

@@ -27,14 +27,15 @@ thread_local! {
     static OPEN_SUB: std::cell::RefCell<Option<(String, String)>> = const { std::cell::RefCell::new(None) };
 }
 
-thread_local! {
-    /// When a message menu was last drawn; it's drawn every frame while open.
-    static LAST_DRAWN: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+/// Whether a menu is on screen (tooltips stay hidden meanwhile).
+pub fn is_open() -> bool {
+    crate::ui::popup::is_open()
 }
 
-/// Whether a message menu is on screen (tooltips stay hidden meanwhile).
-pub fn is_open() -> bool {
-    LAST_DRAWN.with(|l| l.get().is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(150)))
+/// Open the menu for `msg` at `at` in `window`, in a pop-up that can reach past the window.
+pub fn open(msg: Arc<ChatMessage>, at: Point<Pixels>, room: WeakEntity<Room>, window: &mut Window, cx: &mut App) {
+    let close: Rc<dyn Fn(&mut App)> = Rc::new(crate::ui::popup::close_all);
+    crate::ui::popup::open(window, at, cx, move |anchor, window, _| render(msg.clone(), anchor, window.viewport_size().width, room.clone(), close.clone()));
 }
 
 fn open_sub(msg: &ChatMessage) -> Option<String> {
@@ -199,13 +200,12 @@ fn plain(msg_id: &str, id: &str, el: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
-/// The menu for `msg`, anchored at `at` (window coordinates). Wrap it in `deferred`.
+/// The menu for `msg`, anchored at `at` (window coordinates).
 pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, viewport_w: Pixels, room: WeakEntity<Room>, close: Rc<dyn Fn(&mut App)>) -> AnyElement {
     let p = pal();
     let l = lay();
     let sep = || div().my_1().h(px(1.)).bg(c(p.border_soft));
     let mut body = div().flex().flex_col().p(px(4.)).min_w(px(200.));
-    LAST_DRAWN.with(|l| l.set(Some(std::time::Instant::now())));
     let open = open_sub(&msg);
     // Submenus open on the right when the menu (about 240px, pushed in from the window edge) plus a submenu (about 210px) fit,
     // else on the left when there's room, else inside the menu.
