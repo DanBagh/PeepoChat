@@ -58,7 +58,9 @@ pub struct Workspace {
     add_dialog: Option<(Entity<AddChannel>, Subscription)>,
     settings: Option<(Entity<SettingsPanel>, Subscription)>,
     /// Layout being renamed: (index, name input).
-    renaming: Option<(usize, Entity<InputState>, Subscription)>,
+    renaming: Option<(Rename, Entity<InputState>, Subscription)>,
+    /// Channel search popup input.
+    search: Option<(Entity<InputState>, Subscription)>,
     /// Open sidebar menu and where it was opened.
     menu: Option<(SideMenu, gpui_kit::Point<gpui_kit::Pixels>, gpui_kit::Anchor)>,
     /// Sidebar width currently on screen, and the slide in progress (start, from, to).
@@ -130,6 +132,7 @@ impl Workspace {
             add_dialog: None,
             settings: None,
             renaming: None,
+            search: None,
             menu: None,
             sidebar_shown: if config::config().read().settings.sidebar_expanded { lay().sidebar_compact_width } else { 0. },
             sidebar_anim: None,
@@ -393,9 +396,16 @@ impl Workspace {
         cx.notify();
     }
 
-    fn start_rename(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = config::config().read().layouts.get(ix).map(|l| l.name.clone()) else { return };
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Layout name").default_value(name));
+    fn start_rename(&mut self, target: Rename, window: &mut Window, cx: &mut Context<Self>) {
+        let name = {
+            let cfg = config::config().read();
+            match target {
+                Rename::Layout(i) => cfg.layouts.get(i).map(|l| l.name.clone()),
+                Rename::Folder(i) => cfg.folders.get(i).map(|f| f.name.clone()),
+            }
+        };
+        let Some(name) = name else { return };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Name").default_value(name));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                 this.finish_rename(true, cx);
@@ -406,21 +416,213 @@ impl Workspace {
         window.on_next_frame(|window, _| {
             window.on_next_frame(|window, cx| window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx));
         });
-        self.renaming = Some((ix, input, sub));
+        self.renaming = Some((target, input, sub));
         cx.notify();
     }
 
     fn finish_rename(&mut self, keep: bool, cx: &mut Context<Self>) {
         self.menu = None;
-        let Some((ix, input, _)) = self.renaming.take() else { return };
+        let Some((target, input, _)) = self.renaming.take() else { return };
         let name = input.read(cx).value().trim().to_string();
         if keep && !name.is_empty() {
-            if let Some(l) = config::config().write().layouts.get_mut(ix) {
-                l.name = name;
+            {
+                let mut cfg = config::config().write();
+                match target {
+                    Rename::Layout(i) => {
+                        if let Some(l) = cfg.layouts.get_mut(i) {
+                            l.name = name;
+                        }
+                    }
+                    Rename::Folder(i) => {
+                        if let Some(f) = cfg.folders.get_mut(i) {
+                            f.name = name;
+                        }
+                    }
+                }
             }
             config::save();
         }
         cx.notify();
+    }
+
+    // -----------------------------------------------------------------------
+    // Sidebar order and folders
+    // -----------------------------------------------------------------------
+
+    /// A chat was dropped on a sidebar chat or folder: reorder, or group into a folder.
+    fn move_room(&mut self, from: usize, target: DropTarget, pos: DropPos, cx: &mut Context<Self>) {
+        if from >= self.rooms.len() {
+            return;
+        }
+        let folder_members = |this: &Self, id: &str, cx: &App| -> Vec<usize> {
+            (0..this.rooms.len()).filter(|i| this.rooms[*i].read(cx).folder.as_deref() == Some(id)).collect()
+        };
+        let (anchor, before, folder) = match &target {
+            DropTarget::Room(t) => {
+                let t = *t;
+                if t == from || t >= self.rooms.len() {
+                    return;
+                }
+                let folder = match pos {
+                    DropPos::Into => {
+                        // Dropping onto a chat groups the two, like Discord.
+                        let existing = self.rooms[t].read(cx).folder.clone();
+                        Some(existing.unwrap_or_else(|| {
+                            let id = format!("f{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+                            config::config().write().folders.push(config::Folder { id: id.clone(), name: "Folder".into(), expanded: true });
+                            self.rooms[t].update(cx, |r, _| r.folder = Some(id.clone()));
+                            id
+                        }))
+                    }
+                    _ => self.rooms[t].read(cx).folder.clone(),
+                };
+                (t, pos == DropPos::Before, folder)
+            }
+            DropTarget::Folder(id) => {
+                let members = folder_members(self, id, cx);
+                let (Some(first), Some(last)) = (members.first().copied(), members.last().copied()) else { return };
+                match pos {
+                    DropPos::Before => (first, true, None),
+                    _ => (last, false, Some(id.clone())),
+                }
+            }
+        };
+        let room = self.rooms.remove(from);
+        let anchor = if anchor > from { anchor - 1 } else { anchor };
+        let at = if before { anchor } else { anchor + 1 };
+        room.update(cx, |r, _| r.folder = folder);
+        self.rooms.insert(at.min(self.rooms.len()), room);
+        {
+            let mut cfg = config::config().write();
+            cfg.settings.sort = RoomSort::Custom;
+        }
+        self.menu = None;
+        self.cleanup_folders(cx);
+        self.persist(cx);
+        cx.notify();
+    }
+
+    /// Drop folders that no longer hold any chat.
+    fn cleanup_folders(&mut self, cx: &App) {
+        let used: Vec<String> = self.rooms.iter().filter_map(|r| r.read(cx).folder.clone()).collect();
+        config::config().write().folders.retain(|f| used.contains(&f.id));
+    }
+
+    fn toggle_folder(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(f) = config::config().write().folders.iter_mut().find(|f| f.id == id) {
+            f.expanded = !f.expanded;
+        }
+        config::save();
+        cx.notify();
+    }
+
+    fn set_room_folder(&mut self, ix: usize, folder: Option<String>, cx: &mut Context<Self>) {
+        let Some(room) = self.rooms.get(ix).cloned() else { return };
+        // Put it next to the folder's other chats.
+        if let Some(id) = &folder {
+            if let Some(last) = (0..self.rooms.len()).filter(|i| *i != ix && self.rooms[*i].read(cx).folder.as_deref() == Some(id)).last() {
+                let room = self.rooms.remove(ix);
+                let at = if last > ix { last } else { last + 1 };
+                self.rooms.insert(at.min(self.rooms.len()), room);
+            }
+        }
+        room.update(cx, |r, _| r.folder = folder);
+        self.cleanup_folders(cx);
+        self.persist(cx);
+        cx.notify();
+    }
+
+    fn new_folder_with(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let id = format!("f{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+        config::config().write().folders.push(config::Folder { id: id.clone(), name: "Folder".into(), expanded: true });
+        self.set_room_folder(ix, Some(id), cx);
+    }
+
+    fn ungroup_folder(&mut self, fi: usize, cx: &mut Context<Self>) {
+        let Some(id) = config::config().read().folders.get(fi).map(|f| f.id.clone()) else { return };
+        for room in &self.rooms {
+            if room.read(cx).folder.as_deref() == Some(id.as_str()) {
+                room.update(cx, |r, _| r.folder = None);
+            }
+        }
+        self.cleanup_folders(cx);
+        self.persist(cx);
+        cx.notify();
+    }
+
+    // -----------------------------------------------------------------------
+    // Channel search
+    // -----------------------------------------------------------------------
+
+    fn open_search(&mut self, at: gpui_kit::Point<gpui_kit::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find a channel…"));
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::PressEnter { .. } => {
+                if let Some(ix) = this.search_results(cx).first().copied() {
+                    this.close_search();
+                    this.show_room(ix, cx);
+                } else {
+                    this.search_add(window, cx);
+                }
+            }
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        });
+        input.update(cx, |i, cx| i.focus_handle(cx).focus(window, cx));
+        self.search = Some((input, sub));
+        self.menu = Some((SideMenu::Search, at, gpui_kit::Anchor::TopLeft));
+        cx.notify();
+    }
+
+    fn close_search(&mut self) {
+        self.search = None;
+        if matches!(self.menu, Some((SideMenu::Search, ..))) {
+            self.menu = None;
+        }
+    }
+
+    fn search_query(&self, cx: &App) -> String {
+        self.search.as_ref().map(|(i, _)| i.read(cx).value().trim().to_lowercase()).unwrap_or_default()
+    }
+
+    /// Chats whose name or any channel matches the search, best matches first.
+    fn search_results(&self, cx: &App) -> Vec<usize> {
+        let q = self.search_query(cx);
+        let mut hits: Vec<(u8, usize)> = (0..self.rooms.len())
+            .filter_map(|ix| {
+                let r = self.rooms[ix].read(cx);
+                let mut names = vec![r.name.to_lowercase()];
+                for ch in &r.channels {
+                    let i = ch.info.read();
+                    names.push(i.display_name.to_lowercase());
+                    names.push(i.login.trim_start_matches('@').to_lowercase());
+                }
+                if q.is_empty() {
+                    return Some((2, ix));
+                }
+                if names.iter().any(|n| n.starts_with(&q)) {
+                    Some((0, ix))
+                } else if names.iter().any(|n| n.contains(&q)) {
+                    Some((1, ix))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        hits.sort_by_key(|(rank, _)| *rank);
+        hits.into_iter().map(|(_, ix)| ix).take(12).collect()
+    }
+
+    /// Search found nothing: offer to add the query as a new channel.
+    fn search_add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let q = self.search.as_ref().map(|(i, _)| i.read(cx).value().trim().to_string()).unwrap_or_default();
+        self.close_search();
+        self.open_add_dialog(None, window, cx);
+        if !q.is_empty() {
+            if let Some((dialog, _)) = &self.add_dialog {
+                dialog.update(cx, |d, cx| d.prefill_and_search(&q, window, cx));
+            }
+        }
     }
 
     fn delete_layout(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -519,7 +721,7 @@ impl Workspace {
         } else {
             let name = channels[0].display_name.clone();
             let room = cx.new(|cx| {
-                let mut r = Room::new(SavedRoom { name, channels, pinned: false }, cx);
+                let mut r = Room::new(SavedRoom { name, channels, pinned: false, folder: None }, cx);
                 // Offer the channels left unticked, or keep searching if the dialog closed early.
                 match others {
                     Some(found) => r.set_suggestions(found),
@@ -697,6 +899,266 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// Sidebar entries in display order: chats, and folders holding chats.
+    fn sidebar_entries(&self, cx: &App) -> Vec<Entry> {
+        let (live_only, sort) = {
+            let cfg = config::config().read();
+            (cfg.settings.live_only, cfg.settings.sort)
+        };
+        let visible: Vec<&Entity<Room>> = self.panes.iter().filter_map(|(pn, _)| pn.read(cx).room.as_ref()).collect();
+        let key = |ix: usize| {
+            let r = self.rooms[ix].read(cx);
+            let viewers: u64 = r.channels.iter().filter_map(|c| c.info.read().live.as_ref().and_then(|lv| lv.viewers)).sum();
+            (r.is_live(), viewers, r.name.to_lowercase())
+        };
+        let cmp = |a: usize, b: usize| {
+            let (ka, kb) = (key(a), key(b));
+            match sort {
+                RoomSort::Custom => std::cmp::Ordering::Equal,
+                RoomSort::LiveFirst => kb.0.cmp(&ka.0),
+                RoomSort::Viewers => kb.0.cmp(&ka.0).then(kb.1.cmp(&ka.1)),
+                RoomSort::Name => ka.2.cmp(&kb.2),
+            }
+        };
+        let shown = |ix: usize| {
+            let r = self.rooms[ix].read(cx);
+            !live_only || r.is_live() || r.pinned || visible.contains(&&self.rooms[ix])
+        };
+
+        let folders = config::config().read().folders.clone();
+        let mut entries: Vec<Entry> = Vec::new();
+        for ix in 0..self.rooms.len() {
+            let folder = self.rooms[ix].read(cx).folder.clone().filter(|id| folders.iter().any(|f| &f.id == id));
+            match folder {
+                Some(id) => match entries.iter_mut().find(|e| matches!(e, Entry::Folder(fid, _) if *fid == id)) {
+                    Some(Entry::Folder(_, members)) => members.push(ix),
+                    _ => entries.push(Entry::Folder(id, vec![ix])),
+                },
+                None => entries.push(Entry::Room(ix)),
+            }
+        }
+        // Filter, then sort inside folders and at the top level (stable, so ties keep your order).
+        let mut hidden = 0;
+        entries.retain_mut(|e| match e {
+            Entry::Room(ix) => {
+                let keep = shown(*ix);
+                hidden += usize::from(!keep);
+                keep
+            }
+            Entry::Folder(_, members) => {
+                let before = members.len();
+                members.retain(|ix| shown(*ix));
+                hidden += before - members.len();
+                members.sort_by(|a, b| cmp(*a, *b));
+                !members.is_empty()
+            }
+            Entry::Hidden(_) => true,
+        });
+        let pinned = |e: &Entry| matches!(e, Entry::Room(ix) if self.rooms[*ix].read(cx).pinned);
+        let lead = |e: &Entry| match e {
+            Entry::Room(ix) => *ix,
+            Entry::Folder(_, m) => m[0],
+            Entry::Hidden(_) => 0,
+        };
+        entries.sort_by(|a, b| pinned(b).cmp(&pinned(a)).then_with(|| cmp(lead(a), lead(b))));
+        if hidden > 0 {
+            entries.push(Entry::Hidden(hidden));
+        }
+        entries
+    }
+
+    fn render_room_item(&self, ix: usize, focused_room: Option<&Entity<Room>>, visible: &[Entity<Room>], cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let l = lay();
+        let width = l.sidebar_compact_width;
+        let avatar = l.avatar_size;
+        let room_entity = &self.rooms[ix];
+        let room = room_entity.read(cx);
+        let live = room.is_live();
+        let shown_in_pane = visible.contains(room_entity);
+        let active = focused_room == Some(room_entity);
+        let menu_open = matches!(self.menu, Some((SideMenu::Room(i), ..)) if i == ix);
+        let avatar_url = room.primary().and_then(|c| c.info().avatar_url).unwrap_or_default();
+        let platforms = room.platforms();
+        let (unread, mention, name) = (room.unread, room.unread_mention, room.name.clone());
+        let viewers: u64 = room.channels.iter().filter_map(|c| c.info.read().live.as_ref().and_then(|lv| lv.viewers)).sum();
+
+        let avatar_el = div()
+            .relative()
+            .flex_none()
+            .size(px(avatar))
+            .child(
+                div()
+                    .size_full()
+                    .rounded_full()
+                    .border_2()
+                    .border_color(if live { c(p.live) } else { gpui_kit::transparent_black() })
+                    .p(px(1.5))
+                    .when(!live, |d| d.opacity(0.75))
+                    .child(room_avatar(&avatar_url, &name, avatar - 7.)),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px(-3.))
+                    .right(px(-5.))
+                    .flex()
+                    .gap(px(1.))
+                    .children(platforms.iter().map(|pl| platform_glyph(*pl, 13.).p(px(1.5)).rounded(px(4.)).bg(c(p.panel)))),
+            )
+            .when(room.pinned, |d| d.child(div().absolute().top(px(-3.)).left(px(-3.)).p(px(2.)).rounded_full().bg(c(p.panel)).child(icon("pin", 9., p.muted))))
+            .when(mention || unread > 0, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(-1.))
+                        .right(px(-2.))
+                        .size(px(9.))
+                        .rounded_full()
+                        .bg(if mention { c(p.mention_bar) } else { c(p.text_dim) })
+                        .border_2()
+                        .border_color(c(p.panel)),
+                )
+            });
+
+        let tooltip_text: SharedString = {
+            let chans: Vec<String> = room
+                .channels
+                .iter()
+                .map(|c| {
+                    let i = c.info.read();
+                    format!("{} · {}{}", i.platform.label(), i.display_name, if i.live.is_some() { " (live)" } else { "" })
+                })
+                .collect();
+            let live_line = if live && viewers > 0 { format!(" · {} watching", compact_number(viewers)) } else { String::new() };
+            format!("{name}{live_line}\n{}\n\nDrag to reorder or onto a chat to open side by side.\nRight-click for more", chans.join("\n")).into()
+        };
+
+        let dragging_room = cx.has_active_drag() && !RESIZING.load(std::sync::atomic::Ordering::Relaxed);
+        div()
+            .id(("room", ix))
+            .relative()
+            .flex()
+            .justify_center()
+            .w(px(width - 8.))
+            .py(px(4.))
+            .rounded(px(l.radius))
+            .cursor_pointer()
+            .when(active, |d| d.bg(c(p.elevated_2)))
+            .when(!active && (shown_in_pane || menu_open), |d| d.bg(c(p.elevated)))
+            .when(!active, |d| d.hover(|s| s.bg(c(p.hover))))
+            // Bar on the left edge marks the chat in the focused split.
+            .when(active, |d| d.child(div().absolute().left(px(-4.)).top(px(10.)).bottom(px(10.)).w(px(3.)).rounded_r(px(2.)).bg(c(p.accent))))
+            .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(tooltip_text.clone()), cx))
+            .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, window, cx| {
+                if ev.modifiers().control {
+                    this.show_room_in_split(ix, window, cx);
+                } else {
+                    this.show_room(ix, cx);
+                }
+            }))
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.show_room_in_split(ix, window, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, _, cx| {
+                    this.open_menu(SideMenu::Room(ix), gpui_kit::point(px(width + 6.), ev.position.y - px(8.)), gpui_kit::Anchor::TopLeft, cx)
+                }),
+            )
+            .on_drag(
+                DraggedRoom { ix, name: name.clone(), avatar: Some(avatar_url.clone()).filter(|u| !u.is_empty()) },
+                |d, _, _, cx| cx.new(|_| d.clone()),
+            )
+            .child(avatar_el)
+            .when(dragging_room, |d| d.child(drop_zones(DropTarget::Room(ix), cx)))
+            .into_any_element()
+    }
+
+    fn render_folder(&self, id: &str, members: &[usize], focused_room: Option<&Entity<Room>>, visible: &[Entity<Room>], cx: &mut Context<Self>) -> AnyElement {
+        let p = pal();
+        let l = lay();
+        let width = l.sidebar_compact_width;
+        let avatar = l.avatar_size;
+        let Some(folder) = config::config().read().folders.iter().find(|f| f.id == id).cloned() else { return div().into_any_element() };
+        let any_live = members.iter().any(|ix| self.rooms[*ix].read(cx).is_live());
+        let unread = members.iter().any(|ix| self.rooms[*ix].read(cx).unread > 0);
+        let mention = members.iter().any(|ix| self.rooms[*ix].read(cx).unread_mention);
+        let names: Vec<String> = members.iter().map(|ix| self.rooms[*ix].read(cx).name.clone()).collect();
+        let tip: SharedString = format!("{}\n{}\n\nClick to {}. Right-click to rename or ungroup", folder.name, names.join(", "), if folder.expanded { "collapse" } else { "expand" }).into();
+        let fid = folder.id.clone();
+        let fid2 = folder.id.clone();
+        let dragging_room = cx.has_active_drag() && !RESIZING.load(std::sync::atomic::Ordering::Relaxed);
+
+        // The folder's own tile: a folder icon when open, a 2x2 of avatars when closed.
+        let mini = (avatar - 8.) / 2.;
+        let tile_inner = if folder.expanded {
+            div().size(px(avatar)).flex().items_center().justify_center().child(icon("folder", 18., p.accent)).into_any_element()
+        } else {
+            div()
+                .size(px(avatar))
+                .p(px(3.))
+                .flex()
+                .flex_wrap()
+                .gap(px(2.))
+                .children(members.iter().take(4).map(|ix| {
+                    let r = self.rooms[*ix].read(cx);
+                    let url = r.primary().and_then(|c| c.info().avatar_url).unwrap_or_default();
+                    div().size(px(mini)).child(room_avatar(&url, &r.name, mini))
+                }))
+                .into_any_element()
+        };
+        let tile = div()
+            .id(SharedString::from(format!("folder-{}", folder.id)))
+            .relative()
+            .flex()
+            .justify_center()
+            .w(px(width - 8.))
+            .py(px(4.))
+            .rounded(px(l.radius))
+            .cursor_pointer()
+            .hover(|s| s.bg(c(p.hover)))
+            .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(tip.clone()), cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_folder(&fid, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, _, cx| {
+                    let ix = config::config().read().folders.iter().position(|f| f.id == fid2).unwrap_or(0);
+                    this.open_menu(SideMenu::Folder(ix), gpui_kit::point(px(width + 6.), ev.position.y - px(8.)), gpui_kit::Anchor::TopLeft, cx)
+                }),
+            )
+            .child(
+                div()
+                    .relative()
+                    .size(px(avatar))
+                    .rounded(px(l.radius + 2.))
+                    .bg(c(p.elevated_2))
+                    .border_2()
+                    .border_color(if any_live && !folder.expanded { c(p.live) } else { gpui_kit::transparent_black() })
+                    .child(tile_inner)
+                    .when(!folder.expanded && (unread || mention), |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(-3.))
+                                .right(px(-3.))
+                                .size(px(9.))
+                                .rounded_full()
+                                .bg(if mention { c(p.mention_bar) } else { c(p.text_dim) })
+                                .border_2()
+                                .border_color(c(p.panel)),
+                        )
+                    }),
+            )
+            .when(dragging_room, |d| d.child(drop_zones(DropTarget::Folder(folder.id.clone()), cx)));
+
+        let mut col = div().flex().flex_col().items_center().gap(px(2.)).w(px(width - 6.)).rounded(px(l.radius + 2.)).when(folder.expanded, |d| d.bg(c(p.elevated)).pb(px(2.))).child(tile);
+        if folder.expanded {
+            for ix in members {
+                col = col.child(self.render_room_item(*ix, focused_room, visible, cx));
+            }
+        }
+        col.into_any_element()
+    }
+
     fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let l = lay();
@@ -708,166 +1170,22 @@ impl Workspace {
         let avatar = l.avatar_size;
         let visible: Vec<Entity<Room>> = self.panes.iter().filter_map(|(pn, _)| pn.read(cx).room.clone()).collect();
         let focused_room = self.panes.get(self.focused).and_then(|(pn, _)| pn.read(cx).room.clone());
-        let menu_room = match self.menu {
-            Some((SideMenu::Room(i), ..)) => Some(i),
-            _ => None,
-        };
-
-        // Pinned rooms first, then the rest in the chosen order (stable, so ties keep the order added).
-        let keys: Vec<(bool, bool, u64, String)> = self
-            .rooms
-            .iter()
-            .map(|r| {
-                let r = r.read(cx);
-                let viewers = r.channels.iter().filter_map(|c| c.info.read().live.as_ref().and_then(|lv| lv.viewers)).sum();
-                (r.pinned, r.is_live(), viewers, r.name.to_lowercase())
-            })
-            .collect();
-        let mut order: Vec<usize> = (0..self.rooms.len()).collect();
-        order.sort_by(|a, b| {
-            let (ka, kb) = (&keys[*a], &keys[*b]);
-            kb.0.cmp(&ka.0).then_with(|| match sort {
-                RoomSort::Added => std::cmp::Ordering::Equal,
-                RoomSort::LiveFirst => kb.1.cmp(&ka.1),
-                RoomSort::Viewers => kb.1.cmp(&ka.1).then(kb.2.cmp(&ka.2)),
-                RoomSort::Name => ka.3.cmp(&kb.3),
-            })
-        });
 
         let mut items = div().id("rooms").flex().flex_col().items_center().gap(px(4.)).py_1().flex_1().overflow_y_scroll();
-        let mut hidden = 0;
-        for ix in order {
-            let room_entity = &self.rooms[ix];
-            let room = room_entity.read(cx);
-            let live = room.is_live();
-            let shown_in_pane = visible.contains(room_entity);
-            if live_only && !live && !room.pinned && !shown_in_pane {
-                hidden += 1;
-                continue;
-            }
-            let active = focused_room.as_ref() == Some(room_entity);
-            let avatar_url = room.primary().and_then(|c| c.info().avatar_url).unwrap_or_default();
-            let platforms = room.platforms();
-            let unread = room.unread;
-            let mention = room.unread_mention;
-            let name = room.name.clone();
-            let viewers: u64 = room.channels.iter().filter_map(|c| c.info.read().live.as_ref().and_then(|lv| lv.viewers)).sum();
-
-            let avatar_el = div()
-                .relative()
-                .flex_none()
-                .size(px(avatar))
-                .child(
-                    div()
-                        .size_full()
-                        .rounded_full()
-                        .border_2()
-                        .border_color(if live { c(p.live) } else { gpui_kit::transparent_black() })
-                        .p(px(1.5))
-                        .when(!live, |d| d.opacity(0.75))
-                        .child(if avatar_url.is_empty() {
-                            div()
-                                .size_full()
-                                .rounded_full()
-                                .bg(c(p.elevated_2))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_color(c(p.text))
-                                .font_weight(FontWeight::BOLD)
-                                .child(name.chars().next().unwrap_or('?').to_uppercase().to_string())
-                                .into_any_element()
-                        } else {
-                            let s = avatar - 7.;
-                            crate::images::remote_image(avatar_url.clone(), s, s, s / 2.).into_any_element()
-                        }),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .bottom(px(-3.))
-                        .right(px(-5.))
-                        .flex()
-                        .gap(px(1.))
-                        .children(platforms.iter().map(|pl| platform_glyph(*pl, 13.).p(px(1.5)).rounded(px(4.)).bg(c(p.panel)))),
-                )
-                .when(room.pinned, |d| {
-                    d.child(div().absolute().top(px(-3.)).left(px(-3.)).p(px(2.)).rounded_full().bg(c(p.panel)).child(icon("pin", 9., p.muted)))
-                })
-                .when(mention || unread > 0, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .top(px(-1.))
-                            .right(px(-2.))
-                            .size(px(9.))
-                            .rounded_full()
-                            .bg(if mention { c(p.mention_bar) } else { c(p.text_dim) })
-                            .border_2()
-                            .border_color(c(p.panel)),
-                    )
-                });
-
-            let tooltip_text: SharedString = {
-                let chans: Vec<String> = room
-                    .channels
-                    .iter()
-                    .map(|c| {
-                        let i = c.info.read();
-                        format!("{} · {}{}", i.platform.label(), i.display_name, if i.live.is_some() { " (live)" } else { "" })
-                    })
-                    .collect();
-                let live_line = if live && viewers > 0 { format!(" · {} watching", compact_number(viewers)) } else { String::new() };
-                format!("{name}{live_line}\n{}\n\nRight-click for more", chans.join("\n")).into()
-            };
-
-            let item = div()
-                .id(("room", ix))
-                .relative()
-                .flex()
-                .justify_center()
-                .w(px(width - 8.))
-                .py(px(4.))
-                .rounded(px(l.radius))
-                .cursor_pointer()
-                .when(active, |d| d.bg(c(p.elevated_2)))
-                .when(!active && (shown_in_pane || menu_room == Some(ix)), |d| d.bg(c(p.elevated)))
-                .when(!active, |d| d.hover(|s| s.bg(c(p.hover))))
-                // Bar on the left edge marks the chat in the focused split.
-                .when(active, |d| d.child(div().absolute().left(px(-4.)).top(px(10.)).bottom(px(10.)).w(px(3.)).rounded_r(px(2.)).bg(c(p.accent))))
-                .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(tooltip_text.clone()), cx))
-                .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, window, cx| {
-                    if ev.modifiers().control {
-                        this.show_room_in_split(ix, window, cx);
-                    } else {
-                        this.show_room(ix, cx);
-                    }
-                }))
-                .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.show_room_in_split(ix, window, cx)))
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, _, cx| {
-                        this.open_menu(SideMenu::Room(ix), gpui_kit::point(px(width + 6.), ev.position.y - px(8.)), gpui_kit::Anchor::TopLeft, cx)
-                    }),
-                )
-                .on_drag(
-                    DraggedRoom { ix, name: name.clone(), avatar: Some(avatar_url.clone()).filter(|u| !u.is_empty()) },
-                    |d, _, _, cx| cx.new(|_| d.clone()),
-                )
-                .child(avatar_el);
-            items = items.child(item);
-        }
-        if hidden > 0 {
-            items = items.child(
-                div()
+        for entry in self.sidebar_entries(cx) {
+            items = items.child(match entry {
+                Entry::Room(ix) => self.render_room_item(ix, focused_room.as_ref(), &visible, cx),
+                Entry::Folder(id, members) => self.render_folder(&id, &members, focused_room.as_ref(), &visible, cx),
+                Entry::Hidden(hidden) => div()
                     .id("hidden-count")
                     .text_size(px(10.5))
                     .text_color(c(p.faint))
                     .tooltip(move |_, cx| {
                         TooltipView::build(TooltipContent::Text(format!("{hidden} offline channel{} hidden (Live only)", if hidden == 1 { "" } else { "s" }).into()), cx)
                     })
-                    .child(format!("+{hidden}")),
-            );
+                    .child(format!("+{hidden}"))
+                    .into_any_element(),
+            });
         }
         // Discord-style "add a server" button at the end of the list.
         items = items.child(
@@ -886,16 +1204,10 @@ impl Workspace {
                 .hover(|s| s.bg(c(p.accent)).rounded(px(l.radius + 4.)))
                 .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Add a channel (Twitch, Kick or YouTube)".into()), cx))
                 .on_click(cx.listener(|this, _, window, cx| this.open_add_dialog(None, window, cx)))
-                .child(
-                    gpui_kit::svg()
-                        .path("icons/plus.svg")
-                        .size(px(18.))
-                        .text_color(c(p.success))
-                        .group_hover("add-room", |s| s.text_color(c(p.on_accent))),
-                ),
+                .child(gpui_kit::svg().path("icons/plus.svg").size(px(18.)).text_color(c(p.success)).group_hover("add-room", |s| s.text_color(c(p.on_accent)))),
         );
 
-        let filtered = live_only || sort != RoomSort::Added;
+        let filtered = live_only || sort != RoomSort::Custom;
         let filter_btn = icon_button("chat-filter", "list-filter", 15.)
             .when(filtered, |d| d.bg(c(p.accent_soft)))
             .tooltip(move |_, cx| {
@@ -906,6 +1218,11 @@ impl Workspace {
             })
             .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, _, cx| {
                 this.open_menu(SideMenu::Filter, gpui_kit::point(px(width + 6.), ev.position().y - px(10.)), gpui_kit::Anchor::TopLeft, cx)
+            }));
+        let search_btn = icon_button("chat-search", "search", 15.)
+            .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Find a channel (Ctrl+K)".into()), cx))
+            .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, window, cx| {
+                this.open_search(gpui_kit::point(px(width + 6.), ev.position().y - px(10.)), window, cx)
             }));
 
         div()
@@ -918,7 +1235,7 @@ impl Workspace {
             .border_r_1()
             .border_color(c(p.border_soft))
             .children(self.render_layouts(cx))
-            .child(div().flex().justify_center().pt_1().child(filter_btn))
+            .child(div().flex().flex_col().items_center().gap(px(2.)).pt_1().child(search_btn).child(filter_btn))
             .child(items)
             .child(self.render_account(cx))
             .into_any_element()
@@ -1221,8 +1538,34 @@ impl Workspace {
                         div().flex().items_center().gap_2().px(px(8.)).h(px(26.)).text_size(px(11.5)).text_color(c(p.faint)).child(icon("loader-circle", 12., p.faint)).child("Searching other platforms…"),
                     );
                 }
+                // Folder: move to one, start one, or take it out.
+                let folders = config::config().read().folders.clone();
+                let current = room.folder.clone();
+                body = body.child(sep()).child(heading("FOLDER".into()));
+                for f in folders.iter().filter(|f| Some(&f.id) != current.as_ref()) {
+                    let id = f.id.clone();
+                    body = body.child(row(format!("rm-fd-{}", f.id).into()).child(icon("folder", 14., p.muted)).child(div().flex_1().truncate().child(format!("Move to {}", f.name))).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            close(this);
+                            this.set_room_folder(ix, Some(id.clone()), cx);
+                        }),
+                    ));
+                }
+                body = body.child(row("rm-fd-new".into()).child(icon("folder-plus", 14., p.muted)).child("New folder").on_click(cx.listener(move |this, _, _, cx| {
+                    close(this);
+                    this.new_folder_with(ix, cx);
+                })));
+                if current.is_some() {
+                    body = body.child(row("rm-fd-out".into()).child(icon("folder-minus", 14., p.muted)).child("Remove from folder").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            close(this);
+                            this.set_room_folder(ix, None, cx);
+                        },
+                    )));
+                }
                 let weak2 = weak.clone();
                 body = body
+                    .child(sep())
                     .child(row("rm-merge".into()).child(icon("combine", 14., p.muted)).child("Merge another channel…").on_click(cx.listener(
                         move |this, _, window, cx| {
                             close(this);
@@ -1241,10 +1584,93 @@ impl Workspace {
                             })),
                     );
             }
+            SideMenu::Folder(fi) => {
+                let folder = config::config().read().folders.get(fi).cloned()?;
+                match &self.renaming {
+                    Some((Rename::Folder(ri), input, _)) if *ri == fi => {
+                        body = body.child(heading("RENAME FOLDER".into())).child(
+                            div()
+                                .p(px(4.))
+                                .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, _, cx| {
+                                    if ev.keystroke.key == "escape" {
+                                        cx.stop_propagation();
+                                        this.finish_rename(false, cx);
+                                    }
+                                }))
+                                .child(Input::new(input)),
+                        );
+                    }
+                    _ => {
+                        let id = folder.id.clone();
+                        body = body
+                            .child(div().px(px(8.)).py(px(6.)).font_weight(FontWeight::BOLD).text_size(px(l.ui_font_size)).truncate().child(folder.name.clone()))
+                            .child(
+                                row("fd-toggle".into())
+                                    .child(icon(if folder.expanded { "folder" } else { "folder-open" }, 14., p.muted))
+                                    .child(if folder.expanded { "Collapse" } else { "Expand" })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        close(this);
+                                        this.toggle_folder(&id, cx);
+                                    })),
+                            )
+                            .child(row("fd-rename".into()).child(icon("pencil", 14., p.muted)).child("Rename").on_click(cx.listener(
+                                move |this, _, window, cx| this.start_rename(Rename::Folder(fi), window, cx),
+                            )))
+                            .child(sep())
+                            .child(row("fd-ungroup".into()).child(icon("folder-minus", 14., p.muted)).child("Ungroup").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    close(this);
+                                    this.ungroup_folder(fi, cx);
+                                },
+                            )));
+                    }
+                }
+            }
+            SideMenu::Search => {
+                let (input, _) = self.search.as_ref()?;
+                let results = self.search_results(cx);
+                let query = input.read(cx).value().trim().to_string();
+                body = body.min_w(px(280.)).child(
+                    div()
+                        .p(px(4.))
+                        .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, _, cx| {
+                            if ev.keystroke.key == "escape" {
+                                cx.stop_propagation();
+                                this.close_search();
+                                cx.notify();
+                            }
+                        }))
+                        .child(Input::new(input)),
+                );
+                for (n, ix) in results.iter().copied().enumerate() {
+                    let r = self.rooms[ix].read(cx);
+                    let url = r.primary().and_then(|c| c.info().avatar_url).unwrap_or_default();
+                    body = body.child(
+                        row(format!("search-{ix}").into())
+                            .when(n == 0 && !query.is_empty(), |d| d.bg(c(p.hover)))
+                            .child(room_avatar(&url, &r.name, 20.))
+                            .child(div().flex_1().min_w_0().truncate().child(r.name.clone()))
+                            .children(r.platforms().into_iter().map(|pl| platform_glyph(pl, 12.)))
+                            .when(r.is_live(), |d| d.child(div().size(px(6.)).rounded_full().bg(c(p.live))))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.close_search();
+                                this.show_room(ix, cx);
+                            })),
+                    );
+                }
+                if !query.is_empty() {
+                    body = body.child(sep()).child(
+                        row("search-add".into())
+                            .child(icon("plus", 14., p.success))
+                            .child(div().flex_1().truncate().text_color(c(p.text_dim)).child(format!("Add “{query}” as a new channel")))
+                            .on_click(cx.listener(|this, _, window, cx| this.search_add(window, cx))),
+                    );
+                }
+            }
             SideMenu::Layout(i) => {
                 let layout = config::config().read().layouts.get(i).cloned()?;
                 match &self.renaming {
-                    Some((ri, input, _)) if *ri == i => {
+                    Some((Rename::Layout(ri), input, _)) if *ri == i => {
                         body = body.child(heading("RENAME LAYOUT".into())).child(
                             div()
                                 .p(px(4.))
@@ -1267,7 +1693,7 @@ impl Workspace {
                                 },
                             )))
                             .child(row("ly-rename".into()).child(icon("pencil", 14., p.muted)).child("Rename").on_click(cx.listener(
-                                move |this, _, window, cx| this.start_rename(i, window, cx),
+                                move |this, _, window, cx| this.start_rename(Rename::Layout(i), window, cx),
                             )))
                             .child(sep())
                             .child(row("ly-delete".into()).text_color(c(p.danger)).child(icon("trash", 14., p.danger)).child("Delete layout").on_click(
@@ -1294,6 +1720,7 @@ impl Workspace {
                 if this.renaming.is_some() {
                     this.finish_rename(true, cx);
                 }
+                this.search = None;
                 this.menu = None;
                 cx.notify();
             }))
@@ -1481,6 +1908,14 @@ impl Render for Workspace {
             .text_color(c(p.text))
             .text_size(px(l.ui_font_size))
             .font_family(SharedString::from(t.fonts.ui.clone()))
+            .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
+                let m = &ev.keystroke.modifiers;
+                if ev.keystroke.key == "k" && (m.control || m.platform) {
+                    cx.stop_propagation();
+                    let x = if config::config().read().settings.sidebar_expanded { lay().sidebar_compact_width + 6. } else { 12. };
+                    this.open_search(gpui_kit::point(px(x), px(lay().titlebar_height + 8.)), window, cx);
+                }
+            }))
             .capture_any_mouse_up(cx.listener(|this, _, _, cx| {
                 if RESIZING.swap(false, std::sync::atomic::Ordering::Relaxed) {
                     this.persist(cx);
@@ -1515,6 +1950,80 @@ enum SideMenu {
     Room(usize),
     /// Right-click menu of a saved layout.
     Layout(usize),
+    /// Right-click menu of a sidebar folder (index into folders).
+    Folder(usize),
+    /// Channel search (Ctrl+K).
+    Search,
+}
+
+/// What a layout or folder rename applies to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Rename {
+    Layout(usize),
+    Folder(usize),
+}
+
+/// One row of the sidebar.
+enum Entry {
+    Room(usize),
+    Folder(String, Vec<usize>),
+    /// Count of chats hidden by the Live-only filter.
+    Hidden(usize),
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum DropTarget {
+    Room(usize),
+    Folder(String),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DropPos {
+    Before,
+    Into,
+    After,
+}
+
+/// Invisible drop areas over a sidebar chat or folder while a chat is dragged:
+/// the top and bottom edges reorder, the middle groups into a folder.
+fn drop_zones(target: DropTarget, cx: &mut Context<Workspace>) -> impl IntoElement {
+    let p = pal();
+    let zone = |pos: DropPos, cx: &mut Context<Workspace>| {
+        let target = target.clone();
+        div()
+            .id(SharedString::from(format!("drop-{target:?}-{pos:?}")))
+            .w_full()
+            .when(pos == DropPos::Into, |d| d.flex_1())
+            .when(pos != DropPos::Into, |d| d.h(gpui_kit::relative(0.28)))
+            .drag_over::<DraggedRoom>(move |s, _, _, _| match pos {
+                DropPos::Before => s.border_t_2().border_color(c(p.accent)),
+                DropPos::After => s.border_b_2().border_color(c(p.accent)),
+                DropPos::Into => s.bg(c(p.accent_soft)).rounded(px(8.)),
+            })
+            .on_drop(cx.listener(move |this, d: &DraggedRoom, _, cx| this.move_room(d.ix, target.clone(), pos, cx)))
+    };
+    div().absolute().inset_0().flex().flex_col().child(zone(DropPos::Before, cx)).child(zone(DropPos::Into, cx)).child(zone(DropPos::After, cx))
+}
+
+/// A chat's avatar, or its first letter when there is none.
+fn room_avatar(url: &str, name: &str, size: f32) -> AnyElement {
+    if url.is_empty() {
+        let p = pal();
+        div()
+            .size(px(size))
+            .rounded_full()
+            .bg(c(p.elevated_2))
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px((size * 0.45).max(8.)))
+            .text_color(c(p.text))
+            .font_weight(FontWeight::BOLD)
+            .child(name.chars().next().unwrap_or('?').to_uppercase().to_string())
+            .into_any_element()
+    } else {
+        crate::images::remote_image(url.to_string(), size, size, size / 2.).into_any_element()
+    }
 }
 
 fn modal_backdrop(child: AnyElement) -> impl IntoElement {

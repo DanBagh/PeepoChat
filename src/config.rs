@@ -16,6 +16,7 @@ use crate::model::{ChannelInfo, Platform};
 #[serde(default)]
 pub struct Config {
     pub rooms: Vec<SavedRoom>,
+    pub folders: Vec<Folder>,
     pub settings: Settings,
     pub credentials: Credentials,
     pub accounts: Accounts,
@@ -40,6 +41,22 @@ pub struct SavedRoom {
     pub channels: Vec<ChannelInfo>,
     #[serde(default)]
     pub pinned: bool,
+    /// Sidebar folder this chat is in (`Folder::id`).
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+/// A Discord-style folder of chats in the sidebar.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Folder {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "yes")]
+    pub expanded: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -72,9 +89,10 @@ pub struct Settings {
 /// How the sidebar orders chats.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RoomSort {
-    /// The order they were added in.
+    /// Your own order, set by dragging chats in the sidebar.
     #[default]
-    Added,
+    #[serde(alias = "Added")]
+    Custom,
     /// Live chats first, then the rest in the order added.
     LiveFirst,
     /// Most viewers first; offline chats last.
@@ -84,11 +102,11 @@ pub enum RoomSort {
 }
 
 impl RoomSort {
-    pub const ALL: [RoomSort; 4] = [RoomSort::Added, RoomSort::LiveFirst, RoomSort::Viewers, RoomSort::Name];
+    pub const ALL: [RoomSort; 4] = [RoomSort::Custom, RoomSort::LiveFirst, RoomSort::Viewers, RoomSort::Name];
 
     pub fn label(self) -> &'static str {
         match self {
-            RoomSort::Added => "Order added",
+            RoomSort::Custom => "Custom (drag to reorder)",
             RoomSort::LiveFirst => "Live first",
             RoomSort::Viewers => "Most viewers",
             RoomSort::Name => "Name",
@@ -111,7 +129,7 @@ impl Default for Settings {
             sidebar_expanded: true,
             theme: crate::ui::theme::SYSTEM_THEME.to_string(),
             live_only: false,
-            sort: RoomSort::Added,
+            sort: RoomSort::Custom,
             panes: Vec::new(),
             pane_weights: Vec::new(),
         }

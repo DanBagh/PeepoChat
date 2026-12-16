@@ -15,6 +15,8 @@ use crate::platforms::{self, Connection};
 pub struct Room {
     pub name: String,
     pub pinned: bool,
+    /// Sidebar folder id, if the chat is in one.
+    pub folder: Option<String>,
     pub channels: Vec<Arc<ChannelState>>,
     pub status: HashMap<ChannelKey, ConnStatus>,
     pub messages: VecDeque<Arc<ChatMessage>>,
@@ -82,6 +84,7 @@ impl Room {
         let mut room = Self {
             name: saved.name,
             pinned: saved.pinned,
+            folder: saved.folder,
             channels: Vec::new(),
             status: HashMap::new(),
             messages: VecDeque::new(),
@@ -113,7 +116,7 @@ impl Room {
     }
 
     pub fn to_saved(&self) -> SavedRoom {
-        SavedRoom { name: self.name.clone(), channels: self.channels.iter().map(|c| c.info()).collect(), pinned: self.pinned }
+        SavedRoom { name: self.name.clone(), channels: self.channels.iter().map(|c| c.info()).collect(), pinned: self.pinned, folder: self.folder.clone() }
     }
 
     pub fn platforms(&self) -> Vec<Platform> {
