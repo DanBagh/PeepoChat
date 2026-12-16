@@ -5,10 +5,12 @@
   "scripts": {
     "build": "bun build.ts",
     "serve": "bun serve.ts",
-    "deploy:preview": "bun build.ts --release && wrangler deploy --env preview"
+    "deploy:preview": "bun build.ts --release && wrangler deploy --env preview",
+    "typecheck": "wrangler types --env preview && tsc -p ."
   },
   "devDependencies": {
     "binaryen": "^132.0.0",
+    "typescript": "^7.0.2",
     "wrangler": "^4.174.0"
   }
 }

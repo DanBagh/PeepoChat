@@ -1,43 +1,34 @@
-// The site's Worker. Static files are served from ./dist; only /api/* comes
-// here (see run_worker_first in wrangler.jsonc).
-//
 // Kick sign-in needs the app's client secret for the token exchange and for
 // refreshing, so those two calls go through here instead of the browser. The
 // secret is a Worker secret and never reaches the client.
 
-interface Env {
-  ASSETS: Fetcher;
-  PEEPOCHAT_KICK_CLIENT_ID: string;
-  PEEPOCHAT_KICK_CLIENT_SECRET: string;
-}
+import { type Env, json } from "./util";
 
 const KICK_TOKEN = "https://id.kick.com/oauth/token";
 
-export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
-    const url = new URL(req.url);
-    switch (url.pathname) {
-      case "/api/auth/kick/token":
-        return kick(req, env, url, (b) => {
-          if (typeof b.code !== "string" || typeof b.code_verifier !== "string") return null;
-          // Only this site's own redirect page.
-          if (b.redirect_uri !== `${url.origin}/auth/kick`) return null;
-          return {
-            grant_type: "authorization_code",
-            code: b.code,
-            code_verifier: b.code_verifier,
-            redirect_uri: b.redirect_uri,
-          };
-        });
-      case "/api/auth/kick/refresh":
-        return kick(req, env, url, (b) =>
-          typeof b.refresh_token === "string" ? { grant_type: "refresh_token", refresh_token: b.refresh_token } : null,
-        );
-      default:
-        return json({ error: "not_found" }, 404);
-    }
-  },
-} satisfies ExportedHandler<Env>;
+/** /api/auth/kick/token and /api/auth/kick/refresh. */
+export async function auth(req: Request, env: Env, url: URL): Promise<Response> {
+  switch (url.pathname) {
+    case "/api/auth/kick/token":
+      return kick(req, env, url, (b) => {
+        if (typeof b.code !== "string" || typeof b.code_verifier !== "string") return null;
+        // Only this site's own redirect page.
+        if (b.redirect_uri !== `${url.origin}/auth/kick`) return null;
+        return {
+          grant_type: "authorization_code",
+          code: b.code,
+          code_verifier: b.code_verifier,
+          redirect_uri: b.redirect_uri,
+        };
+      });
+    case "/api/auth/kick/refresh":
+      return kick(req, env, url, (b) =>
+        typeof b.refresh_token === "string" ? { grant_type: "refresh_token", refresh_token: b.refresh_token } : null,
+      );
+    default:
+      return json({ error: "not_found" }, 404);
+  }
+}
 
 async function kick(
   req: Request,
@@ -77,8 +68,4 @@ async function kick(
     status: resp.status,
     headers: { "Content-Type": resp.headers.get("Content-Type") ?? "application/json", "Cache-Control": "no-store" },
   });
-}
-
-function json(body: unknown, status: number): Response {
-  return Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 }

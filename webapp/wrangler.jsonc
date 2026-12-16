@@ -1,27 +1,37 @@
 // The browser build of PeepoChat: static assets, plus a small Worker for
-// /api/* (the Kick token exchange; see worker.ts).
+// /api/* (Kick sign-in and proxy, link previews, images, audio; see worker/).
 // Build first with `bun run build --release`, then deploy one environment:
 //   bunx wrangler deploy --env preview   → https://preview.peepochat.com
 // Production (app.peepochat.com) is added once the preview has proven itself.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "peepochat-web",
-  "main": "worker.ts",
+  "main": "worker/index.ts",
   "compatibility_date": "2026-12-01",
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
     "run_worker_first": ["/api/*"]
   },
-  // Secrets (wrangler secret put � --env <env>): PEEPOCHAT_KICK_CLIENT_ID,
+  // Secrets (wrangler secret put … --env <env>): PEEPOCHAT_KICK_CLIENT_ID,
   // PEEPOCHAT_KICK_CLIENT_SECRET.
   "workers_dev": false,
+  // Per-client request budgets for the proxy routes (bindings aren't
+  // inherited, so each environment repeats them).
+  "ratelimits": [
+    { "name": "LIMITER", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } },
+    { "name": "IMAGE_LIMITER", "namespace_id": "1002", "simple": { "limit": 600, "period": 60 } }
+  ],
   "env": {
     "preview": {
       "name": "peepochat-web-preview",
       // Also on workers.dev, to check a deploy before or without the domain.
       "workers_dev": true,
-      "routes": [{ "pattern": "preview.peepochat.com", "custom_domain": true }]
+      "routes": [{ "pattern": "preview.peepochat.com", "custom_domain": true }],
+      "ratelimits": [
+        { "name": "LIMITER", "namespace_id": "1001", "simple": { "limit": 120, "period": 60 } },
+        { "name": "IMAGE_LIMITER", "namespace_id": "1002", "simple": { "limit": 600, "period": 60 } }
+      ]
     }
   }
 }
