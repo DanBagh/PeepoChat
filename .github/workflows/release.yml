@@ -9,6 +9,7 @@
 # Repository secrets used:
 #   PEEPOCHAT_TWITCH_CLIENT_ID, PEEPOCHAT_KICK_CLIENT_ID, PEEPOCHAT_KICK_CLIENT_SECRET,
 #   PEEPOCHAT_YOUTUBE_API_KEY, PEEPOCHAT_GOOGLE_CLIENT_ID, PEEPOCHAT_GOOGLE_CLIENT_SECRET  (baked into the app, as in .env)
+#   MACOS_SIGNING_P12, MACOS_SIGNING_PASSWORD  (base64 .p12 of the self-signed "PeepoChat Code Signing" certificate and its password)
 
 name: Release
 
@@ -92,6 +93,9 @@ jobs:
 
       - name: Package (macOS app)
         if: runner.os == 'macOS'
+        env:
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
         run: |
           app=dist/PeepoChat.app
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" icon.iconset
@@ -117,8 +121,28 @@ jobs:
             <key>NSHighResolutionCapable</key><true/>
           </dict></plist>
           EOF
-          # Ad-hoc signature so Apple silicon will run it; it is not notarized, so the first start needs right-click > Open.
-          codesign --force --deep --sign - "$app"
+          # Signed with the same self-signed certificate every release, so macOS sees each update as the same app and
+          # keychain "Always Allow" answers carry over. Without the secrets it falls back to an ad-hoc signature.
+          # Not notarized either way, so the first start needs right-click > Open.
+          if [ -n "$MACOS_SIGNING_P12" ]; then
+            kc="$RUNNER_TEMP/signing.keychain-db"
+            kcpw=$(openssl rand -hex 16)
+            echo "$MACOS_SIGNING_P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+            security create-keychain -p "$kcpw" "$kc"
+            security set-keychain-settings -lut 3600 "$kc"
+            security unlock-keychain -p "$kcpw" "$kc"
+            security import "$RUNNER_TEMP/signing.p12" -k "$kc" -P "$MACOS_SIGNING_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpw" "$kc" >/dev/null
+            security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+            rm "$RUNNER_TEMP/signing.p12"
+            # By hash: a self-signed certificate isn't trusted, so it isn't listed as a "valid" identity by name.
+            identity=$(security find-identity -p codesigning "$kc" | awk '/PeepoChat Code Signing/ {print $2; exit}')
+            codesign --force --deep --keychain "$kc" --sign "$identity" "$app"
+          else
+            codesign --force --deep --sign - "$app"
+          fi
+          codesign --verify --deep --strict "$app"
+          codesign -d -r- "$app"
           (cd dist && ditto -c -k --keepParent PeepoChat.app "../${{ matrix.asset }}")
 
       - name: Package (Linux)
