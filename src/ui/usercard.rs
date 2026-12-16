@@ -329,7 +329,7 @@ impl UserCard {
                 }
             }
         }
-        if let Some(paint) = &author.paint {
+        if let Some(paint) = &crate::emotes::paint_for(author.platform, &author.id).or_else(|| author.paint.clone()) {
             facts = facts.child(div().text_size(px(11.)).text_color(c(p.muted)).child(format!("7TV paint: {}", paint.name)));
         }
         let bio = self.profile.as_ref().and_then(|p| p.bio.clone()).filter(|b| !b.trim().is_empty());

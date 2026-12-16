@@ -1,12 +1,13 @@
 //! 7TV: global/channel emote sets, linked accounts, cosmetics, EventAPI.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use serde_json::Value;
 
 use crate::channel::ChannelState;
-use crate::model::{Badge, Emote, EmoteProvider, EmoteScope, Paint, PaintKind, PaintShadow, Platform, rgba_u32};
+use crate::model::{Badge, ChannelKey, Emote, EmoteProvider, EmoteScope, Paint, PaintKind, PaintShadow, Platform, rgba_u32};
+use serde_json::json;
 
 const API: &str = "https://7tv.io/v3";
 
@@ -210,6 +211,50 @@ pub(crate) fn parse_badge(data: &Value) -> Option<Badge> {
 // ---------------------------------------------------------------------------
 // REST
 // ---------------------------------------------------------------------------
+
+/// Tell 7TV you are active in a channel, as their extension and Chatterino7
+/// do when you send a message (at most once a minute per channel). That is
+/// what makes your paint and badge show for other 7TV users there.
+pub fn send_presence(channel: ChannelKey) {
+    use parking_lot::Mutex;
+    use std::time::{Duration, Instant};
+    static LAST: OnceLock<Mutex<HashMap<ChannelKey, Instant>>> = OnceLock::new();
+    // Your 7TV user id per (platform, platform user id); None when you have no 7TV account.
+    static IDS: OnceLock<Mutex<HashMap<(Platform, String), Option<String>>>> = OnceLock::new();
+    {
+        let mut last = LAST.get_or_init(Default::default).lock();
+        if last.get(&channel).is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+            return;
+        }
+        last.insert(channel.clone(), Instant::now());
+    }
+    let Some(me) = crate::config::account(channel.platform) else { return };
+    crate::rt::spawn(async move {
+        let key = (channel.platform, me.user_id.clone());
+        let cached = IDS.get_or_init(Default::default).lock().get(&key).cloned();
+        let id = match cached {
+            Some(id) => id,
+            None => {
+                let id = match fetch_user(channel.platform, &me.user_id).await {
+                    Ok(user) => user.and_then(|u| u.get("user").and_then(|u| str_of(u, "id")).map(str::to_string)),
+                    Err(err) => {
+                        log::debug!("7tv presence: user lookup failed: {err:#}");
+                        return;
+                    }
+                };
+                IDS.get_or_init(Default::default).lock().insert(key, id.clone());
+                id
+            }
+        };
+        let Some(id) = id else { return };
+        let body = json!({ "kind": 1, "data": { "id": channel.id, "platform": channel.platform.seventv_key() } });
+        match crate::rt::http().post(format!("{API}/users/{id}/presences")).json(&body).send().await {
+            Ok(r) if r.status().is_success() => log::debug!("7tv presence sent for {:?}", channel),
+            Ok(r) => log::debug!("7tv presence: {}", r.status()),
+            Err(err) => log::debug!("7tv presence: {err:#}"),
+        }
+    });
+}
 
 /// GET a 7TV user by platform id. `Ok(None)` when they have no 7TV account.
 async fn fetch_user(platform: Platform, id: &str) -> anyhow::Result<Option<Value>> {
@@ -420,7 +465,7 @@ pub mod events {
 
     fn desired_subs(channel: &ChannelState) -> Vec<Sub> {
         let mut subs = Vec::new();
-        {
+        if crate::config::config().read().settings.seventv_live_updates {
             let e = channel.emotes.read();
             if let Some(set) = &e.seventv_set_id {
                 subs.push(Sub::object("emote_set.update", set));

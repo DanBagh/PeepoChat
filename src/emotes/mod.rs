@@ -179,7 +179,10 @@ pub async fn load_channel(channel: Arc<ChannelState>, tx: futures::channel::mpsc
             log::warn!("failed to load {name} for {:?}: {err:#}", channel.key);
         }
     }
-    if crate::config::config().read().settings.seventv_live_updates {
+    // The EventAPI carries both live emote changes and cosmetics (paints,
+    // badges); either setting needs it.
+    let s = crate::config::config().read().settings.clone();
+    if s.seventv_live_updates || s.seventv_paints {
         seventv::events::subscribe_channel(channel.clone(), tx);
     }
     crate::rt::request_redraw();

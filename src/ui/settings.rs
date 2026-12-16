@@ -441,8 +441,8 @@ impl Render for SettingsPanel {
                     .child(Input::new(&self.mention_words)),
             )
             .child(section("7TV"))
-            .child(Self::toggle("Name paints", "Show 7TV gradient name paints", s.seventv_paints, |s, v| s.seventv_paints = v, cx))
-            .child(Self::toggle("Live emote updates", "Apply 7TV emote changes and cosmetics in real time (EventAPI)", s.seventv_live_updates, |s, v| s.seventv_live_updates = v, cx))
+            .child(Self::toggle("Name paints", "Show 7TV name paints, and let other 7TV users see yours when you chat", s.seventv_paints, |s, v| s.seventv_paints = v, cx))
+            .child(Self::toggle("Live emote updates", "Apply 7TV emote changes in real time", s.seventv_live_updates, |s, v| s.seventv_live_updates = v, cx))
             .child(section("Developer credentials"))
             .child(div().text_size(px(12.)).text_color(c(pal().muted)).child(
                 "These identify the app to each platform. Reading Twitch and Kick chat needs none; YouTube needs an API key. Env vars PEEPOCHAT_* override these.",

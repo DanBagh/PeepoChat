@@ -241,17 +241,53 @@ pub struct PaintShadow {
 }
 
 impl Paint {
+    /// Where along the gradient (0..1) a point `x` (0..1 across the name) sits,
+    /// for a name `aspect` times wider than tall. Follows CSS: a linear
+    /// gradient at `angle` degrees (90 = left to right) spans the box's
+    /// projection on that direction; a radial one grows from the centre.
+    pub fn position(&self, x: f32, aspect: f32) -> f32 {
+        let t = match &self.kind {
+            PaintKind::Linear { angle, .. } => {
+                let a = angle.to_radians();
+                let (w, h) = (aspect.max(0.1), 1.0);
+                let len = (w * a.sin()).abs() + (h * a.cos()).abs();
+                // The glyph's centre line: y is the middle of the box.
+                0.5 + (x - 0.5) * w * a.sin() / len.max(f32::EPSILON)
+            }
+            PaintKind::Radial { .. } => {
+                // Farthest-corner circle; along the middle row the distance is horizontal.
+                let w = aspect.max(0.1);
+                let r = ((w / 2.0).powi(2) + 0.25).sqrt();
+                ((x - 0.5).abs() * w) / r
+            }
+            PaintKind::Image { .. } => x,
+        };
+        let repeat = matches!(self.kind, PaintKind::Linear { repeat: true, .. } | PaintKind::Radial { repeat: true });
+        match (repeat, self.stops.last()) {
+            (true, Some(&(end, _))) if end > 0.01 => {
+                let start = self.stops[0].0;
+                let span = (end - start).max(0.01);
+                start + (t - start).rem_euclid(span)
+            }
+            _ => t,
+        }
+    }
+
     /// Sample the gradient at `t` in 0..1 — used to colour a name glyph by glyph.
     pub fn sample(&self, t: f32) -> Rgba {
-        if self.stops.is_empty() {
+        self.sample_stops(&self.stops, t)
+    }
+
+    pub fn sample_stops(&self, stops: &[(f32, Rgba)], t: f32) -> Rgba {
+        if stops.is_empty() {
             return self.color.unwrap_or(rgba_u32(0xFFFFFFFF));
         }
         let t = t.clamp(0.0, 1.0);
-        let mut prev = self.stops[0];
+        let mut prev = stops[0];
         if t <= prev.0 {
             return prev.1;
         }
-        for &stop in &self.stops[1..] {
+        for &stop in &stops[1..] {
             if t <= stop.0 {
                 let span = (stop.0 - prev.0).max(f32::EPSILON);
                 let f = (t - prev.0) / span;
@@ -445,4 +481,32 @@ pub fn fallback_name_color(login: &str) -> Rgba {
     ];
     let h = login.bytes().fold(0u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
     rgba_u32(PALETTE[(h as usize) % PALETTE.len()])
+}
+
+#[cfg(test)]
+mod paint_tests {
+    use super::*;
+
+    fn paint(kind: PaintKind) -> Paint {
+        Paint { id: String::new(), name: "".into(), kind, stops: vec![(0.0, rgba_u32(0x000000FF)), (0.5, rgba_u32(0xFFFFFFFF))], color: None, shadows: vec![] }
+    }
+
+    #[test]
+    fn linear_angle_and_repeat() {
+        let p = paint(PaintKind::Linear { angle: 90.0, repeat: false });
+        assert!(p.position(0.0, 4.0) < 0.15 && p.position(1.0, 4.0) > 0.85);
+        // Top to bottom: every glyph sits mid-gradient.
+        let p = paint(PaintKind::Linear { angle: 180.0, repeat: false });
+        assert!((p.position(0.0, 4.0) - 0.5).abs() < 0.01 && (p.position(1.0, 4.0) - 0.5).abs() < 0.01);
+        // Repeating stops at 0.5 wrap back round.
+        let p = paint(PaintKind::Linear { angle: 90.0, repeat: true });
+        assert!(p.position(1.0, 4.0) <= 0.5);
+    }
+
+    #[test]
+    fn radial_from_centre() {
+        let p = paint(PaintKind::Radial { repeat: false });
+        assert!(p.position(0.5, 4.0) < 0.01);
+        assert!(p.position(0.0, 4.0) > 0.8);
+    }
 }

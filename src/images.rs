@@ -196,6 +196,44 @@ async fn fetch_and_decode(url: &str) -> anyhow::Result<Loaded> {
     tokio::task::spawn_blocking(move || decode(bytes)).await?
 }
 
+/// Colours across an image, left to right, as gradient stops: how image
+/// paints (7TV) are drawn on names, a colour per glyph. `None` until the
+/// image has loaded (it starts loading and the view is redrawn when it has).
+pub fn colour_stops(url: &str) -> Option<Arc<Vec<(f32, gpui_kit::Rgba)>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<Vec<(f32, gpui_kit::Rgba)>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(s) = cache.lock().get(url) {
+        return Some(s.clone());
+    }
+    let loaded = get(url)?;
+    let size = loaded.image.size(0);
+    let (w, h) = (size.width.0.max(1) as usize, size.height.0.max(1) as usize);
+    let bytes = loaded.image.as_bytes(0)?;
+    const N: usize = 12;
+    let mut stops = Vec::with_capacity(N);
+    for i in 0..N {
+        // Average a column over the middle half of the image (BGRA).
+        let x = ((i as f32 + 0.5) / N as f32 * w as f32) as usize;
+        let (mut r, mut g, mut b, mut a, mut n) = (0f32, 0f32, 0f32, 0f32, 0f32);
+        for y in h / 4..(h * 3 / 4).max(h / 4 + 1) {
+            let o = (y * w + x.min(w - 1)) * 4;
+            let Some(px) = bytes.get(o..o + 4) else { continue };
+            let pa = px[3] as f32 / 255.;
+            b += px[0] as f32 * pa;
+            g += px[1] as f32 * pa;
+            r += px[2] as f32 * pa;
+            a += pa;
+            n += 1.;
+        }
+        if a > 0.01 {
+            stops.push((i as f32 / (N - 1) as f32, gpui_kit::Rgba { r: r / a / 255., g: g / a / 255., b: b / a / 255., a: (a / n).max(0.6) }));
+        }
+    }
+    let stops = Arc::new(stops);
+    cache.lock().insert(url.to_string(), stops.clone());
+    Some(stops)
+}
+
 fn sniff(bytes: &[u8]) -> Option<ImageFormat> {
     if bytes.starts_with(b"\x89PNG") {
         Some(ImageFormat::Png)

@@ -262,6 +262,9 @@ impl Room {
             .map(|m| m.id.clone());
         if let Some(conn) = self.connections.get(&channel.key) {
             let _ = conn.outgoing.send(Outgoing::Say { text, reply_to });
+            if config::config().read().settings.seventv_paints {
+                crate::emotes::seventv::send_presence(channel.key.clone());
+            }
         }
         cx.notify();
     }

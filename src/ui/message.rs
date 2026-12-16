@@ -280,15 +280,28 @@ fn name_color_of(author: &Author) -> gpui_kit::Rgba {
 fn render_name(author: &Author, ix: usize, is_action: bool, ctx: &RowCtx) -> AnyElement {
     let name = author.display_name.clone();
     let base_color = name_color_of(author);
-    let text: AnyElement = match (&author.paint, ctx.settings.seventv_paints) {
-        (Some(paint), true) => {
-            // Approximate gradient text by colouring each glyph from the gradient.
+    // Looked up now rather than when the message arrived: a chatter's paint
+    // usually comes in just after their first message.
+    let paint = if ctx.settings.seventv_paints { crate::emotes::paint_for(author.platform, &author.id).or_else(|| author.paint.clone()) } else { None };
+    // Image paints take their colours from the image once it has loaded.
+    let image_stops = match paint.as_ref().map(|p| &p.kind) {
+        Some(crate::model::PaintKind::Image { url }) if !url.is_empty() => crate::images::colour_stops(url),
+        _ => None,
+    };
+    // Nothing to draw yet (an image paint still loading): the usual colour.
+    let paint = paint.filter(|p| image_stops.as_ref().is_some_and(|s| !s.is_empty()) || !p.stops.is_empty() || p.color.is_some());
+    let text: AnyElement = match &paint {
+        Some(paint) => {
+            // Gradient text, approximated by colouring each glyph from the gradient.
+            let stops: &[(f32, gpui_kit::Rgba)] = image_stops.as_deref().map(|v| v.as_slice()).unwrap_or(&paint.stops);
             let n = name.chars().count().max(1);
+            // Names are roughly 0.55em per glyph wide and 1.2em tall.
+            let aspect = n as f32 * 0.55 / 1.2;
             let mut highlights = Vec::with_capacity(n);
             let mut offset = 0;
             for (i, ch) in name.chars().enumerate() {
-                let t = if n == 1 { 0.5 } else { i as f32 / (n - 1) as f32 };
-                let color = name_color(paint.sample(t));
+                let x = (i as f32 + 0.5) / n as f32;
+                let color = name_color(paint.sample_stops(stops, paint.position(x, aspect)));
                 let len = ch.len_utf8();
                 highlights.push((offset..offset + len, HighlightStyle { color: Some(color.into()), ..Default::default() }));
                 offset += len;
