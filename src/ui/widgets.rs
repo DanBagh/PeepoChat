@@ -172,7 +172,11 @@ impl Render for TooltipView {
         if crate::ui::msg_menu::is_open() {
             return div();
         }
+        // Tooltips are drawn outside the window's element tree, so they don't
+        // inherit its font: without one, gpui asks for the system UI font,
+        // which the browser build doesn't have.
         let panel = div()
+            .font_family(SharedString::from(th().fonts.ui.clone()))
             .bg(c(pal().elevated))
             .border_1()
             .border_color(c(pal().border))

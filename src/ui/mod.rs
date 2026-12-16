@@ -2784,6 +2784,8 @@ impl Render for DraggedFolder {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal();
         div()
+            // Drawn outside the window's tree, so it needs its own font.
+            .font_family(SharedString::from(th().fonts.ui.clone()))
             .flex()
             .items_center()
             .gap_2()
