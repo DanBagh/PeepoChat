@@ -1110,7 +1110,7 @@ async fn session(
     sink.send(Message::Binary(enter_room(room_id).into())).await?;
     let mut beat = tokio::time::interval_at(tokio::time::Instant::now() + HEARTBEAT, HEARTBEAT);
     let mut deadline = tokio::time::Instant::now() + READ_TIMEOUT;
-    let mine = my_logins();
+    let mine = my_logins(Platform::TikTok);
 
     loop {
         tokio::select! {
