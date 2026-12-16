@@ -331,15 +331,25 @@ impl SettingsPanel {
                         .gap_1()
                         .text_size(px(12.5))
                         .text_color(c(pal().text_dim))
-                        .child(format!("Enter this code at {}:", prompt.verification_uri))
-                        .child(
+                        // The browser page already has the code filled in, so only a hint is shown
+                        // here: safe to have on stream, still enough to check it's the same login.
+                        .child("Approve PeepoChat in the browser window that just opened.")
+                        .child(div().text_color(c(pal().muted)).child({
+                            let tail: String = prompt.user_code.chars().rev().take(2).collect::<Vec<_>>().into_iter().rev().collect();
+                            format!("The code there should end in {tail}.")
+                        }))
+                        .child({
+                            let url = prompt.verification_uri.clone();
                             div()
-                                .text_size(px(22.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(c(pal().text))
-                                .font_family("Consolas")
-                                .child(prompt.user_code.clone()),
-                        ),
+                                .id("reopen-login")
+                                .text_color(c(pal().accent))
+                                .cursor_pointer()
+                                .hover(|s| s.underline())
+                                .on_click(move |_, _, _| {
+                                    let _ = open::that(&url);
+                                })
+                                .child("Open it again")
+                        }),
                     LoginState::Error(e) => div().text_size(px(12.)).text_color(c(pal().danger)).child(e.clone()),
                 });
             }
