@@ -190,7 +190,7 @@ impl Room {
             // History is parsed once, so wait for the channel's emotes first
             // (a slow 7TV answer left them as plain words), but not forever.
             let Ok(history) = crate::rt::run(async move {
-                let _ = tokio::time::timeout(Duration::from_secs(10), emotes).await;
+                let _ = crate::rt::timeout(Duration::from_secs(10), emotes).await;
                 anyhow::Ok(platforms::history(ch).await)
             })
             .await
