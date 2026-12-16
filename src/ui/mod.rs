@@ -1573,7 +1573,7 @@ impl Workspace {
             }
             SideMenu::Account => {
                 let accounts = config::config().read().accounts.all();
-                for platform in Platform::ALL {
+                for platform in Platform::ALL.into_iter().filter(|p| !p.read_only()) {
                     body = body.child(heading(platform.label().to_uppercase()));
                     let mine: Vec<&config::Account> = accounts.iter().filter(|a| a.platform == platform).collect();
                     let several = mine.len() > 1;

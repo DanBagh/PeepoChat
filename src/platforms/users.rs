@@ -27,7 +27,7 @@ pub async fn profile(channel: &ChannelInfo, login: &str) -> anyhow::Result<UserP
     let mut p = match channel.platform {
         Platform::Twitch => twitch(&channel.login, login).await?,
         Platform::Kick => kick(&channel.login, login).await?,
-        Platform::YouTube => UserProfile::default(),
+        Platform::YouTube | Platform::TikTok => UserProfile::default(),
     };
     p.broadcaster = channel.login.eq_ignore_ascii_case(login) || p.user_id.as_deref() == Some(channel.id.as_str());
     Ok(p)
@@ -139,6 +139,7 @@ pub async fn moderate(channel: &ChannelInfo, user_id: &str, action: &ModAction) 
         Platform::Twitch => twitch_mod(channel, &account, user_id, action).await,
         Platform::Kick => kick_mod(channel, &account, user_id, action).await,
         Platform::YouTube => anyhow::bail!("Moderating YouTube chat isn't supported yet"),
+        Platform::TikTok => anyhow::bail!("TikTok chat is read-only"),
     }
 }
 

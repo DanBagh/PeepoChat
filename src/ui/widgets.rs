@@ -22,6 +22,7 @@ pub fn platform_glyph(platform: Platform, size: f32) -> Div {
         Platform::Twitch => "brand/twitch.svg",
         Platform::Kick => "brand/kick.svg",
         Platform::YouTube => "brand/youtube.svg",
+        Platform::TikTok => "brand/tiktok.svg",
     };
     div().flex_none().size(px(size)).flex().items_center().justify_center().child(
         svg()

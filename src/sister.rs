@@ -32,6 +32,7 @@ fn probe(platform: Platform, query: String, source: SisterSource) -> Probe {
             Platform::Twitch => twitch::lookup(&query).await,
             Platform::Kick => kick::lookup(&query).await,
             Platform::YouTube => youtube::lookup(&query).await,
+            Platform::TikTok => crate::platforms::tiktok::lookup(&query).await,
         };
         match res {
             Ok(info) => Some(SisterCandidate { info, source }),
@@ -46,6 +47,10 @@ fn probe(platform: Platform, query: String, source: SisterSource) -> Probe {
 /// Find channels on the *other* platforms that likely belong to the same
 /// streamer as `info`. Never fails; returns whatever could be resolved.
 pub async fn detect(info: &ChannelInfo) -> Vec<SisterCandidate> {
+    // 7TV doesn't link TikTok accounts, and TikTok handles rarely match.
+    if info.platform == Platform::TikTok {
+        return Vec::new();
+    }
     let linked = match crate::emotes::seventv::linked_accounts(info.platform, &info.id).await {
         Ok(l) => l,
         Err(err) => {

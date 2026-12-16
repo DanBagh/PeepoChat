@@ -747,6 +747,10 @@ impl Pane {
                         ("external-link", "Open channel in browser", info.url()),
                         ("monitor-play", "Open live stream in browser", format!("https://www.youtube.com/channel/{}/live", info.id)),
                     ],
+                    Platform::TikTok => vec![
+                        ("external-link", "Open live stream in browser", info.url()),
+                        ("user-round", "Open profile in browser", format!("https://www.tiktok.com/@{login}")),
+                    ],
                 };
                 body = body.child(div().flex().items_center().gap_1p5().px(px(8.)).py(px(5.)).child(platform_glyph(info.platform, 13.)).child(div().font_weight(FontWeight::BOLD).text_size(px(l.ui_font_size)).child(info.display_name.clone())));
                 for (i, (ic, label, url)) in links.into_iter().enumerate() {
@@ -938,7 +942,7 @@ impl Pane {
         let l = lay();
         let compact = self.compact;
         let room = room_entity.read(cx);
-        let platforms = room.platforms();
+        let platforms = room.send_platforms();
         let send = room.send_platform;
         let account = send.and_then(config::account);
         let reply = room.reply_to.clone();
@@ -969,7 +973,7 @@ impl Pane {
                     let Some(room) = room_weak.upgrade() else { return };
                     let (platforms, current) = {
                         let r = room.read(cx);
-                        (r.platforms(), r.send_platform)
+                        (r.send_platforms(), r.send_platform)
                     };
                     let i = current.and_then(|c| platforms.iter().position(|p| *p == c)).unwrap_or(0);
                     let next = platforms[(i + 1) % platforms.len()];
@@ -1018,6 +1022,26 @@ impl Pane {
                             .child(icon("x", 13., p.muted)),
                     ),
             );
+        }
+        if platforms.is_empty() {
+            // Only read-only platforms (TikTok) here: no message box at all.
+            return col
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .h(px(32.))
+                        .px_3()
+                        .rounded(px(l.radius))
+                        .bg(c(p.elevated))
+                        .border_1()
+                        .border_color(c(p.border_soft))
+                        .opacity(0.65)
+                        .child(icon("eye", 13., p.faint))
+                        .child(div().flex_1().truncate().text_size(px(12.5)).text_color(c(p.faint)).child("TikTok chat is read-only")),
+                )
+                .into_any_element();
         }
         if !signed_in {
             // Greyed-out box: clicking it opens the sign-in menu, like the profile button.

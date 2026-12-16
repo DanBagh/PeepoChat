@@ -1,5 +1,6 @@
 //! Chat platform backends: connection, lookup and sending.
 pub mod kick;
+pub mod tiktok;
 pub mod twitch;
 pub mod users;
 pub mod youtube;
@@ -29,6 +30,7 @@ pub fn connect(channel: Arc<ChannelState>, tx: UnboundedSender<ChatEvent>) -> Co
         Platform::Twitch => twitch::connect(channel, tx),
         Platform::Kick => kick::connect(channel, tx),
         Platform::YouTube => youtube::connect(channel, tx),
+        Platform::TikTok => tiktok::connect(channel, tx),
     }
 }
 
@@ -42,7 +44,8 @@ pub async fn history(channel: Arc<ChannelState>) -> Vec<Arc<crate::model::ChatMe
     let res = match channel.key.platform {
         Platform::Twitch => twitch::history(&channel).await,
         Platform::Kick => kick::history(&channel).await,
-        Platform::YouTube => Ok(Vec::new()),
+        // TikTok replays a few recent messages when entering the room.
+        Platform::YouTube | Platform::TikTok => Ok(Vec::new()),
     };
     res.unwrap_or_else(|err| {
         log::debug!("history for {:?} failed: {err:#}", channel.key);
@@ -56,6 +59,7 @@ pub async fn lookup(platform: Platform, query: &str) -> anyhow::Result<ChannelIn
         Platform::Twitch => twitch::lookup(query).await,
         Platform::Kick => kick::lookup(query).await,
         Platform::YouTube => youtube::lookup(query).await,
+        Platform::TikTok => tiktok::lookup(query).await,
     }
 }
 
@@ -110,6 +114,7 @@ pub fn parse_channel_url(input: &str) -> Option<(Platform, String)> {
         "twitch.tv" => Some((Platform::Twitch, first)),
         "kick.com" => Some((Platform::Kick, first)),
         "youtube.com" | "youtu.be" => Some((Platform::YouTube, s.to_string())),
+        "tiktok.com" if first.starts_with('@') => Some((Platform::TikTok, first)),
         _ => None,
     }
 }
