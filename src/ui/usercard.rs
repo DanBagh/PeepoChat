@@ -8,11 +8,14 @@ use std::sync::Arc;
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, FontWeight, InteractiveElement, IntoElement, ListAlignment,
+    AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ListAlignment,
     ListState, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, WeakEntity, Window, WindowBounds, WindowOptions, div,
+    Styled, Subscription, Task, WeakEntity, Window, div,
     list, prelude::*, px,
 };
+
+#[cfg(not(target_family = "wasm"))]
+use gpui_kit::{Bounds, WindowBounds, WindowOptions};
 
 use crate::config;
 use crate::model::{Author, ChatMessage, Platform};
@@ -23,7 +26,29 @@ use crate::ui::room::Room;
 use crate::ui::theme::*;
 use crate::ui::widgets::{self, TooltipContent, TooltipView, icon, icon_button, platform_glyph};
 
+#[cfg(target_family = "wasm")]
+thread_local! {
+    /// A card asked for in the browser, where it opens inside the page: the
+    /// workspace picks it up at its next render (see `ui::Workspace`).
+    static REQUEST: std::cell::RefCell<Option<(WeakEntity<Room>, Author, Point<Pixels>)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The card asked for since the last call, with where it was asked for.
+#[cfg(target_family = "wasm")]
+pub fn take_request() -> Option<(WeakEntity<Room>, Author, Point<Pixels>)> {
+    REQUEST.with(|r| r.borrow_mut().take())
+}
+
+/// Open a user card near `screen_at` (screen coordinates). The browser has a
+/// single window, so there the card opens inside the page.
+#[cfg(target_family = "wasm")]
+pub fn open_user_card(room: WeakEntity<Room>, author: Author, screen_at: Point<Pixels>, cx: &mut App) {
+    REQUEST.with(|r| *r.borrow_mut() = Some((room, author, screen_at)));
+    cx.refresh_windows();
+}
+
 /// Open a user card window near `screen_at` (screen coordinates).
+#[cfg(not(target_family = "wasm"))]
 pub fn open_user_card(room: WeakEntity<Room>, author: Author, screen_at: Point<Pixels>, cx: &mut App) {
     let size = gpui_kit::size(px(400.), px(640.));
     let origin = fit_on_screen(screen_at + gpui_kit::point(px(16.), px(-60.)), size, cx);
@@ -71,14 +96,42 @@ pub struct UserCard {
     _subs: Vec<Subscription>,
 }
 
+/// Sent by a card shown inside the page (the browser build) when it closes.
+pub enum CardEvent {
+    Close,
+}
+
+impl gpui_kit::EventEmitter<CardEvent> for UserCard {}
+
 fn key_of(m: &Arc<ChatMessage>) -> String {
     if m.id.is_empty() { format!("{:p}", Arc::as_ptr(m)) } else { m.id.clone() }
 }
 
 impl UserCard {
-    fn new(room: WeakEntity<Room>, author: Author, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Whether the card stays open when something else is clicked.
+    pub fn pinned(&self) -> bool {
+        self.pinned
+    }
+
+    /// Close the card: its window on the desktop, its panel in the page.
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = window;
+            cx.emit(CardEvent::Close);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let _ = cx;
+            window.remove_window();
+        }
+    }
+
+    pub(crate) fn new(room: WeakEntity<Room>, author: Author, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subs = Vec::new();
-        // Close when another window takes focus, unless pinned.
+        // Close when another window takes focus, unless pinned. In the page
+        // (browser build) a click outside the card does that instead.
+        #[cfg(not(target_family = "wasm"))]
         subs.push(cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.was_active = true;
@@ -89,6 +142,8 @@ impl UserCard {
                 window.remove_window();
             }
         }));
+        #[cfg(target_family = "wasm")]
+        let _ = window;
         let mut messages = Vec::new();
         let mut channel = None;
         if let Some(r) = room.upgrade() {
@@ -363,14 +418,14 @@ impl UserCard {
             div()
                 .flex()
                 .gap_2()
-                .child(widgets::button("uc-mention", "Mention", true).on_click(move |_, window, cx| {
+                .child(widgets::button("uc-mention", "Mention", true).on_click(cx.listener(move |this, _, window, cx| {
                     let text = mention.clone();
                     let _ = room.update(cx, |r, cx| {
                         r.pending_insert = Some(text);
                         cx.notify();
                     });
-                    window.remove_window();
-                }))
+                    this.close(window, cx);
+                })))
                 .child(widgets::button("uc-open", format!("Open on {}", author.platform.label()), false).on_click(move |_, _, _| {
                     crate::rt::open_url(&channel_url);
                 }))
@@ -510,7 +565,7 @@ impl Render for UserCard {
                                 window.prevent_default();
                                 cx.stop_propagation();
                             })
-                            .on_click(|_, window, _| window.remove_window()),
+                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
                     ),
             );
         div()

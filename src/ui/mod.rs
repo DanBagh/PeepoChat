@@ -114,6 +114,10 @@ pub struct Workspace {
     /// Settings asked for, opened at the next render (which has the window).
     #[cfg(target_family = "wasm")]
     settings_request: Option<(SettingsPage, Option<Platform>)>,
+    /// The browser has one window, so a user card opens inside it: the card,
+    /// where it was asked for (window coordinates), and its close subscription.
+    #[cfg(target_family = "wasm")]
+    card_overlay: Option<(Entity<usercard::UserCard>, gpui_kit::Point<gpui_kit::Pixels>, Subscription)>,
     /// Chats popped out into windows of their own.
     popouts: Vec<(WeakEntity<Room>, gpui_kit::AnyWindowHandle, Subscription)>,
     /// Layout being renamed: (index, name input).
@@ -242,6 +246,8 @@ impl Workspace {
             settings_overlay: None,
             #[cfg(target_family = "wasm")]
             settings_request: None,
+            #[cfg(target_family = "wasm")]
+            card_overlay: None,
             popouts: Vec::new(),
             renaming: None,
             search: None,
@@ -1163,6 +1169,54 @@ impl Workspace {
                     ),
                 )
                 .into_any_element(),
+        )
+    }
+
+    /// The user card floating over the page near where it was asked for. A
+    /// click outside closes it unless it's pinned.
+    #[cfg(target_family = "wasm")]
+    fn render_card_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some((room, author, at)) = usercard::take_request() {
+            let card = cx.new(|cx| usercard::UserCard::new(room, author, window, cx));
+            let sub = cx.subscribe(&card, |this, _, _: &usercard::CardEvent, cx| {
+                this.card_overlay = None;
+                cx.notify();
+            });
+            self.card_overlay = Some((card, at - window.bounds().origin, sub));
+        }
+        let (card, at, _) = self.card_overlay.as_ref()?;
+        let view = window.viewport_size();
+        let w = px(400.).min(view.width - px(16.));
+        let h = px(640.).min(view.height - px(16.));
+        // Beside the click like the desktop's window, kept inside the page.
+        let x = (at.x + px(16.)).min(view.width - w - px(8.)).max(px(8.));
+        let y = (at.y - px(60.)).min(view.height - h - px(8.)).max(px(8.));
+        let p = pal();
+        Some(
+            gpui_kit::deferred(
+                div()
+                    .id("user-card-overlay")
+                    .absolute()
+                    .left(x)
+                    .top(y)
+                    .w(w)
+                    .h(h)
+                    .occlude()
+                    .rounded(px(10.))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(c(p.border))
+                    .shadow_lg()
+                    .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                        let Some((card, ..)) = &this.card_overlay else { return };
+                        if !card.read(cx).pinned() {
+                            card.update(cx, |card, cx| card.close(window, cx));
+                        }
+                    }))
+                    .child(card.clone()),
+            )
+            .with_priority(1)
+            .into_any_element(),
         )
     }
 
@@ -2714,7 +2768,7 @@ impl Render for Workspace {
             .child(div().relative().flex().flex_1().min_h_0().children(sidebar).child(main).child(handle));
 
         #[cfg(target_family = "wasm")]
-        let root = root.children(self.render_settings_overlay(window, cx));
+        let root = root.children(self.render_card_overlay(window, cx)).children(self.render_settings_overlay(window, cx));
         root.children(popup::layer(window))
     }
 }
