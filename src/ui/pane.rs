@@ -1156,7 +1156,7 @@ impl Pane {
         Some((bar.into_any_element(), Some(panel.into_any_element())))
     }
 
-    fn render_chat(&self, room_entity: &Entity<Room>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_chat(&self, room_entity: &Entity<Room>, viewport_w: gpui_kit::Pixels, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let room = room_entity.read(cx);
         let state = room.list.clone();
@@ -1280,7 +1280,7 @@ impl Pane {
                     cx.notify();
                 });
             });
-            container = container.child(deferred(crate::ui::msg_menu::render(msg, at, room_entity.downgrade(), close)).with_priority(2));
+            container = container.child(deferred(crate::ui::msg_menu::render(msg, at, viewport_w, room_entity.downgrade(), close)).with_priority(2));
         }
         container.into_any_element()
     }
@@ -1576,8 +1576,8 @@ impl Render for Pane {
                 let chat = match self.render_search(&room, cx) {
                     // Searching: the bar, then the matches in place of the chat.
                     Some((bar, Some(results))) => vec![bar, results],
-                    Some((bar, None)) => vec![bar, self.render_chat(&room, cx)],
-                    None => vec![self.render_chat(&room, cx)],
+                    Some((bar, None)) => vec![bar, self.render_chat(&room, window.viewport_size().width, cx)],
+                    None => vec![self.render_chat(&room, window.viewport_size().width, cx)],
                 };
                 let mut v = vec![header];
                 v.extend(chat);

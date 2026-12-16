@@ -477,7 +477,7 @@ impl UserCard {
 }
 
 impl Render for UserCard {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal();
         let l = lay();
         let t = th();
@@ -525,7 +525,7 @@ impl Render for UserCard {
                     cx.notify();
                 });
             });
-            deferred(crate::ui::msg_menu::render(m, at, self.room.clone(), close)).with_priority(2)
+            deferred(crate::ui::msg_menu::render(m, at, window.viewport_size().width, self.room.clone(), close)).with_priority(2)
         });
         div()
             .id("user-card-window")
