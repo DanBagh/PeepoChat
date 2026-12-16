@@ -536,7 +536,27 @@ pub async fn lookup(query: &str) -> anyhow::Result<ChannelInfo> {
         }
         Err(err) => return Err(err),
     };
-    found.ok_or_else(|| anyhow::anyhow!("YouTube channel not found for \"{}\"", query.trim()))
+    let mut info = found.ok_or_else(|| anyhow::anyhow!("YouTube channel not found for \"{}\"", query.trim()))?;
+    info.last_title = match &info.live {
+        Some(lv) => Some(lv.title.clone()),
+        None => latest_video_title(&info.id).await,
+    };
+    Ok(info)
+}
+
+/// Title of the channel's newest video or stream, from its public feed
+/// (shown in the header while the channel is offline).
+async fn latest_video_title(channel_id: &str) -> Option<String> {
+    let xml = crate::rt::http().get(format!("https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}")).send().await.ok()?.text().await.ok()?;
+    let entry = &xml[xml.find("<entry>")?..];
+    let start = entry.find("<title>")? + "<title>".len();
+    let end = start + entry[start..].find("</title>")?;
+    let title = xml_unescape(&entry[start..end]);
+    Some(title).filter(|t| !t.trim().is_empty())
+}
+
+fn xml_unescape(s: &str) -> String {
+    s.replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 }
 
 // --- Data API lookup fallback -----------------------------------------------
@@ -1424,6 +1444,11 @@ async fn send(channel: &ChannelState, tx: &UnboundedSender<ChatEvent>, ctx: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unescapes_feed_titles() {
+        assert_eq!(xml_unescape("Q&amp;A &quot;live&quot; &lt;3"), "Q&A \"live\" <3");
+    }
     use futures::StreamExt;
 
     fn test_channel() -> Arc<ChannelState> {
