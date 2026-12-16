@@ -1247,7 +1247,7 @@ impl Workspace {
                     }),
             )
             .child(
-                div().flex().items_center().gap_1().pr_1().children(self.render_update_button(cx)).child(
+                div().flex().items_center().gap_1().pr_1().children(self.render_web_links()).children(self.render_update_button(cx)).child(
                     icon_button("tb-split", "columns-2", 15.)
                         .on_mouse_down(MouseButton::Left, stop)
                         .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Add a split (several chats side by side)".into()), cx))
@@ -1260,6 +1260,46 @@ impl Workspace {
                 ),
             )
             .into_any_element()
+    }
+
+    /// The browser build's title bar also links to the desktop app and the code.
+    #[cfg(not(target_family = "wasm"))]
+    fn render_web_links(&self) -> Vec<AnyElement> {
+        Vec::new()
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn render_web_links(&self) -> Vec<AnyElement> {
+        let p = pal();
+        let stop = |_: &gpui_kit::MouseDownEvent, window: &mut Window, cx: &mut App| {
+            window.prevent_default();
+            cx.stop_propagation();
+        };
+        vec![
+            div()
+                .id("tb-download")
+                .flex()
+                .items_center()
+                .gap_1()
+                .px_2()
+                .py(px(2.))
+                .rounded(px(5.))
+                .text_size(px(11.5))
+                .text_color(c(p.text_dim))
+                .cursor_pointer()
+                .hover(|s| s.bg(c(p.hover)).text_color(c(p.text)))
+                .on_mouse_down(MouseButton::Left, stop)
+                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text(crate::download::tooltip().into()), cx))
+                .on_click(|_, _, _| crate::rt::open_url(&crate::download::url()))
+                .child(icon("download", 12., p.muted))
+                .child("Download for desktop")
+                .into_any_element(),
+            icon_button("tb-github", "github", 15.)
+                .on_mouse_down(MouseButton::Left, stop)
+                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("PeepoChat on GitHub".into()), cx))
+                .on_click(|_, _, _| crate::rt::open_url(crate::download::REPO_URL))
+                .into_any_element(),
+        ]
     }
 
     /// Shown in the title bar when a newer release is out: install it, then restart into it.

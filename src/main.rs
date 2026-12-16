@@ -9,6 +9,9 @@ mod audio;
 mod auth;
 mod channel;
 mod config;
+#[cfg(target_family = "wasm")]
+#[path = "web/download.rs"]
+mod download;
 mod embeds;
 mod emotes;
 mod highlights;
@@ -42,13 +45,14 @@ fn main() {
     run(gpui_kit::application());
 }
 
-/// The browser build: wasm-bindgen calls this once the module has loaded (see web/app/).
+/// The browser build: wasm-bindgen calls this once the module has loaded (see webapp/).
 /// The page is single-threaded, so this builds on stable Rust and needs no
 /// cross-origin isolation.
 #[cfg(target_family = "wasm")]
 fn main() {
     gpui_kit::platform::web_init();
     let _ = config::config();
+    download::start();
     run(gpui_kit::platform::single_threaded_web());
 }
 
