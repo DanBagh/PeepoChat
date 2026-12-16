@@ -47,7 +47,7 @@ pub async fn login(
 
 /// Persist an account into the config and save it to disk.
 pub fn store(account: Account) {
-    crate::config::config().write().accounts.set(account.platform, Some(account));
+    crate::config::config().write().accounts.upsert(account);
     crate::config::save();
 }
 

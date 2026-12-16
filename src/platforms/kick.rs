@@ -103,6 +103,7 @@ fn info_from(v: &Value, fallback_slug: &str) -> anyhow::Result<ChannelInfo> {
         .ok_or_else(|| anyhow::anyhow!("Kick channel \"{fallback_slug}\" not found"))?;
     let slug = as_string(v.get("slug")).unwrap_or_else(|| fallback_slug.to_string());
     Ok(ChannelInfo {
+        last_title: None,
         platform: Platform::Kick,
         id: user_id,
         display_name: as_string(user.get("username")).unwrap_or_else(|| slug.clone()),

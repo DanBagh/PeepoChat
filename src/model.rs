@@ -111,6 +111,9 @@ pub struct ChannelInfo {
     pub kick_channel_id: Option<u64>,
     #[serde(skip)]
     pub live: Option<LiveInfo>,
+    /// Title of the current or most recent stream, shown while offline.
+    #[serde(default)]
+    pub last_title: Option<String>,
 }
 
 impl ChannelInfo {

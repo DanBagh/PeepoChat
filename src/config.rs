@@ -168,27 +168,69 @@ pub struct Account {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Accounts {
-    pub twitch: Option<Account>,
-    pub kick: Option<Account>,
-    pub youtube: Option<Account>,
+    /// Every signed-in account; any number per platform (alts included).
+    pub list: Vec<Account>,
+    /// The account chatting is done as on each platform, by user id.
+    pub active: std::collections::HashMap<Platform, String>,
+    // Older configs stored one account per platform under these keys.
+    #[serde(skip_serializing)]
+    twitch: Option<Account>,
+    #[serde(skip_serializing)]
+    kick: Option<Account>,
+    #[serde(skip_serializing)]
+    youtube: Option<Account>,
 }
 
 impl Accounts {
-    pub fn get(&self, p: Platform) -> Option<&Account> {
-        match p {
-            Platform::Twitch => self.twitch.as_ref(),
-            Platform::Kick => self.kick.as_ref(),
-            Platform::YouTube => self.youtube.as_ref(),
+    /// Move accounts from the old one-per-platform keys into the list.
+    fn migrate(&mut self) {
+        for a in [self.twitch.take(), self.kick.take(), self.youtube.take()].into_iter().flatten() {
+            self.upsert(a);
         }
     }
 
-    pub fn set(&mut self, p: Platform, account: Option<Account>) {
-        match p {
-            Platform::Twitch => self.twitch = account,
-            Platform::Kick => self.kick = account,
-            Platform::YouTube => self.youtube = account,
+    /// The account used for chatting on `p`: the active one, else the first.
+    pub fn get(&self, p: Platform) -> Option<&Account> {
+        let active = self.active.get(&p);
+        self.list
+            .iter()
+            .find(|a| a.platform == p && Some(&a.user_id) == active)
+            .or_else(|| self.list.iter().find(|a| a.platform == p))
+    }
+
+    /// Add an account, or update it if it is already signed in (e.g. a token
+    /// refresh). A new account becomes the active one for its platform.
+    pub fn upsert(&mut self, account: Account) {
+        match self.list.iter_mut().find(|a| a.platform == account.platform && a.user_id == account.user_id) {
+            Some(existing) => *existing = account,
+            None => {
+                self.active.insert(account.platform, account.user_id.clone());
+                self.list.push(account);
+            }
         }
     }
+
+    pub fn remove(&mut self, p: Platform, user_id: &str) {
+        self.list.retain(|a| !(a.platform == p && a.user_id == user_id));
+        if self.active.get(&p).is_some_and(|id| id == user_id) {
+            self.active.remove(&p);
+        }
+    }
+
+    pub fn set_active(&mut self, p: Platform, user_id: &str) {
+        if self.list.iter().any(|a| a.platform == p && a.user_id == user_id) {
+            self.active.insert(p, user_id.to_string());
+        }
+    }
+
+    pub fn all(&self) -> Vec<Account> {
+        self.list.clone()
+    }
+}
+
+/// Whether `account` is the one chatting is done as on its platform.
+pub fn is_active(account: &Account) -> bool {
+    config().read().accounts.get(account.platform).is_some_and(|a| a.user_id == account.user_id)
 }
 
 static CONFIG: OnceLock<RwLock<Config>> = OnceLock::new();
@@ -213,6 +255,8 @@ pub fn config() -> &'static RwLock<Config> {
             .ok()
             .and_then(|s| serde_json::from_str::<Config>(&s).ok())
             .unwrap_or_default();
+        let mut cfg = cfg;
+        cfg.accounts.migrate();
         RwLock::new(cfg)
     })
 }

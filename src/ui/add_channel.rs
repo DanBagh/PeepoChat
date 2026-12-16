@@ -16,7 +16,9 @@ use crate::ui::widgets::{button, icon, pill, platform_glyph};
 
 pub enum AddChannelEvent {
     Cancel,
-    Open { channels: Vec<ChannelInfo>, merge_into: Option<WeakEntity<Room>> },
+    /// `others` are the detected channels left unticked (offered later), or
+    /// `None` if detection had not finished and should continue in the background.
+    Open { channels: Vec<ChannelInfo>, others: Option<Vec<SisterCandidate>>, merge_into: Option<WeakEntity<Room>> },
 }
 
 enum Phase {
@@ -45,7 +47,7 @@ impl AddChannel {
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
             if let InputEvent::PressEnter { .. } = ev {
                 match &this.phase {
-                    Phase::Found { detecting: false, .. } => this.confirm(cx),
+                    Phase::Found { .. } => this.confirm(cx),
                     _ => this.search(cx),
                 }
             }
@@ -105,10 +107,11 @@ impl AddChannel {
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
-        if let Phase::Found { main, sisters, .. } = &self.phase {
+        if let Phase::Found { main, sisters, detecting } = &self.phase {
             let mut channels = vec![main.clone()];
             channels.extend(sisters.iter().filter(|(_, on)| *on).map(|(c, _)| c.info.clone()));
-            cx.emit(AddChannelEvent::Open { channels, merge_into: self.merge_into.clone() });
+            let others = (!detecting).then(|| sisters.iter().filter(|(_, on)| !*on).map(|(c, _)| c.clone()).collect());
+            cx.emit(AddChannelEvent::Open { channels, others, merge_into: self.merge_into.clone() });
         }
     }
 
@@ -192,7 +195,7 @@ impl Render for AddChannel {
                 body = body.child(div().p_3().rounded(px(10.)).bg(c(pal().elevated_2)).child(Self::channel_card(main)));
                 body = body.child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c(pal().text_dim)).child("Also streams on"));
                 if *detecting {
-                    body = body.child(div().flex().items_center().gap_2().text_size(px(12.5)).text_color(c(pal().muted)).child(icon("loader-circle", 14., pal().muted)).child("Searching Twitch, Kick and YouTube…"));
+                    body = body.child(div().flex().items_center().gap_2().text_size(px(12.5)).text_color(c(pal().muted)).child(icon("loader-circle", 14., pal().muted)).child("Searching Twitch, Kick and YouTube… You can open the chat now; matches will show up when you right-click it in the sidebar."));
                 } else if sisters.is_empty() {
                     body = body.child(div().text_size(px(12.5)).text_color(c(pal().faint)).child("No matching channels found on other platforms."));
                 } else {
@@ -253,7 +256,7 @@ impl Render for AddChannel {
             (Phase::Found { .. }, _) => "Open chat".into(),
             _ => "Search".into(),
         };
-        let found = matches!(self.phase, Phase::Found { detecting: false, .. });
+        let found = matches!(self.phase, Phase::Found { .. });
 
         div()
             .id("add-channel")

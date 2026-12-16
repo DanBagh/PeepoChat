@@ -469,6 +469,7 @@ fn parse_channel_page(html: &str) -> Option<ChannelInfo> {
         .filter(|h| h.starts_with('@'))
         .unwrap_or_else(|| id.clone());
     Some(ChannelInfo {
+        last_title: None,
         platform: Platform::YouTube,
         id,
         login,
@@ -552,6 +553,7 @@ fn channel_from_item(item: &Value) -> Option<ChannelInfo> {
         .and_then(|t| t.get("medium").or_else(|| t.get("high")).or_else(|| t.get("default")))
         .and_then(|t| s(t, "url"));
     Some(ChannelInfo {
+        last_title: None,
         platform: Platform::YouTube,
         id,
         login,

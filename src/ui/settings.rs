@@ -120,8 +120,8 @@ impl SettingsPanel {
         }));
     }
 
-    fn logout(&mut self, platform: Platform, cx: &mut Context<Self>) {
-        config::config().write().accounts.set(platform, None);
+    fn logout(&mut self, platform: Platform, user_id: &str, cx: &mut Context<Self>) {
+        config::config().write().accounts.remove(platform, user_id);
         config::save();
         cx.emit(SettingsEvent::AccountsChanged);
         cx.notify();
@@ -276,7 +276,7 @@ impl SettingsPanel {
     }
 
     fn account_row(&self, platform: Platform, cx: &mut Context<Self>) -> impl IntoElement {
-        let account = config::account(platform);
+        let accounts: Vec<config::Account> = config::config().read().accounts.list.iter().filter(|a| a.platform == platform).cloned().collect();
         let mut row = div()
             .flex()
             .flex_col()
@@ -284,24 +284,37 @@ impl SettingsPanel {
             .p_3()
             .rounded(px(10.))
             .bg(c(pal().elevated));
-        let mut top = div().flex().items_center().gap_2().child(platform_glyph(platform, 18.));
-        match &account {
-            Some(a) => {
-                top = top
-                    .child(div().flex_1().text_size(px(13.)).text_color(c(pal().text)).child(format!("{} — {}", platform.label(), a.display_name)))
-                    .child(button(SharedString::from(format!("logout-{}", platform.label())), "Log out", false).on_click(cx.listener(
-                        move |this, _, _, cx| this.logout(platform, cx),
-                    )));
-            }
-            None => {
-                top = top
-                    .child(div().flex_1().text_size(px(13.)).text_color(c(pal().text_dim)).child(format!("{} — not logged in (read-only)", platform.label())))
-                    .child(button(SharedString::from(format!("login-{}", platform.label())), "Log in", true).on_click(cx.listener(
-                        move |this, _, _, cx| this.login(platform, cx),
-                    )));
-            }
-        }
+        let top = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(platform_glyph(platform, 18.))
+            .child(div().flex_1().text_size(px(13.)).text_color(c(pal().text)).child(if accounts.is_empty() {
+                format!("{} — not signed in (read-only)", platform.label())
+            } else {
+                platform.label().to_string()
+            }))
+            .child(
+                button(SharedString::from(format!("login-{}", platform.label())), if accounts.is_empty() { "Sign in" } else { "Add account" }, accounts.is_empty())
+                    .on_click(cx.listener(move |this, _, _, cx| this.login(platform, cx))),
+            );
         row = row.child(top);
+        for a in accounts {
+            let active = config::is_active(&a);
+            let uid = a.user_id.clone();
+            row = row.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .pl(px(26.))
+                    .child(div().flex_1().text_size(px(12.5)).text_color(c(if active { pal().text } else { pal().text_dim })).child(a.display_name.clone()))
+                    .when(active, |d| d.child(div().text_size(px(11.)).text_color(c(pal().accent)).child("chatting as")))
+                    .child(button(SharedString::from(format!("logout-{}-{}", platform.label(), a.user_id)), "Sign out", false).on_click(cx.listener(
+                        move |this, _, _, cx| this.logout(platform, &uid, cx),
+                    ))),
+            );
+        }
         if let Some((p, state)) = &self.login_state {
             if *p == platform {
                 row = row.child(match state {
@@ -348,6 +361,11 @@ impl Render for SettingsPanel {
 
         div()
             .id("settings-panel")
+            // Clicking anywhere outside the panel closes it, like the X.
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.save_credentials(cx);
+                cx.emit(SettingsEvent::Close);
+            }))
             .w(px(620.))
             .max_w_full()
             .max_h(px(720.))

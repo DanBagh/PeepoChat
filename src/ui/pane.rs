@@ -5,7 +5,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    WeakEntity, Window, anchored, deferred, div, list, prelude::*, px,
+    Window, anchored, deferred, div, list, prelude::*, px,
 };
 
 use crate::config;
@@ -55,11 +55,8 @@ pub enum PaneEvent {
     /// A chat was dropped on this pane.
     Drop { room: usize, side: DropSide },
     Focus,
-    OpenSettings,
-    /// Add another platform's channel to this pane's room.
-    AddToRoom(WeakEntity<Room>),
-    /// Open a new empty pane to the right.
-    Split,
+    /// The disabled message box was clicked: show the sign-in menu here.
+    SignIn(gpui_kit::Point<gpui_kit::Pixels>),
     Close,
     /// Show the given room (index into the workspace's rooms) here.
     Show(usize),
@@ -85,6 +82,8 @@ pub struct Pane {
     /// Index of this pane's room in the workspace (for dragging).
     pub room_ix: Option<usize>,
     room_sub: Option<Subscription>,
+    /// Placeholder currently shown in the message box.
+    placeholder: SharedString,
     _subs: Vec<Subscription>,
 }
 
@@ -108,6 +107,7 @@ impl Pane {
             room_ix: None,
             weight: 1.0,
             room_sub: None,
+            placeholder: SharedString::default(),
             _subs: vec![sub],
         };
         this.set_room(room, cx);
@@ -189,7 +189,11 @@ impl Pane {
         let p = pal();
         let compact = self.compact;
         let room = room_entity.read(cx);
-        let mut pills = div().flex().items_center().gap_1().flex_1().min_w_0().overflow_hidden();
+
+        // One glyph per platform, with a connection dot; click opens the stream.
+        let mut glyphs = div().flex().flex_none().items_center().gap(px(2.));
+        let mut split: Vec<String> = Vec::new();
+        let mut total: u64 = 0;
         for (ci, ch) in room.channels.iter().enumerate() {
             let info = ch.info();
             let status = room.status.get(&ch.key).cloned().unwrap_or(ConnStatus::Connecting);
@@ -200,69 +204,64 @@ impl Pane {
                 ConnStatus::Disconnected(s) => (p.danger, format!("Disconnected: {s}")),
                 ConnStatus::Error(s) => (p.danger, format!("Error: {s}")),
             };
-            let live = info.live.clone();
-            let mut tip = format!("{} · {}\n{}", info.platform.label(), info.display_name, status_text);
-            if let Some(lv) = &live {
-                tip.push_str(&format!("\n\n{}", lv.title));
-                if let Some(cat) = &lv.category {
-                    tip.push_str(&format!("\n{cat}"));
-                }
+            if let Some(lv) = &info.live {
+                let v = lv.viewers.unwrap_or(0);
+                total += v;
+                split.push(format!("{} · {}", info.platform.label(), if lv.viewers.is_some() { compact_number(v) } else { "live".into() }));
             }
-            tip.push_str("\n\nClick to open the stream");
-            let tip: SharedString = tip.into();
+            let tip: SharedString = format!(
+                "{} · {}\n{}{}\n\nClick to open the stream",
+                info.platform.label(),
+                info.display_name,
+                status_text,
+                if info.live.is_some() { " · live" } else { "" }
+            )
+            .into();
             let url = info.url();
-            let key = ch.key.clone();
-            let room_weak = room_entity.downgrade();
-            let removable = room.channels.len() > 1;
-            let show_name = info.display_name.to_lowercase() != room.name.to_lowercase();
-            pills = pills.child(
+            glyphs = glyphs.child(
                 div()
-                    .id(("chan-pill", ci))
-                    .group("pill")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1()
-                    .h(px(l.header_height - 12.))
-                    .px(px(5.))
-                    .rounded(px(l.radius - 2.))
+                    .id(("chan-glyph", ci))
+                    .relative()
+                    .p(px(3.))
+                    .rounded(px(4.))
                     .cursor_pointer()
                     .hover(|s| s.bg(c(p.hover)))
                     .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(tip.clone()), cx))
                     .on_click(move |_, _, _| {
                         let _ = open::that(&url);
                     })
-                    .child(platform_glyph(info.platform, 13.))
-                    .when(show_name && !compact, |d| {
-                        d.child(div().text_size(px(12.)).text_color(c(p.text_dim)).child(info.display_name.clone()))
-                    })
-                    .child(div().size(px(5.)).rounded_full().bg(c(dot)))
-                    .when_some(live.as_ref().and_then(|lv| lv.viewers), |d, v| {
-                        d.child(div().text_size(px(11.5)).text_color(c(p.live_text)).child(compact_number(v)))
-                    })
-                    .when(removable && !compact, |d| {
-                        d.child(
-                            div()
-                                .id(("chan-remove", ci))
-                                .rounded(px(3.))
-                                .opacity(0.)
-                                .group_hover("pill", |s| s.opacity(1.))
-                                .hover(|s| s.bg(c(p.hover)))
-                                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Remove this platform from the chat".into()), cx))
-                                .on_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    let key = key.clone();
-                                    let _ = room_weak.update(cx, |r, cx| r.remove_channel(&key, cx));
-                                })
-                                .child(icon("x", 11., p.muted)),
-                        )
-                    }),
+                    .child(platform_glyph(info.platform, 14.))
+                    .child(div().absolute().bottom(px(1.)).right(px(1.)).size(px(5.)).rounded_full().bg(c(dot))),
             );
         }
+        let live = !split.is_empty();
 
-        let title = room.primary().and_then(|c| c.info.read().live.as_ref().map(|lv| lv.title.clone()));
-        let weak = room_entity.downgrade();
+        // Current stream title, or the last one while offline.
+        let title = room.channels.iter().find_map(|c| c.info.read().live.as_ref().map(|lv| lv.title.clone())).or_else(|| {
+            room.channels.iter().find_map(|c| c.info.read().last_title.clone())
+        });
+        let category = room.channels.iter().find_map(|c| c.info.read().live.as_ref().and_then(|lv| lv.category.clone()));
         let name = room.name.clone();
+
+        let live_badge = live.then(|| {
+            let tip: SharedString = if split.len() > 1 { format!("{} watching in total\n\n{}", compact_number(total), split.join("\n")).into() } else { format!("{} watching", compact_number(total)).into() };
+            div()
+                .id("live-badge")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .h(px(20.))
+                .px(px(6.))
+                .rounded(px(4.))
+                .bg(c(p.live))
+                .text_color(c(0xFFFFFFFF))
+                .text_size(px(11.))
+                .font_weight(FontWeight::BOLD)
+                .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(tip.clone()), cx))
+                .child("LIVE")
+                .when(total > 0, |d| d.child(icon("eye", 12., 0xFFFFFFDD)).child(compact_number(total)))
+        });
 
         div()
             .flex()
@@ -270,7 +269,7 @@ impl Pane {
             .items_center()
             .gap_2()
             .h(px(l.header_height))
-            .px_2()
+            .px_3()
             .border_b_1()
             .border_color(c(p.border_soft))
             .when(self.multi && self.focused, |d| d.border_b_2().border_color(c(p.accent)))
@@ -283,34 +282,37 @@ impl Pane {
                         let drag = DraggedRoom { ix, name: name.clone(), avatar: room.primary().and_then(|c| c.info().avatar_url) };
                         d.on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
                     })
-                    .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Drag to move this chat to another split".into()), cx))
+                    .when(self.multi, |d| d.tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Drag to move this chat to another split".into()), cx)))
                     .flex_none()
-                    .max_w(px(if compact { 110. } else { 180. }))
+                    .max_w(px(if compact { 120. } else { 200. }))
                     .truncate()
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(l.ui_font_size + 0.5))
                     .text_color(c(p.text))
-                    .child(name.clone()),
+                    .child(name),
             )
-            .child(pills)
-            .when_some(title.filter(|_| !compact), |d, t| {
-                d.child(div().flex_shrink(1.).min_w(px(40.)).max_w(px(320.)).truncate().text_size(px(11.5)).text_color(c(p.muted)).child(t))
-            })
+            .children(live_badge)
+            .child(glyphs)
             .child(
-                icon_button("add-platform", "plus", 15.)
-                    .tooltip(move |_, cx| {
-                        TooltipView::build(TooltipContent::Text(format!("Add another platform to {name}'s chat").into()), cx)
-                    })
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(PaneEvent::AddToRoom(weak.clone())))),
-            )
-            .child(
-                icon_button("split", "columns-2", 15.)
-                    .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Open another chat side by side".into()), cx))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::Split))),
+                div()
+                    .id("stream-title")
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(l.ui_font_size - 1.5))
+                    .text_color(c(if live { p.text_dim } else { p.faint }))
+                    .when_some(title.clone(), |d, t| {
+                        let tip: SharedString = match &category {
+                            Some(cat) => format!("{t}\n{cat}").into(),
+                            None if !live => format!("{t}\n(last stream)").into(),
+                            None => t.clone().into(),
+                        };
+                        d.tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(tip.clone()), cx)).child(t)
+                    }),
             )
             .when(self.closable, |d| {
                 d.child(
-                    icon_button("close-pane", "x", 15.)
+                    icon_button("close-pane", "x", 14.)
                         .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Close this split".into()), cx))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::Close))),
                 )
@@ -498,52 +500,39 @@ impl Pane {
         let room_weak = room_entity.downgrade();
         let room_weak2 = room_entity.downgrade();
 
-        let selector_label: SharedString = match (&send, &account) {
-            (Some(_), Some(a)) => a.display_name.clone().into(),
-            (Some(p), None) => (if compact { "Log in".to_string() } else { format!("Log in to {}", p.label()) }).into(),
-            _ => "—".into(),
-        };
         let can_cycle = platforms.len() > 1;
+        let signed_in = account.is_some();
 
-        let selector = div()
-            .id("send-platform")
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .h(px(30.))
-            .px(px(6.))
-            .rounded(px(l.radius))
-            .bg(c(p.elevated))
-            .border_1()
-            .border_color(c(p.border))
-            .cursor_pointer()
-            .hover(|s| s.bg(c(p.elevated_2)))
-            .tooltip(move |_, cx| {
-                TooltipView::build(
-                    TooltipContent::Text(if can_cycle { "Chatting from this platform. Click to switch.".into() } else { "Platform you are chatting from".into() }),
-                    cx,
-                )
-            })
-            .on_click(cx.listener(move |_, _, _, cx| {
-                let Some(room) = room_weak.upgrade() else { return };
-                let (platforms, current) = {
-                    let r = room.read(cx);
-                    (r.platforms(), r.send_platform)
-                };
-                if platforms.len() > 1 {
+        // Platform switcher, only for merged chats.
+        let selector = (can_cycle && signed_in).then(|| {
+            div()
+                .id("send-platform")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(2.))
+                .h(px(30.))
+                .px(px(6.))
+                .rounded(px(l.radius))
+                .bg(c(p.elevated))
+                .border_1()
+                .border_color(c(p.border))
+                .cursor_pointer()
+                .hover(|s| s.bg(c(p.elevated_2)))
+                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Platform you are chatting on. Click to switch.".into()), cx))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    let Some(room) = room_weak.upgrade() else { return };
+                    let (platforms, current) = {
+                        let r = room.read(cx);
+                        (r.platforms(), r.send_platform)
+                    };
                     let i = current.and_then(|c| platforms.iter().position(|p| *p == c)).unwrap_or(0);
                     let next = platforms[(i + 1) % platforms.len()];
                     room.update(cx, |r, cx| r.set_send_platform(next, cx));
-                } else if current.is_some_and(|p| config::account(p).is_none()) {
-                    cx.emit(PaneEvent::OpenSettings);
-                }
-            }))
-            .when_some(send, |d, pl| d.child(platform_glyph(pl, 15.)))
-            .when(!compact || account.is_none(), |d| {
-                d.child(div().text_size(px(12.)).text_color(if account.is_some() { c(p.text) } else { c(p.warning) }).child(selector_label))
-            })
-            .when(can_cycle, |d| d.child(icon("chevrons-up-down", 11., p.muted)));
+                }))
+                .when_some(send, |d, pl| d.child(platform_glyph(pl, 15.)))
+                .child(icon("chevrons-up-down", 11., p.muted))
+        });
 
         let mut col = div().flex().flex_none().flex_col().gap_1p5().px_2().py_2().bg(c(p.bg)).border_t_1().border_color(c(p.border_soft));
         if let Some(r) = reply {
@@ -585,12 +574,40 @@ impl Pane {
                     ),
             );
         }
+        if !signed_in {
+            // Greyed-out box: clicking it opens the sign-in menu, like the profile button.
+            let label: SharedString = match send {
+                Some(pl) if !can_cycle => format!("Sign in to {} to chat", pl.label()).into(),
+                _ => "Sign in to chat".into(),
+            };
+            return col
+                .child(
+                    div()
+                        .id("signin-to-chat")
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .h(px(32.))
+                        .px_3()
+                        .rounded(px(l.radius))
+                        .bg(c(p.elevated))
+                        .border_1()
+                        .border_color(c(p.border_soft))
+                        .opacity(0.65)
+                        .cursor_pointer()
+                        .hover(|s| s.opacity(0.9))
+                        .on_click(cx.listener(|_, ev: &gpui_kit::ClickEvent, _, cx| cx.emit(PaneEvent::SignIn(ev.position() - gpui_kit::point(px(0.), px(8.))))))
+                        .child(icon("lock", 13., p.faint))
+                        .child(div().flex_1().truncate().text_size(px(12.5)).text_color(c(p.faint)).child(label)),
+                )
+                .into_any_element();
+        }
         col.child(
             div()
                 .flex()
                 .items_center()
                 .gap_1p5()
-                .child(selector)
+                .children(selector)
                 .child(
                     div()
                         .flex_1()
@@ -656,7 +673,19 @@ impl Pane {
 }
 
 impl Render for Pane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // "Send message as <name>…", like Chatterino.
+        let placeholder: SharedString = self
+            .room
+            .as_ref()
+            .and_then(|r| r.read(cx).send_platform)
+            .and_then(config::account)
+            .map(|a| format!("Send message as {}…", a.display_name).into())
+            .unwrap_or_else(|| "Send a message…".into());
+        if placeholder != self.placeholder {
+            self.placeholder = placeholder.clone();
+            self.composer.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
+        }
         let body: Vec<AnyElement> = match self.room.clone() {
             Some(room) => vec![self.render_header(&room, cx), self.render_chat(&room, cx), self.render_composer(&room, cx)],
             None => vec![self.render_picker(cx)],

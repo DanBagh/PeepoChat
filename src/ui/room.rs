@@ -28,6 +28,12 @@ pub struct Room {
     pub reply_to: Option<Arc<ChatMessage>>,
     /// Open user card: chatter + click position.
     pub user_card: Option<(crate::model::Author, gpui_kit::Point<gpui_kit::Pixels>)>,
+    /// Channels on other platforms that probably belong to the same streamer,
+    /// offered in the sidebar's right-click menu.
+    pub suggestions: Vec<crate::sister::SisterCandidate>,
+    /// Sister-channel detection is running.
+    pub detecting: bool,
+    detect_task: Option<Task<()>>,
     connections: HashMap<ChannelKey, Connection>,
     tx: futures::channel::mpsc::UnboundedSender<ChatEvent>,
     _tasks: Vec<Task<()>>,
@@ -86,6 +92,9 @@ impl Room {
             send_platform: None,
             reply_to: None,
             user_card: None,
+            suggestions: Vec::new(),
+            detecting: false,
+            detect_task: None,
             connections: HashMap::new(),
             tx,
             _tasks: vec![recv, live],
@@ -134,6 +143,7 @@ impl Room {
         if self.has_channel(info.platform, &info.id) {
             return;
         }
+        self.suggestions.retain(|c| !(c.info.platform == info.platform && c.info.id == info.id));
         let channel = ChannelState::new(info);
         self.status.insert(channel.key.clone(), ConnStatus::Connecting);
         let conn = platforms::connect(channel.clone(), self.tx.clone());
@@ -143,6 +153,29 @@ impl Room {
         self.channels.push(channel);
         self.pick_send_platform();
         cx.notify();
+    }
+
+    /// Look for this streamer's channels on the other platforms in the background.
+    pub fn detect_sisters(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        let Some(info) = self.primary().map(|c| c.info()) else { return };
+        self.detecting = true;
+        self.detect_task = Some(cx.spawn(async move |this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let found = crate::rt::spawn(async move { crate::sister::detect(&info).await }).await.unwrap_or_default();
+            let _ = this.update(cx, |room, cx| {
+                room.detecting = false;
+                room.set_suggestions(found);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Keep only suggestions for platforms and channels not already in the room.
+    pub fn set_suggestions(&mut self, found: Vec<crate::sister::SisterCandidate>) {
+        self.suggestions = found.into_iter().filter(|c| !self.has_channel(c.info.platform, &c.info.id)).collect();
     }
 
     pub fn remove_channel(&mut self, key: &ChannelKey, cx: &mut Context<Self>) {
@@ -204,6 +237,11 @@ impl Room {
     fn apply_channel_update(&mut self, fresh: ChannelInfo, cx: &mut Context<Self>) {
         if let Some(ch) = self.channels.iter().find(|c| c.key == fresh.key()) {
             let mut info = ch.info.write();
+            if let Some(lv) = &fresh.live {
+                info.last_title = Some(lv.title.clone());
+            } else if fresh.last_title.is_some() {
+                info.last_title = fresh.last_title;
+            }
             info.live = fresh.live;
             info.display_name = fresh.display_name;
             if fresh.avatar_url.is_some() {

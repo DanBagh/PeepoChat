@@ -726,6 +726,7 @@ pub async fn lookup(query: &str) -> anyhow::Result<ChannelInfo> {
     let login = if s("login").is_empty() { login } else { s("login") };
     let display = if s("displayName").is_empty() { login.clone() } else { s("displayName") };
     Ok(ChannelInfo {
+        last_title: None,
         platform: Platform::Twitch,
         id,
         login,

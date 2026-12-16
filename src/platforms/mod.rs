@@ -49,8 +49,8 @@ pub async fn lookup(platform: Platform, query: &str) -> anyhow::Result<ChannelIn
 pub(crate) fn my_logins() -> Vec<String> {
     let cfg = crate::config::config().read();
     let mut out = Vec::new();
-    for p in Platform::ALL {
-        if let Some(a) = cfg.accounts.get(p) {
+    for a in &cfg.accounts.list {
+        {
             for name in [&a.login, &a.display_name] {
                 let n = name.trim_start_matches('@').to_lowercase();
                 if !n.is_empty() && !out.contains(&n) {
