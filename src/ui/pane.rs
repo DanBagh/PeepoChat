@@ -84,8 +84,36 @@ pub struct Pane {
     room_sub: Option<Subscription>,
     /// Placeholder currently shown in the message box.
     placeholder: SharedString,
+    /// Open emote picker.
+    picker: Option<EmotePicker>,
     _subs: Vec<Subscription>,
 }
+
+struct EmotePicker {
+    tab: PickerTab,
+    /// Where the button was clicked; the picker opens above it.
+    at: gpui_kit::Point<gpui_kit::Pixels>,
+    search: Entity<InputState>,
+    _sub: Subscription,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PickerTab {
+    Channel,
+    Mine,
+    Global,
+}
+
+/// A row of the emote picker: a section heading or a run of emotes.
+#[derive(Clone)]
+enum PickerRow {
+    Heading(SharedString),
+    Note(SharedString),
+    Emotes(Vec<std::sync::Arc<crate::model::Emote>>),
+}
+
+const PICKER_COLS: usize = 8;
+const PICKER_CELL: f32 = 38.;
 
 impl Pane {
     pub fn new(room: Option<Entity<Room>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -108,6 +136,7 @@ impl Pane {
             weight: 1.0,
             room_sub: None,
             placeholder: SharedString::default(),
+            picker: None,
             _subs: vec![sub],
         };
         this.set_room(room, cx);
@@ -124,7 +153,213 @@ impl Pane {
         }
         self.room = room;
         self.completion = None;
+        self.picker = None;
         cx.notify();
+    }
+
+    fn toggle_picker(&mut self, at: gpui_kit::Point<gpui_kit::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search emotes…"));
+        let sub = cx.subscribe(&search, |_, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        search.update(cx, |i, cx| gpui_kit::Focusable::focus_handle(i, cx).focus(window, cx));
+        self.picker = Some(EmotePicker { tab: PickerTab::Channel, at, search, _sub: sub });
+        crate::rt::spawn(crate::emotes::load_user_emotes());
+        cx.notify();
+    }
+
+    /// Add an emote name to the message box.
+    fn insert_emote(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |input, cx| {
+            let current = input.value().to_string();
+            let sep = if current.is_empty() || current.ends_with(' ') { "" } else { " " };
+            input.set_value(format!("{current}{sep}{name} "), window, cx);
+        });
+    }
+
+    /// Picker sections for a tab, or for every tab when searching.
+    fn picker_sections(&self, room: &Room, tab: PickerTab) -> Vec<(String, Vec<std::sync::Arc<crate::model::Emote>>, Option<String>)> {
+        use crate::model::Platform as P;
+        let sorted = |m: &std::collections::HashMap<String, std::sync::Arc<crate::model::Emote>>| {
+            let mut v: Vec<_> = m.values().cloned().collect();
+            v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+            v
+        };
+        let mut out = Vec::new();
+        let merged = room.channels.len() > 1;
+        match tab {
+            PickerTab::Channel => {
+                for ch in &room.channels {
+                    let name = ch.info.read().display_name.clone();
+                    let suffix = if merged { format!(" · {name} ({})", ch.key.platform.label()) } else { String::new() };
+                    let e = ch.emotes.read();
+                    if let Some((_, list)) = e.kick_sets.iter().find(|(l, _)| l != "Global" && l != "Emojis") {
+                        out.push((format!("Kick{suffix}"), list.clone(), None));
+                    }
+                    out.push((format!("7TV{suffix}"), sorted(&e.seventv), None));
+                    out.push((format!("BetterTTV{suffix}"), sorted(&e.bttv), None));
+                    out.push((format!("FrankerFaceZ{suffix}"), sorted(&e.ffz), None));
+                }
+            }
+            PickerTab::Mine => {
+                if room.platforms().contains(&P::Twitch) || config::account(P::Twitch).is_some() {
+                    match config::account(P::Twitch) {
+                        None => out.push(("Twitch".into(), Vec::new(), Some("Sign in to Twitch to see your subscriber emotes.".into()))),
+                        Some(acct) => match crate::emotes::user_emotes().read().get(&acct.user_id) {
+                            None => out.push(("Twitch".into(), Vec::new(), Some("Loading your emotes…".into()))),
+                            Some(Err(err)) => out.push(("Twitch".into(), Vec::new(), Some(err.clone()))),
+                            Some(Ok(groups)) => out.extend(groups.iter().map(|(l, v)| (l.clone(), v.clone(), None))),
+                        },
+                    }
+                }
+                if room.platforms().contains(&P::Kick) {
+                    out.push(("Kick".into(), Vec::new(), Some("Kick doesn't share which emotes you can use; the Channel tab has this channel's.".into())));
+                }
+            }
+            PickerTab::Global => {
+                let g = crate::emotes::global().read();
+                for ch in room.channels.iter().filter(|c| c.key.platform == P::Kick).take(1) {
+                    for (label, list) in ch.emotes.read().kick_sets.iter().filter(|(l, _)| l == "Global" || l == "Emojis") {
+                        out.push((format!("Kick {}", label.to_lowercase()), list.clone(), None));
+                    }
+                }
+                out.push(("7TV global".into(), sorted(&g.seventv), None));
+                out.push(("BetterTTV global".into(), sorted(&g.bttv), None));
+                out.push(("FrankerFaceZ global".into(), sorted(&g.ffz), None));
+            }
+        }
+        out
+    }
+
+    fn picker_rows(&self, room: &Room, picker: &EmotePicker, cx: &gpui_kit::App) -> Vec<PickerRow> {
+        let query = picker.search.read(cx).value().trim().to_lowercase();
+        let tabs: &[PickerTab] = if query.is_empty() { std::slice::from_ref(&picker.tab) } else { &[PickerTab::Channel, PickerTab::Mine, PickerTab::Global] };
+        let mut rows = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for tab in tabs {
+            for (label, list, note) in self.picker_sections(room, *tab) {
+                let list: Vec<_> = list.into_iter().filter(|e| query.is_empty() || e.name.to_lowercase().contains(&query)).filter(|e| query.is_empty() || seen.insert(e.name.to_string())).collect();
+                if list.is_empty() && (note.is_none() || !query.is_empty()) {
+                    continue;
+                }
+                rows.push(PickerRow::Heading(label.into()));
+                if let Some(n) = note {
+                    rows.push(PickerRow::Note(n.into()));
+                }
+                rows.extend(list.chunks(PICKER_COLS).map(|c| PickerRow::Emotes(c.to_vec())));
+            }
+        }
+        if rows.is_empty() {
+            rows.push(PickerRow::Note(if query.is_empty() { "No emotes yet — they load when the chat connects.".into() } else { format!("No emotes match “{query}”").into() }));
+        }
+        rows
+    }
+
+    fn render_emote_picker(&self, room: &Entity<Room>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let picker = self.picker.as_ref()?;
+        let p = pal();
+        let rows = std::rc::Rc::new(self.picker_rows(room.read(cx), picker, cx));
+        let tab = picker.tab;
+        let tab_btn = |id: &'static str, label: &'static str, t: PickerTab, cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .px_2()
+                .py_1()
+                .rounded(px(5.))
+                .text_size(px(12.5))
+                .cursor_pointer()
+                .when(t == tab, |d| d.bg(c(p.accent_soft)).text_color(c(p.text)))
+                .when(t != tab, |d| d.text_color(c(p.muted)).hover(|s| s.bg(c(p.hover))))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(pk) = &mut this.picker {
+                        pk.tab = t;
+                    }
+                    cx.notify();
+                }))
+                .child(label)
+        };
+        let weak = cx.entity().downgrade();
+        let list_rows = rows.clone();
+        let list = gpui_kit::uniform_list("emote-rows", rows.len(), move |range, _, _| {
+            range
+                .map(|i| match &list_rows[i] {
+                    PickerRow::Heading(t) => div().h(px(PICKER_CELL)).flex().items_end().pb_1().px_1().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(c(pal().faint)).child(t.to_uppercase()).into_any_element(),
+                    PickerRow::Note(t) => div().h(px(PICKER_CELL)).flex().items_center().px_1().text_size(px(12.)).text_color(c(pal().muted)).child(t.clone()).into_any_element(),
+                    PickerRow::Emotes(list) => div()
+                        .h(px(PICKER_CELL))
+                        .flex()
+                        .children(list.iter().enumerate().map(|(j, e)| {
+                            let (w, h) = {
+                                let scale = 28. / e.height.max(e.width).max(1.);
+                                ((e.width * scale).max(8.), (e.height * scale).max(8.))
+                            };
+                            let (weak, name, tip) = (weak.clone(), e.name.to_string(), e.clone());
+                            div()
+                                .id(("emote-cell", i * 64 + j))
+                                .size(px(PICKER_CELL))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(pal().hover)))
+                                .tooltip(move |_, cx| TooltipView::build(TooltipContent::Emotes(vec![tip.clone()]), cx))
+                                .on_click(move |_, window, cx| {
+                                    let _ = weak.update(cx, |this, cx| this.insert_emote(&name, window, cx));
+                                })
+                                .child(crate::images::remote_image(e.url.clone(), w, h, 0.))
+                        }))
+                        .into_any_element(),
+                })
+                .collect::<Vec<_>>()
+        })
+        .h(px(320.))
+        .w_full();
+
+        let panel = div()
+            .id("emote-picker")
+            .w(px(PICKER_CELL * PICKER_COLS as f32 + 26.))
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.border))
+            .rounded(px(lay().radius + 4.))
+            .shadow_lg()
+            .p_2()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.picker = None;
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, _, cx| {
+                if ev.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.picker = None;
+                    cx.notify();
+                }
+            }))
+            .child(gpui_kit::component::Sizable::small(Input::new(&picker.search)))
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(tab_btn("pk-channel", "Channel", PickerTab::Channel, cx))
+                    .child(tab_btn("pk-mine", "My emotes", PickerTab::Mine, cx))
+                    .child(tab_btn("pk-global", "Global", PickerTab::Global, cx)),
+            )
+            .child(list);
+        Some(
+            deferred(anchored().anchor(gpui_kit::Anchor::BottomRight).position(picker.at + gpui_kit::point(px(14.), px(-16.))).snap_to_window_with_margin(px(8.)).child(panel))
+                .with_priority(2)
+                .into_any_element(),
+        )
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -765,7 +1000,32 @@ impl Pane {
                                 this.complete(window, cx);
                             }
                         }))
-                        .child(Input::new(&self.composer)),
+                        .relative()
+                        // Room on the right for the emote button laid over the box.
+                        .child(Input::new(&self.composer).suffix(div().w(px(18.))))
+                        .child(
+                            div()
+                                .id("emote-picker-btn")
+                                .absolute()
+                                .right(px(8.))
+                                .top_0()
+                                .bottom_0()
+                                .flex()
+                                .items_center()
+                                .cursor_pointer()
+                                .opacity(if self.picker.is_some() { 1. } else { 0.7 })
+                                .hover(|s| s.opacity(1.))
+                                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Emotes (Twitch, 7TV, BTTV, FFZ, Kick)".into()), cx))
+                                .on_mouse_down(
+                                    gpui_kit::MouseButton::Left,
+                                    cx.listener(|this, ev: &gpui_kit::MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_picker(ev.position, window, cx);
+                                    }),
+                                )
+                                .child(icon("face-slightly-smiling", 16., p.muted))
+                                .children(self.render_emote_picker(room_entity, cx)),
+                        ),
                 )
                 .when(!compact, |d| {
                     d.child(icon_button("send", "send", 15.).p(px(7.)).on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))))

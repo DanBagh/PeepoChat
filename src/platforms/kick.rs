@@ -218,6 +218,57 @@ fn kick_emote(id: &str, name: &str) -> Arc<Emote> {
     })
 }
 
+/// Kick's emote sets for a channel (its own, Global, Emojis), for the picker,
+/// autocomplete and turning typed names into Kick emote tokens when sending.
+pub async fn load_emotes(channel: Arc<ChannelState>) -> anyhow::Result<()> {
+    let slug = channel.info.read().login.clone();
+    let resp = crate::rt::http()
+        .get(format!("https://kick.com/emotes/{slug}"))
+        .header("User-Agent", crate::rt::BROWSER_USER_AGENT)
+        .header("Accept", "application/json")
+        .send()
+        .await?;
+    let v: Value = serde_json::from_str(&resp.text().await?)?;
+    let display = channel.info.read().display_name.clone();
+    let mut sets = Vec::new();
+    for set in v.as_array().into_iter().flatten() {
+        let label = match as_string(set.get("name")) {
+            Some(n) => n,
+            None => display.clone(),
+        };
+        let emotes: Vec<Arc<Emote>> = set
+            .get("emotes")
+            .and_then(|e| e.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|e| Some(kick_emote(&as_string(e.get("id"))?, &as_string(e.get("name"))?)))
+            .collect();
+        if !emotes.is_empty() {
+            sets.push((label, emotes));
+        }
+    }
+    let mut e = channel.emotes.write();
+    for (_, list) in &sets {
+        for em in list {
+            e.native.entry(em.name.to_string()).or_insert_with(|| em.clone());
+        }
+    }
+    e.kick_sets = sets;
+    Ok(())
+}
+
+/// Turn typed Kick emote names into `[emote:id:name]` tokens, as Kick expects.
+fn encode_emotes(channel: &ChannelState, text: &str) -> String {
+    let e = channel.emotes.read();
+    text.split(' ')
+        .map(|w| match e.native.get(w) {
+            Some(em) if em.provider == EmoteProvider::Kick => format!("[emote:{}:{}]", em.id, em.name),
+            _ => w.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Replace `[emote:12345:name]` tokens with `name`, returning the new text and
 /// the char ranges of the emotes in it.
 pub fn parse_kick_emotes(content: &str) -> (String, Vec<NativeEmote>) {
@@ -739,6 +790,7 @@ async fn send(channel: &ChannelState, tx: &UnboundedSender<ChatEvent>, text: Str
     if text.is_empty() {
         return;
     }
+    let text = encode_emotes(channel, &text);
     let account = crate::auth::ensure_fresh(account).await;
     let broadcaster: Value = match channel.info.read().id.parse::<u64>() {
         Ok(n) => json!(n),

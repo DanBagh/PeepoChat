@@ -21,6 +21,8 @@ pub struct ChannelEmotes {
     /// Native platform emotes we have seen or been told about (Kick channel
     /// emotes, Twitch emotes from tags), keyed by name. Used for autocomplete.
     pub native: HashMap<String, Arc<Emote>>,
+    /// Kick's own emote sets for the picker: the channel's, Global and Emojis.
+    pub kick_sets: Vec<(String, Vec<Arc<Emote>>)>,
 }
 
 pub struct ChannelState {

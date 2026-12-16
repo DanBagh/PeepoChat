@@ -41,6 +41,31 @@ pub struct Cosmetics {
     pub personal_sets: HashMap<String, HashMap<String, Arc<Emote>>>,
 }
 
+/// Emote picker groups for each signed-in Twitch account, by user id.
+/// `Err` holds a message to show instead.
+pub type EmoteGroups = Vec<(String, Vec<Arc<Emote>>)>;
+static USER_EMOTES: OnceLock<RwLock<HashMap<String, Result<EmoteGroups, String>>>> = OnceLock::new();
+
+pub fn user_emotes() -> &'static RwLock<HashMap<String, Result<EmoteGroups, String>>> {
+    USER_EMOTES.get_or_init(Default::default)
+}
+
+/// Load the active Twitch account's own emotes once, for the picker.
+pub async fn load_user_emotes() {
+    let Some(account) = crate::config::account(Platform::Twitch) else { return };
+    if user_emotes().read().contains_key(&account.user_id) {
+        return;
+    }
+    let id = account.user_id.clone();
+    let account = crate::auth::ensure_fresh(account).await;
+    let res = twitch::user_emotes(&account).await.map_err(|e| format!("{e:#}"));
+    if let Err(err) = &res {
+        log::warn!("twitch user emotes: {err}");
+    }
+    user_emotes().write().insert(id, res);
+    crate::rt::request_redraw();
+}
+
 static GLOBAL: OnceLock<RwLock<GlobalEmotes>> = OnceLock::new();
 static COSMETICS: OnceLock<RwLock<Cosmetics>> = OnceLock::new();
 
@@ -142,10 +167,14 @@ pub async fn load_channel(channel: Arc<ChannelState>, tx: futures::channel::mpsc
         if platform == Platform::Twitch { ffz::load_channel(channel.clone()).await } else { Ok(()) }
     };
     let badges_fut = async {
-        if platform == Platform::Twitch { twitch::load_channel_badges(channel.clone()).await } else { Ok(()) }
+        match platform {
+            Platform::Twitch => twitch::load_channel_badges(channel.clone()).await,
+            Platform::Kick => crate::platforms::kick::load_emotes(channel.clone()).await,
+            Platform::YouTube => Ok(()),
+        }
     };
     let (a, b, c, d) = futures::join!(seventv_fut, bttv_fut, ffz_fut, badges_fut);
-    for (name, res) in [("7tv", a), ("bttv", b), ("ffz", c), ("badges", d)] {
+    for (name, res) in [("7tv", a), ("bttv", b), ("ffz", c), ("badges/kick emotes", d)] {
         if let Err(err) = res {
             log::warn!("failed to load {name} for {:?}: {err:#}", channel.key);
         }

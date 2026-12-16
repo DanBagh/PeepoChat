@@ -49,6 +49,85 @@ pub async fn load_channel_badges(channel: Arc<ChannelState>) -> anyhow::Result<(
     Ok(())
 }
 
+/// Emotes the signed-in Twitch account can use, grouped for the emote picker
+/// (subscriptions and follower emotes by channel, then globals and the rest).
+pub async fn user_emotes(account: &crate::config::Account) -> anyhow::Result<Vec<(String, Vec<Arc<Emote>>)>> {
+    let client_id = crate::config::credentials().twitch_client_id;
+    let http = crate::rt::http();
+    let mut all: Vec<Value> = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..20 {
+        let mut url = format!("https://api.twitch.tv/helix/chat/emotes/user?user_id={}", account.user_id);
+        if let Some(c) = &cursor {
+            url.push_str(&format!("&after={c}"));
+        }
+        let resp = http.get(url).bearer_auth(&account.access_token).header("Client-Id", &client_id).send().await?;
+        if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+            anyhow::bail!("Sign in to Twitch again to see your emotes");
+        }
+        let v: Value = resp.error_for_status()?.json().await?;
+        all.extend(v.get("data").and_then(|d| d.as_array()).cloned().unwrap_or_default());
+        cursor = v.pointer("/pagination/cursor").and_then(|c| c.as_str()).map(str::to_string).filter(|c| !c.is_empty());
+        if cursor.is_none() {
+            break;
+        }
+    }
+
+    // Name the channels that own sub/follower/bits emotes.
+    let mut owners: Vec<String> = all.iter().filter_map(|e| e.get("owner_id").and_then(|o| o.as_str())).filter(|o| !o.is_empty() && *o != "0" && *o != "twitch").map(str::to_string).collect();
+    owners.sort();
+    owners.dedup();
+    let mut names: HashMap<String, String> = HashMap::new();
+    for chunk in owners.chunks(100) {
+        let q: Vec<String> = chunk.iter().map(|id| format!("id={id}")).collect();
+        let resp = http.get(format!("https://api.twitch.tv/helix/users?{}", q.join("&"))).bearer_auth(&account.access_token).header("Client-Id", &client_id).send().await;
+        if let Ok(v) = match resp {
+            Ok(r) => r.json::<Value>().await.map_err(anyhow::Error::from),
+            Err(e) => Err(e.into()),
+        } {
+            for u in v.get("data").and_then(|d| d.as_array()).into_iter().flatten() {
+                if let (Some(id), Some(name)) = (u.get("id").and_then(|x| x.as_str()), u.get("display_name").and_then(|x| x.as_str())) {
+                    names.insert(id.to_string(), name.to_string());
+                }
+            }
+        }
+    }
+
+    let mut groups: Vec<(String, Vec<Arc<Emote>>)> = Vec::new();
+    for e in &all {
+        let s = |k: &str| e.get(k).and_then(|x| x.as_str()).unwrap_or("");
+        let (id, name) = (s("id"), s("name"));
+        if id.is_empty() || name.is_empty() {
+            continue;
+        }
+        let label = match s("emote_type") {
+            "subscriptions" | "follower" | "bitstier" => names.get(s("owner_id")).cloned().unwrap_or_else(|| "Channel emotes".into()),
+            "globals" | "smilies" => "Twitch global".into(),
+            "prime" | "turbo" => "Prime & Turbo".into(),
+            _ => "Other Twitch emotes".into(),
+        };
+        let animated = e.get("format").and_then(|f| f.as_array()).is_some_and(|f| f.iter().any(|x| x == "animated"));
+        let mut emote = (*native_emote(id, name)).clone();
+        if animated {
+            emote.url = format!("https://static-cdn.jtvnw.net/emoticons/v2/{id}/animated/dark/2.0");
+            emote.preview_url = format!("https://static-cdn.jtvnw.net/emoticons/v2/{id}/animated/dark/3.0");
+            emote.animated = true;
+        }
+        let emote = Arc::new(emote);
+        match groups.iter_mut().find(|(l, _)| *l == label) {
+            Some((_, list)) => list.push(emote),
+            None => groups.push((label, vec![emote])),
+        }
+    }
+    // Channel groups first (alphabetical), the generic ones last.
+    let generic = |l: &str| matches!(l, "Twitch global" | "Prime & Turbo" | "Other Twitch emotes" | "Channel emotes");
+    groups.sort_by(|a, b| generic(&a.0).cmp(&generic(&b.0)).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+    for (_, list) in &mut groups {
+        list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    }
+    Ok(groups)
+}
+
 /// Build a Twitch native emote from an IRC `emotes` tag entry.
 pub fn native_emote(id: &str, name: &str) -> Arc<Emote> {
     Arc::new(Emote {
