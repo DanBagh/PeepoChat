@@ -10,6 +10,9 @@ mod auth;
 mod channel;
 mod config;
 #[cfg(target_family = "wasm")]
+#[path = "web/crash.rs"]
+mod crash;
+#[cfg(target_family = "wasm")]
 #[path = "web/download.rs"]
 mod download;
 mod embeds;
@@ -51,6 +54,8 @@ fn main() {
 #[cfg(target_family = "wasm")]
 fn main() {
     gpui_kit::platform::web_init();
+    // After web_init, which installs the hook that logs panics to the console.
+    crash::install_panic_hook();
     let _ = config::config();
     download::start();
     run(gpui_kit::platform::single_threaded_web());

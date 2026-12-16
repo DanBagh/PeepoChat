@@ -65,7 +65,8 @@ The desktop code is shared. Only what a browser can't do is split, with `cfg(tar
 | HTTP | reqwest + rustls | reqwest over `fetch` |
 | WebSockets (`src/rt/ws.rs`) | tokio-tungstenite | browser `WebSocket`, same tungstenite `Message` type |
 | Settings, mentions (`src/store.rs`) | files in the config folder | `localStorage` (`peepochat/config.json`, …) |
-| Fonts | system fonts | Inter and Fira Mono bundled in the wasm (`assets/fonts`, SIL OFL) |
+| Fonts | system fonts | Inter and Fira Mono bundled in the wasm (`assets/fonts`, SIL OFL). Inter also answers to the name gpui uses for the system UI font, so text drawn without a font can't panic (see `assets/fonts/README.md`) |
+| Panics | the process exits | wasm can't unwind, so a panic leaves the app stuck mid-update: `src/web/crash.rs` covers the page with "Something went wrong" and a Reload button |
 | Icons | embedded | fetched from `/assets/icons/` on first use (copied there by `build.ts`) |
 | Sign-in (`src/auth.rs`, `auth::web`) | device code (Twitch), loopback redirect (Kick, YouTube) | a pop-up that redirects to `/auth/<platform>` (`auth.html`), which hands the result back over a `BroadcastChannel`. Twitch: implicit flow. Kick: code + PKCE, exchanged and refreshed by `worker.ts`. YouTube: not offered yet |
 | Tokens (`src/web/secrets.rs`) | OS credential store | stored with the config for now |
