@@ -405,24 +405,158 @@ impl Pane {
         pos: gpui_kit::Point<gpui_kit::Pixels>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        use crate::platforms::users::{ModAction, short_duration};
         let p = pal();
         let room = room_entity.read(cx);
-        let recent = room.messages_from(author.platform, &author.id, 8);
+        let recent = room.messages_from(author.platform, &author.id, 20);
+        let profile = room.user_profile.clone();
+        let note = room.user_card_note.clone();
         let channel_url = match author.platform {
             Platform::Twitch => format!("https://twitch.tv/{}", author.login),
             Platform::Kick => format!("https://kick.com/{}", author.login),
             Platform::YouTube => format!("https://youtube.com/channel/{}", author.id),
         };
-        let close_room = room_entity.downgrade();
-        let close_room2 = room_entity.downgrade();
+        // Moderation needs a signed-in account on that platform; the API says if we aren't a mod.
+        let can_mod = author.platform != Platform::YouTube && config::account(author.platform).is_some() && !author.id.is_empty();
+        let weak = room_entity.downgrade();
         let mention = format!("@{} ", author.display_name);
         let composer = self.composer.clone();
         let name_col = name_color(author.color.unwrap_or_else(|| crate::model::fallback_name_color(&author.login)));
         let ts = lay().timestamp_format().to_string();
+        let date = |d: &chrono::DateTime<chrono::Local>| d.format("%b %-d, %Y").to_string();
+
+        let close = {
+            let weak = weak.clone();
+            move |cx: &mut gpui_kit::App| {
+                let _ = weak.update(cx, |r, cx| {
+                    r.user_card = None;
+                    cx.notify();
+                });
+            }
+        };
+
+        // Header: avatar, name, login, badges.
+        let avatar_url = profile.as_ref().and_then(|p| p.avatar_url.clone());
+        let header = div()
+            .flex()
+            .gap_3()
+            .items_center()
+            .child(match &avatar_url {
+                Some(url) => crate::images::remote_image(url.clone(), 56., 56., 28.).into_any_element(),
+                None => div().size(px(56.)).rounded_full().bg(c(p.elevated_2)).flex().items_center().justify_center().child(platform_glyph(author.platform, 24.)).into_any_element(),
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1p5()
+                            .child(platform_glyph(author.platform, 15.))
+                            .child(div().font_weight(FontWeight::BOLD).text_size(px(16.)).text_color(gpui_kit::Hsla::from(name_col)).child(author.display_name.clone()))
+                            .children(author.badges.iter().map(|b| {
+                                widgets::builtin_badge(&b.url, 16.).unwrap_or_else(|| crate::images::remote_image(b.url.clone(), 16., 16., 2.).into_any_element())
+                            })),
+                    )
+                    .when(author.display_name.to_lowercase() != author.login.to_lowercase(), |d| {
+                        d.child(div().text_color(c(p.muted)).text_size(px(12.)).child(author.login.clone()))
+                    })
+                    .when_some(author.paint.clone(), |d, paint| d.child(div().text_size(px(11.)).text_color(c(p.muted)).child(format!("7TV paint: {}", paint.name)))),
+            );
+
+        // Facts: created, followers, following, subscribed.
+        let fact = |icon_name: &'static str, text: String| {
+            div().flex().items_center().gap_1p5().text_size(px(12.)).text_color(c(p.text_dim)).child(icon(icon_name, 13., p.muted)).child(text)
+        };
+        let mut facts = div().flex().flex_col().gap_1();
+        match &profile {
+            None if author.platform != Platform::YouTube => facts = facts.child(div().text_size(px(12.)).text_color(c(p.faint)).child("Loading profile…")),
+            None => {}
+            Some(pr) => {
+                if pr.banned {
+                    facts = facts.child(fact("ban", "Banned from the platform".into()).text_color(c(p.danger)));
+                }
+                if let Some(d) = &pr.created {
+                    facts = facts.child(fact("calendar", format!("Created {}", date(d))));
+                }
+                if let Some(n) = pr.followers {
+                    facts = facts.child(fact("users", format!("{} followers", compact_number(n))));
+                }
+                if pr.broadcaster {
+                    facts = facts.child(fact("video", "Broadcaster".into()));
+                } else {
+                    facts = facts.child(match &pr.following_since {
+                        Some(d) => fact("heart", format!("Following since {}", date(d))),
+                        None => fact("heart-off", "Not following".into()),
+                    });
+                    facts = facts.child(match (pr.sub_months, &pr.sub_tier) {
+                        (Some(m), tier) => {
+                            let tier = tier.as_deref().map(|t| format!(" (tier {})", t.trim_end_matches("000"))).unwrap_or_default();
+                            fact("star", format!("Subscribed for {m} month{}{tier}", if m == 1 { "" } else { "s" }))
+                        }
+                        (None, Some(t)) => fact("star-off", format!("Not subscribed ({t})")),
+                        (None, None) => fact("star-off", "Not subscribed".into()),
+                    });
+                }
+                if let Some(bio) = pr.bio.clone().filter(|b| !b.trim().is_empty()) {
+                    facts = facts.child(div().text_size(px(12.)).text_color(c(p.muted)).line_clamp(3).child(bio));
+                }
+            }
+        }
+
+        // Moderation: timeouts like Chatterino, then ban and unban.
+        let moderation = can_mod.then(|| {
+            let mut row = div().flex().flex_wrap().gap_1();
+            for secs in [1u64, 30, 60, 300, 1800, 3600, 86_400, 604_800] {
+                let (weak, author) = (weak.clone(), author.clone());
+                row = row.child(
+                    div()
+                        .id(SharedString::from(format!("uc-to-{secs}")))
+                        .px(px(7.))
+                        .py(px(3.))
+                        .rounded(px(4.))
+                        .bg(c(p.elevated_2))
+                        .text_size(px(11.5))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(p.accent_soft)))
+                        .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(format!("Time out for {}", short_duration(secs)).into()), cx))
+                        .on_click(move |_, _, cx| {
+                            let _ = weak.update(cx, |r, cx| r.moderate(&author, ModAction::Timeout(secs), cx));
+                        })
+                        .child(short_duration(secs)),
+                );
+            }
+            let (w1, a1, w2, a2) = (weak.clone(), author.clone(), weak.clone(), author.clone());
+            div()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .pt_1()
+                .border_t_1()
+                .border_color(c(p.border_soft))
+                .child(div().text_size(px(11.)).text_color(c(p.faint)).child("MODERATION"))
+                .child(row)
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(widgets::button("uc-ban", "Ban", false).text_color(c(p.danger)).on_click(move |_, _, cx| {
+                            let _ = w1.update(cx, |r, cx| r.moderate(&a1, ModAction::Ban, cx));
+                        }))
+                        .child(widgets::button("uc-unban", "Unban", false).on_click(move |_, _, cx| {
+                            let _ = w2.update(cx, |r, cx| r.moderate(&a2, ModAction::Unban, cx));
+                        })),
+                )
+        });
 
         let card = div()
             .id("user-card")
-            .w(px(320.))
+            .w(px(340.))
             .bg(c(p.elevated))
             .border_1()
             .border_color(c(p.border))
@@ -432,56 +566,69 @@ impl Pane {
             .flex()
             .flex_col()
             .gap_2()
-            .on_mouse_down_out(move |_, _, cx| {
-                let _ = close_room.update(cx, |r, cx| {
-                    r.user_card = None;
-                    cx.notify();
-                });
+            .on_mouse_down_out({
+                let close = close.clone();
+                move |_, _, cx| close(cx)
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .child(platform_glyph(author.platform, 18.))
-                    .child(
-                        div().font_weight(FontWeight::BOLD).text_size(px(16.)).text_color(gpui_kit::Hsla::from(name_col)).child(author.display_name.clone()),
-                    )
-                    .when(author.display_name.to_lowercase() != author.login, |d| {
-                        d.child(div().text_color(c(p.muted)).text_size(px(12.)).child(author.login.clone()))
-                    })
-                    .children(author.badges.iter().map(|b| {
-                        widgets::builtin_badge(&b.url, 16.).unwrap_or_else(|| crate::images::remote_image(b.url.clone(), 16., 16., 2.).into_any_element())
-                    })),
-            )
-            .when_some(author.paint.clone(), |d, paint| d.child(div().text_size(px(11.)).text_color(c(p.muted)).child(format!("7TV paint: {}", paint.name))))
-            .child(div().text_size(px(11.)).text_color(c(p.faint)).child(format!("Recent messages in this chat ({})", recent.len())))
-            .child(div().flex().flex_col().gap_1().max_h(px(220.)).overflow_hidden().children(recent.iter().map(|m| {
-                div()
-                    .flex()
-                    .gap_2()
-                    .text_size(px(12.5))
-                    .child(div().flex_none().text_color(c(p.timestamp)).child(m.received_at.format(&ts).to_string()))
-                    .child(div().text_color(c(p.text_dim)).line_clamp(2).child(m.plain_text.clone()))
-            })))
+            .child(header)
+            .child(facts)
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .child(widgets::button("uc-mention", "Mention", true).on_click(cx.listener(move |_, _, window, cx| {
-                        let text = mention.clone();
-                        composer.update(cx, |input, cx| {
-                            let current = input.value().to_string();
-                            input.set_value(format!("{current}{text}"), window, cx);
-                        });
-                        let _ = close_room2.update(cx, |r, cx| {
-                            r.user_card = None;
-                            cx.notify();
-                        });
+                    .child(widgets::button("uc-mention", "Mention", true).on_click(cx.listener({
+                        let close = close.clone();
+                        move |_, _, window, cx| {
+                            let text = mention.clone();
+                            composer.update(cx, |input, cx| {
+                                let current = input.value().to_string();
+                                input.set_value(format!("{current}{text}"), window, cx);
+                            });
+                            close(cx);
+                        }
                     })))
                     .child(widgets::button("uc-open", format!("Open on {}", author.platform.label()), false).on_click(move |_, _, _| {
                         let _ = open::that(&channel_url);
+                    })),
+            )
+            .children(moderation)
+            .when_some(note, |d, (ok, text)| d.child(div().text_size(px(12.)).text_color(if ok { c(p.success) } else { c(p.danger) }).child(text)))
+            .child(div().text_size(px(11.)).text_color(c(p.faint)).child(format!("RECENT MESSAGES HERE ({})", recent.len())))
+            .child(
+                div()
+                    .id("uc-recent")
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .max_h(px(240.))
+                    .overflow_y_scroll()
+                    .children(recent.iter().enumerate().map(|(i, m)| {
+                        let deleted = m.is_deleted();
+                        let (weak, author, id) = (weak.clone(), author.clone(), m.id.clone());
+                        div()
+                            .id(("uc-msg", i))
+                            .group("uc-msg")
+                            .flex()
+                            .gap_2()
+                            .text_size(px(12.5))
+                            .when(deleted, |d| d.opacity(0.45))
+                            .child(div().flex_none().text_color(c(p.timestamp)).child(m.received_at.format(&ts).to_string()))
+                            .child(div().flex_1().text_color(c(p.text_dim)).line_clamp(3).child(m.plain_text.clone()))
+                            .when(can_mod && !deleted && !id.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .id(("uc-del", i))
+                                        .flex_none()
+                                        .opacity(0.)
+                                        .group_hover("uc-msg", |s| s.opacity(1.))
+                                        .cursor_pointer()
+                                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Delete message".into()), cx))
+                                        .on_click(move |_, _, cx| {
+                                            let _ = weak.update(cx, |r, cx| r.moderate(&author, ModAction::Delete(id.clone()), cx));
+                                        })
+                                        .child(icon("trash", 13., p.danger)),
+                                )
+                            })
                     })),
             );
 

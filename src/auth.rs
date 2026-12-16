@@ -25,8 +25,8 @@ pub struct DeviceCodePrompt {
     pub user_code: String,
 }
 
-const TWITCH_SCOPES: &str = "chat:read chat:edit user:read:chat user:write:chat";
-const KICK_SCOPES: &str = "user:read chat:write";
+const TWITCH_SCOPES: &str = "chat:read chat:edit user:read:chat user:write:chat moderator:manage:banned_users moderator:manage:chat_messages";
+const KICK_SCOPES: &str = "user:read chat:write moderation:ban moderation:chat_message:manage";
 const GOOGLE_SCOPES: &str = "https://www.googleapis.com/auth/youtube.force-ssl";
 const KICK_PORT: u16 = 47823;
 const GOOGLE_PORT: u16 = 47824;

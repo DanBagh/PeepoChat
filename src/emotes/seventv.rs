@@ -984,7 +984,7 @@ mod tests {
             for (platform, id, login) in [(Platform::Twitch, "71092938", "xqc"), (Platform::Kick, "676", "xqc")] {
                 let ch = ChannelState::new(ChannelInfo {
                     platform, id: id.into(), login: login.into(), display_name: login.into(), avatar_url: None,
-                    kick_chatroom_id: None, kick_channel_id: None, live: None,
+                    kick_chatroom_id: None, kick_channel_id: None, live: None, last_title: None,
                 });
                 load_channel(ch.clone()).await.unwrap();
                 if platform == Platform::Twitch {
@@ -1013,7 +1013,7 @@ mod tests {
         crate::rt::runtime().block_on(async {
             let ch = ChannelState::new(ChannelInfo {
                 platform: Platform::Twitch, id: "71092938".into(), login: "xqc".into(), display_name: "xQc".into(),
-                avatar_url: None, kick_chatroom_id: None, kick_channel_id: None, live: None,
+                avatar_url: None, kick_chatroom_id: None, kick_channel_id: None, live: None, last_title: None,
             });
             load_channel(ch.clone()).await.unwrap();
             let (tx, _rx) = futures::channel::mpsc::unbounded();

@@ -1435,7 +1435,7 @@ mod tests {
             avatar_url: None,
             kick_chatroom_id: None,
             kick_channel_id: None,
-            live: None,
+            live: None, last_title: None,
         })
     }
 

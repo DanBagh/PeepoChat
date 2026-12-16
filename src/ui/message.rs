@@ -82,8 +82,16 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                 row = row.child(render_emote_stack(base.as_ref(), overlays, emote_h, ("emote", ix * 1000 + si)));
             }
             Segment::Mention(name) => {
+                let (room, name2, platform) = (ctx.room.clone(), name.clone(), msg.channel.platform);
                 row = row.child(
                     div()
+                        .id(("mention", ix * 1000 + si))
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .on_click(move |ev, _, cx| {
+                            let pos = ev.position();
+                            let _ = room.update(cx, |room, cx| room.open_user_card_by_name(&name2, platform, pos, cx));
+                        })
                         .px(px(3.))
                         .rounded(px(3.))
                         .bg(c(pal().accent_soft))
@@ -273,10 +281,7 @@ fn render_name(author: &Author, ix: usize, is_action: bool, ctx: &RowCtx) -> Any
         .on_click(move |ev, _, cx| {
             let pos = ev.position();
             let author = author2.clone();
-            let _ = room.update(cx, |room, cx| {
-                room.user_card = Some((author, pos));
-                cx.notify();
-            });
+            let _ = room.update(cx, |room, cx| room.open_user_card(author, pos, cx));
         })
         .child(text)
         .into_any_element()

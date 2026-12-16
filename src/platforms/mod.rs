@@ -1,6 +1,7 @@
 //! Chat platform backends: connection, lookup and sending.
 pub mod kick;
 pub mod twitch;
+pub mod users;
 pub mod youtube;
 
 use std::sync::Arc;
