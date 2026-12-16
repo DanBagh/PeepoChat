@@ -259,7 +259,7 @@ async fn session(
         sink.send(Message::Text(line.into())).await?;
     }
 
-    let my_logins = my_logins();
+    let my_logins = my_logins(crate::model::Platform::Twitch);
     let mut me = SelfState::default();
     let mut pending: VecDeque<Pending> = VecDeque::new();
     let mut deadline = tokio::time::Instant::now() + READ_TIMEOUT;
@@ -781,7 +781,7 @@ pub async fn user_log_month(channel: &ChannelState, user_login: &str, year: u32,
 
 /// Turn raw IRC lines from a history or log service into faded chat messages.
 fn parse_history<'a>(channel: &ChannelState, lines: impl Iterator<Item = &'a str>) -> Vec<Arc<ChatMessage>> {
-    let mine = super::my_logins();
+    let mine = super::my_logins(crate::model::Platform::Twitch);
     let mut out = Vec::new();
     for line in lines {
         let Some(msg) = parse_irc(line) else { continue };

@@ -24,11 +24,20 @@ pub enum MentionsEvent {
     Close,
 }
 
+fn key(m: &Mention) -> String {
+    format!("{}|{}", m.id, m.at.timestamp_millis())
+}
+
 pub struct MentionsPage {
+    /// Everything in the store, newest first.
+    all: Vec<Mention>,
+    /// What the list shows: `all` filtered by account.
     items: Rc<Vec<Mention>>,
+    /// Show only mentions of this account (platform user id).
+    filter: Option<String>,
     version: u64,
-    /// How many of the newest items were unread when they were loaded.
-    fresh: usize,
+    /// Mentions that were unread when they were loaded (highlighted).
+    fresh: std::collections::HashSet<String>,
     /// Mentions that arrived while scrolled down, waiting for "show new".
     waiting: usize,
     list: ListState,
@@ -40,7 +49,7 @@ impl EventEmitter<MentionsEvent> for MentionsPage {}
 
 impl MentionsPage {
     pub fn new() -> Self {
-        let mut this = Self { items: Rc::new(Vec::new()), version: u64::MAX, fresh: 0, waiting: 0, list: ListState::new(0, ListAlignment::Top, px(600.)), rooms: HashMap::new() };
+        let mut this = Self { all: Vec::new(), items: Rc::new(Vec::new()), filter: None, version: u64::MAX, fresh: Default::default(), waiting: 0, list: ListState::new(0, ListAlignment::Top, px(600.)), rooms: HashMap::new() };
         this.refresh(true);
         this
     }
@@ -61,15 +70,77 @@ impl MentionsPage {
             self.waiting = mentions::unread();
             return;
         }
-        let items = mentions::all();
-        let unread = items.iter().take_while(|m| !m.read).count();
+        self.all = mentions::all();
         // New arrivals while the page is open add to the highlighted ones.
-        self.fresh = if first { unread } else { self.fresh + unread };
-        self.items = Rc::new(items);
-        self.list.reset(self.items.len());
+        self.fresh.extend(self.all.iter().filter(|m| !m.read).map(key));
+        self.apply_filter();
         self.waiting = 0;
         mentions::mark_all_read();
         self.version = mentions::version();
+    }
+
+    fn apply_filter(&mut self) {
+        let items: Vec<Mention> = self.all.iter().filter(|m| self.filter.is_none() || m.account_id == self.filter).cloned().collect();
+        self.items = Rc::new(items);
+        self.list.reset(self.items.len());
+    }
+
+    /// One chip per account that has mentions, when there is more than one.
+    fn render_filters(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let mut accounts: Vec<(String, String, crate::model::Platform, usize)> = Vec::new();
+        for m in &self.all {
+            let (Some(id), Some(name)) = (&m.account_id, &m.account_name) else { continue };
+            match accounts.iter_mut().find(|a| &a.0 == id && a.2 == m.platform()) {
+                Some(a) => a.3 += 1,
+                None => accounts.push((id.clone(), name.clone(), m.platform(), 1)),
+            }
+        }
+        if accounts.len() < 2 {
+            return None;
+        }
+        let p = pal();
+        let chip = |id: SharedString, on: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .h(px(24.))
+                .px_2p5()
+                .rounded_full()
+                .text_size(px(12.))
+                .border_1()
+                .border_color(c(if on { p.accent } else { p.border_soft }))
+                .when(on, |d| d.bg(c(p.accent_soft)))
+                .cursor_pointer()
+                .hover(|s| s.bg(c(p.hover)))
+        };
+        let total = self.all.len();
+        let mut row = div().flex().flex_wrap().gap_1p5().px_3().py_2().border_b_1().border_color(c(p.border_soft)).child(
+            chip("mf-all".into(), self.filter.is_none())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.filter = None;
+                    this.apply_filter();
+                    cx.notify();
+                }))
+                .child("All")
+                .child(div().text_color(c(p.faint)).child(total.to_string())),
+        );
+        for (id, name, platform, n) in accounts {
+            let on = self.filter.as_deref() == Some(id.as_str());
+            row = row.child(
+                chip(SharedString::from(format!("mf-{id}")), on)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.filter = Some(id.clone());
+                        this.apply_filter();
+                        cx.notify();
+                    }))
+                    .child(platform_glyph(platform, 12.))
+                    .child(name)
+                    .child(div().text_color(c(p.faint)).child(n.to_string())),
+            );
+        }
+        Some(row.into_any_element())
     }
 
     fn render_row(m: &Mention, ix: usize, fresh: bool, ctx: Option<RowCtx>, cx: &mut Context<Self>) -> AnyElement {
@@ -128,8 +199,8 @@ impl Render for MentionsPage {
         self.refresh(false);
         let p = pal();
         let items = self.items.clone();
-        let fresh = self.fresh;
-        let count = items.len();
+        let fresh: Rc<std::collections::HashSet<String>> = Rc::new(self.fresh.clone());
+        let count = self.all.len();
         let rooms = self.rooms.clone();
         let chat_font: SharedString = th().fonts.chat.clone().into();
         let header = div()
@@ -151,7 +222,7 @@ impl Render for MentionsPage {
                         .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Clear all mentions".into()), cx))
                         .on_click(cx.listener(|this, _, _, cx| {
                             mentions::clear();
-                            this.fresh = 0;
+                            this.fresh.clear();
                             cx.notify();
                         })),
                 )
@@ -179,7 +250,7 @@ impl Render for MentionsPage {
                         .text_center()
                         .text_size(px(12.5))
                         .text_color(c(p.faint))
-                        .child("Messages in any open chat that @ you, use your name, or use one of your mention words (Settings › Chat) collect here."),
+                        .child("Messages in any open chat that @ you, use your name, or use one of your mention words (Settings) collect here."),
                 )
                 .into_any_element()
         } else {
@@ -197,7 +268,7 @@ impl Render for MentionsPage {
                     flash: None,
                     tint_mentions: false,
                 });
-                weak.update(cx, |_, cx| MentionsPage::render_row(m, ix, ix < fresh, ctx, cx)).unwrap_or_else(|_| div().into_any_element())
+                weak.update(cx, |_, cx| MentionsPage::render_row(m, ix, fresh.contains(&key(m)), ctx, cx)).unwrap_or_else(|_| div().into_any_element())
             })
             .size_full();
             let waiting = self.waiting;
@@ -235,6 +306,7 @@ impl Render for MentionsPage {
                 })
                 .into_any_element()
         };
-        div().flex().flex_col().flex_1().min_w_0().h_full().bg(c(p.bg)).child(header).child(body)
+        let filters = self.render_filters(cx);
+        div().flex().flex_col().flex_1().min_w_0().h_full().bg(c(p.bg)).child(header).children(filters).child(body)
     }
 }

@@ -172,7 +172,7 @@ pub async fn history(channel: &ChannelState) -> anyhow::Result<Vec<Arc<ChatMessa
         .send()
         .await?;
     let v: Value = serde_json::from_str(&resp.text().await?)?;
-    let mine = my_logins();
+    let mine = my_logins(crate::model::Platform::Kick);
     let mut out = Vec::new();
     for raw in v.pointer("/data/messages").and_then(|m| m.as_array()).into_iter().flatten() {
         let mut data = raw.clone();
@@ -708,7 +708,7 @@ async fn session(
     let key = channel.key.clone();
     let (ws, _) = tokio_tungstenite::connect_async(pusher_url).await?;
     let (mut sink, mut stream) = ws.split();
-    let my_logins = my_logins();
+    let my_logins = my_logins(crate::model::Platform::Kick);
     let room = format!("chatrooms.{chatroom}.v2");
     let mut deadline = tokio::time::Instant::now() + READ_TIMEOUT;
 

@@ -46,6 +46,11 @@ pub struct Mention {
     pub source: MentionSource,
     #[serde(default)]
     pub read: bool,
+    /// Which of your accounts was mentioned (platform user id and name).
+    #[serde(default)]
+    pub account_id: Option<String>,
+    #[serde(default)]
+    pub account_name: Option<String>,
     /// The message itself while it is still in memory (emotes, badges, replies).
     #[serde(skip)]
     pub message: Option<Arc<ChatMessage>>,
@@ -65,8 +70,34 @@ impl Mention {
             at: msg.received_at,
             source: MentionSource::Live,
             read: false,
+            account_id: None,
+            account_name: None,
             message: Some(msg.clone()),
-        })
+        }
+        .credited())
+    }
+
+    /// Work out which account was mentioned: one whose name or own mention
+    /// words appear, else (a shared mention word) the active account on that
+    /// platform.
+    pub fn credited(mut self) -> Self {
+        let cfg = crate::config::config().read();
+        let words: Vec<String> = self.text.split_whitespace().map(|w| w.trim_start_matches('@').trim_end_matches([',', '.', ':', '!', '?']).to_lowercase()).collect();
+        let hit = |w: &str| {
+            let w = w.trim().trim_start_matches('@').to_lowercase();
+            !w.is_empty() && words.iter().any(|x| *x == w)
+        };
+        let on_platform = cfg.accounts.list.iter().filter(|a| a.platform == self.channel.platform);
+        let found = on_platform.clone().find(|a| hit(&a.login) || hit(&a.display_name) || a.mention_words.iter().any(|w| hit(w)));
+        let found = found.or_else(|| {
+            let active = cfg.accounts.active.get(&self.channel.platform)?;
+            cfg.accounts.list.iter().find(|a| a.platform == self.channel.platform && &a.user_id == active)
+        });
+        if let Some(a) = found {
+            self.account_id = Some(a.user_id.clone());
+            self.account_name = Some(a.display_name.clone());
+        }
+        self
     }
 
     pub fn platform(&self) -> Platform {
@@ -192,6 +223,8 @@ mod tests {
             at: DateTime::from_timestamp(1_700_000_000 + secs, 0).unwrap().with_timezone(&Local),
             source: MentionSource::Live,
             read: false,
+            account_id: None,
+            account_name: None,
             message: None,
         }
     }

@@ -63,12 +63,13 @@ pub async fn lookup(platform: Platform, query: &str) -> anyhow::Result<ChannelIn
 // Helpers shared by the backends
 // ---------------------------------------------------------------------------
 
-/// Lower-case logins / display names of every logged-in account, plus the
-/// extra words set in Settings (nicknames), used for mention detection.
-pub(crate) fn my_logins() -> Vec<String> {
+/// Lower-case words that mean "you" in a chat on `platform`: the names and
+/// mention words of your accounts on that platform, plus the shared mention
+/// words from Settings. Another platform's account names don't count.
+pub(crate) fn my_logins(platform: crate::model::Platform) -> Vec<String> {
     let cfg = crate::config::config().read();
     let mut out = Vec::new();
-    let names = cfg.accounts.list.iter().flat_map(|a| [a.login.as_str(), a.display_name.as_str()]);
+    let names = cfg.accounts.list.iter().filter(|a| a.platform == platform).flat_map(|a| [a.login.as_str(), a.display_name.as_str()].into_iter().chain(a.mention_words.iter().map(|w| w.as_str())));
     for name in names.chain(cfg.settings.mention_words.iter().map(|w| w.as_str())) {
         let n = name.trim().trim_start_matches('@').to_lowercase();
         if !n.is_empty() && !out.contains(&n) {

@@ -179,6 +179,7 @@ async fn twitch_login(on_prompt: Box<dyn Fn(DeviceCodePrompt) + Send + Sync>) ->
     };
 
     let mut account = Account {
+        mention_words: Vec::new(),
         platform: Platform::Twitch,
         user_id: String::new(),
         login: String::new(),
@@ -401,6 +402,7 @@ async fn kick_login() -> anyhow::Result<Account> {
         bail!("Kick token exchange failed: {}", error_text(&tok));
     }
     let mut account = Account {
+        mention_words: Vec::new(),
         platform: Platform::Kick,
         user_id: String::new(),
         login: String::new(),
@@ -469,6 +471,7 @@ async fn google_login() -> anyhow::Result<Account> {
         bail!("Google token exchange failed: {}", error_text(&tok));
     }
     let mut account = Account {
+        mention_words: Vec::new(),
         platform: Platform::YouTube,
         user_id: String::new(),
         login: String::new(),

@@ -1195,7 +1195,7 @@ async fn run(
 ) {
     let key = channel.key.clone();
     let channel_id = key.id.clone();
-    let my_logins = my_logins();
+    let my_logins = my_logins(crate::model::Platform::YouTube);
     let mut ctx = SendCtx::default();
     let mut seen = Seen::new();
     let mut attempt: u32 = 0;

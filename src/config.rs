@@ -84,7 +84,7 @@ pub struct Settings {
     pub panes: Vec<usize>,
     /// Relative widths of the panes.
     pub pane_weights: Vec<f32>,
-    /// Extra words (nicknames…) that count as mentioning you, besides your account names.
+    /// Words that count as mentioning you in every chat, on any platform (credited to the active account there). Per-account words are on each account.
     pub mention_words: Vec<String>,
 }
 
@@ -201,6 +201,9 @@ pub struct Account {
     /// Unix seconds.
     #[serde(default)]
     pub expires_at: Option<i64>,
+    /// Nicknames that count as mentioning this account (on its platform only).
+    #[serde(default)]
+    pub mention_words: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -238,9 +241,15 @@ impl Accounts {
 
     /// Add an account, or update it if it is already signed in (e.g. a token
     /// refresh). A new account becomes the active one for its platform.
-    pub fn upsert(&mut self, account: Account) {
+    pub fn upsert(&mut self, mut account: Account) {
         match self.list.iter_mut().find(|a| a.platform == account.platform && a.user_id == account.user_id) {
-            Some(existing) => *existing = account,
+            Some(existing) => {
+                // Signing in again keeps the account's own settings.
+                if account.mention_words.is_empty() {
+                    account.mention_words = std::mem::take(&mut existing.mention_words);
+                }
+                *existing = account
+            }
             None => {
                 self.active.insert(account.platform, account.user_id.clone());
                 self.list.push(account);
