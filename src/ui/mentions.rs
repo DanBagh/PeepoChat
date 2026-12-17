@@ -1,5 +1,5 @@
 //! The Mentions page: every message that mentioned you in any chat, newest
-//! first. Click one to jump to it in its chat; the message's own reply
+//! at the bottom like a chat. Click one to jump to it in its chat; the message's own reply
 //! button also sets the reply box there.
 
 use std::collections::HashMap;
@@ -29,7 +29,7 @@ fn key(m: &Mention) -> String {
 }
 
 pub struct MentionsPage {
-    /// Everything in the store, newest first.
+    /// Everything in the store, oldest first.
     all: Vec<Mention>,
     /// What the list shows: `all` filtered by account.
     items: Rc<Vec<Mention>>,
@@ -49,13 +49,14 @@ impl EventEmitter<MentionsEvent> for MentionsPage {}
 
 impl MentionsPage {
     pub fn new() -> Self {
-        let mut this = Self { all: Vec::new(), items: Rc::new(Vec::new()), filter: None, version: u64::MAX, fresh: Default::default(), waiting: 0, list: ListState::new(0, ListAlignment::Top, px(600.)), rooms: HashMap::new() };
+        let mut this = Self { all: Vec::new(), items: Rc::new(Vec::new()), filter: None, version: u64::MAX, fresh: Default::default(), waiting: 0, list: ListState::new(0, ListAlignment::Bottom, px(600.)), rooms: HashMap::new() };
+        this.list.set_follow_mode(gpui_kit::FollowMode::Tail);
         this.refresh(true);
         this
     }
 
     /// Reload from the store if it changed; marks everything read.
-    /// New mentions only slide in while the list is at the top, so nothing
+    /// New mentions only slide in while the list is at the bottom, so nothing
     /// moves under the pointer while you read; otherwise they wait behind a
     /// "show new" button. `force` loads them anyway.
     pub fn refresh(&mut self, force: bool) {
@@ -64,13 +65,13 @@ impl MentionsPage {
             return;
         }
         let first = self.version == u64::MAX;
-        let top = self.list.logical_scroll_top();
-        let at_top = top.item_ix == 0 && top.offset_in_item <= px(1.);
-        if !first && !force && !at_top {
+        let at_bottom = self.list.is_following_tail() || self.list.is_scrolled_to_end().unwrap_or(true);
+        if !first && !force && !at_bottom {
             self.waiting = mentions::unread();
             return;
         }
         self.all = mentions::all();
+        self.all.reverse();
         // New arrivals while the page is open add to the highlighted ones.
         self.fresh.extend(self.all.iter().filter(|m| !m.read).map(key));
         self.apply_filter();
@@ -83,6 +84,7 @@ impl MentionsPage {
         let items: Vec<Mention> = self.all.iter().filter(|m| self.filter.is_none() || m.account_id == self.filter).cloned().collect();
         self.items = Rc::new(items);
         self.list.reset(self.items.len());
+        self.list.scroll_to_end();
     }
 
     /// One chip per account that has mentions, when there is more than one.
@@ -280,7 +282,7 @@ impl Render for MentionsPage {
                 .child(crate::ui::scrollbar::list_scrollbar("mentions-scroll", &self.list))
                 .when(waiting > 0, |d| {
                     d.child(
-                        div().absolute().top(px(8.)).left_0().right_0().flex().justify_center().child(
+                        div().absolute().bottom(px(8.)).left_0().right_0().flex().justify_center().child(
                             div()
                                 .id("mentions-new")
                                 .flex()
@@ -296,10 +298,9 @@ impl Render for MentionsPage {
                                 .shadow_md()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.refresh(true);
-                                    this.list.scroll_to(gpui_kit::ListOffset { item_ix: 0, offset_in_item: px(0.) });
                                     cx.notify();
                                 }))
-                                .child(icon("arrow-up", 12., p.on_accent))
+                                .child(icon("arrow-down", 12., p.on_accent))
                                 .child(if waiting == 1 { "1 new mention".to_string() } else { format!("{waiting} new mentions") }),
                         ),
                     )
