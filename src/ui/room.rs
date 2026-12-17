@@ -122,7 +122,11 @@ impl Room {
         let weak = cx.entity().downgrade();
         room.list.set_scroll_handler(move |ev, _, cx| {
             if ev.visible_range.start <= 3 && ev.is_scrolled && !ev.is_following_tail {
-                let _ = weak.update(cx, |r, cx| r.load_older(cx));
+                // Later, not now: the list is still busy scrolling and can't take new rows yet.
+                let weak = weak.clone();
+                cx.defer(move |cx| {
+                    let _ = weak.update(cx, |r, cx| r.load_older(cx));
+                });
             }
         });
         for info in saved.channels {
