@@ -557,6 +557,7 @@ impl Pane {
         let Some(room) = self.room.clone() else { return };
         self.history.push(text.clone());
         if !self.run_command(&text, window, cx) {
+            let text = replace_shortcodes(&text);
             room.update(cx, |room, cx| room.send(text, cx));
         }
         self.composer.update(cx, |input, cx| input.set_value("", window, cx));
@@ -689,12 +690,18 @@ impl Pane {
             (Some(room), Some(c)) if c != '@' && c != '/' && !word.contains("://") && word.trim_start_matches(':').chars().count() >= 2 => {
                 let r = room.read(cx);
                 let typed = word.trim_start_matches(':');
-                let found = crate::emotes::suggest(&r.channels, typed, 8);
+                // Emoji by their names (`:lemon`), only when the list was asked for with a colon.
+                let emoji = if word.starts_with(':') { emoji_matches(typed.trim_end_matches(':'), 4) } else { Vec::new() };
+                let found = crate::emotes::suggest(&r.channels, typed, 8 - emoji.len());
                 // Nothing to suggest once the word already is the only match, spelled the same.
-                if found.len() == 1 && found[0].name.as_ref() == typed {
+                if emoji.is_empty() && found.len() == 1 && found[0].name.as_ref() == typed {
                     Vec::new()
                 } else {
-                    found.into_iter().map(SuggestItem::Emote).collect()
+                    let exact = emoji.first().is_some_and(|(code, _)| *code == typed.trim_end_matches(':'));
+                    let emotes = found.into_iter().map(SuggestItem::Emote);
+                    let emoji = emoji.into_iter().map(|(code, e)| SuggestItem::Emoji(e, code));
+                    // A name typed in full puts its emoji first.
+                    if exact { emoji.chain(emotes).collect() } else { emotes.chain(emoji).collect() }
                 }
             }
             (Some(room), Some('@')) if word.chars().count() >= 2 => {
@@ -731,6 +738,7 @@ impl Pane {
         let text = match item {
             SuggestItem::Emote(e) => e.name.to_string(),
             SuggestItem::User(name, _) => format!("@{name}"),
+            SuggestItem::Emoji(e, _) => e.to_string(),
         };
         let next = format!("{}{text} ", &value[..sg.start.min(value.len())]);
         self.composer.update(cx, |input, cx| {
@@ -829,6 +837,10 @@ impl Pane {
                             .child(div().flex_1().min_w_0().truncate().text_color(c(p.text)).child(e.name.clone()))
                             .child(div().flex_none().text_size(px(11.)).text_color(c(p.faint)).child(e.provider.label()))
                     }
+                    SuggestItem::Emoji(e, code) => row
+                        .child(div().w(px(36.)).flex_none().flex().justify_center().text_size(px(18.)).child(*e))
+                        .child(div().flex_1().min_w_0().truncate().text_color(c(p.text)).child(format!(":{code}:")))
+                        .child(div().flex_none().text_size(px(11.)).text_color(c(p.faint)).child("Emoji")),
                     SuggestItem::User(name, color) => row
                         .child(div().w(px(36.)).flex_none().flex().justify_center().child(icon("at-sign", 14., p.muted)))
                         .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(gpui_kit::Hsla::from(*color)).child(name.clone())),
@@ -1944,6 +1956,74 @@ enum SuggestItem {
     Emote(std::sync::Arc<crate::model::Emote>),
     /// A chatter's display name and name colour.
     User(SharedString, gpui_kit::Rgba),
+    /// An emoji and its name.
+    Emoji(&'static str, &'static str),
+}
+
+/// Emoji whose names match what was typed: the exact name first, then names starting with it, then names with a word starting with it.
+fn emoji_matches(typed: &str, limit: usize) -> Vec<(&'static str, &'static str)> {
+    let typed = typed.to_lowercase();
+    if typed.chars().count() < 2 {
+        return Vec::new();
+    }
+    let mut hits: Vec<(u8, usize, &'static str, &'static str)> = Vec::new();
+    for e in emojis::iter() {
+        let best = e
+            .shortcodes()
+            .filter_map(|code| {
+                let rank = if code == typed {
+                    0
+                } else if code.starts_with(&typed) {
+                    1
+                } else if code.split('_').skip(1).any(|w| w.starts_with(&typed)) {
+                    2
+                } else {
+                    return None;
+                };
+                Some((rank, code.len(), code))
+            })
+            .min();
+        if let Some((rank, len, code)) = best {
+            hits.push((rank, len, code, e.as_str()));
+        }
+    }
+    hits.sort();
+    hits.into_iter().take(limit).map(|(_, _, code, e)| (code, e)).collect()
+}
+
+/// `:lemon:` anywhere in a message becomes 🍋, like Chatterino and Discord. Unknown names stay as typed.
+fn replace_shortcodes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(':') {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + 1..];
+        let name_len = after.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '+' || c == '-')).unwrap_or(after.len());
+        match (after[name_len..].starts_with(':') && name_len > 0).then(|| emojis::get_by_shortcode(&after[..name_len])).flatten() {
+            Some(e) => {
+                out.push_str(e.as_str());
+                rest = &after[name_len + 1..];
+            }
+            None => {
+                out.push(':');
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod emoji_tests {
+    use super::*;
+
+    #[test]
+    fn names_become_emoji() {
+        assert_eq!(replace_shortcodes("hi :lemon: and :nope: 12:30 :+1:"), "hi 🍋 and :nope: 12:30 👍");
+        assert_eq!(emoji_matches("lemon", 4).first().map(|m| m.1), Some("🍋"));
+        assert!(emoji_matches("smi", 4).iter().all(|(code, _)| code.contains("smi")));
+    }
 }
 
 /// Sent messages of one message box, oldest first, and where the arrow keys are in them.
