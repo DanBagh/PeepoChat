@@ -51,6 +51,9 @@ fn fmt_time(d: Duration) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
+/// Chips stay short so a message line can hold one; hovering shows everything.
+const CHIP_MAX: f32 = 300.;
+
 fn chip(id: (&'static str, usize)) -> gpui_kit::Stateful<gpui_kit::Div> {
     div()
         .id(id)
@@ -59,7 +62,7 @@ fn chip(id: (&'static str, usize)) -> gpui_kit::Stateful<gpui_kit::Div> {
         .items_center()
         .gap(px(6.))
         .h(px(24.))
-        .max_w(px(460.))
+        .max_w(px(CHIP_MAX))
         .px(px(7.))
         .rounded(px(6.))
         .bg(c(pal().chip_bg))
@@ -92,32 +95,29 @@ pub fn render_link(url: &SharedString, id: usize, settings: &Settings) -> AnyEle
         let _ = open::that(&open_url);
     });
 
-    // Leading visual: thumbnail for images, else a coloured icon.
-    let thumb = match (&kind, preview.as_ref()) {
-        (LinkKind::Image, _) => Some(url.to_string()),
-        (_, Some(p)) if matches!(p.kind, LinkKind::Video | LinkKind::Audio) || p.site == "7TV" => p.thumbnail.clone(),
-        _ => None,
-    };
-    el = match &thumb {
-        Some(t) => el.child(crate::images::remote_image(t.clone(), crate::images::width_for(t, 16., 16. / 9.).min(30.), 16., 3.)),
-        None => el.child(icon(icon_name, 13., accent)),
+    // Leading visual: the picture itself for image links, else the site's favicon (its name shows on hover), else a kind icon.
+    let favicon = preview.as_ref().and_then(|p| p.icon.clone()).filter(|i| !crate::images::failed(i));
+    el = match (&kind, &favicon) {
+        (LinkKind::Image, _) => {
+            el.child(crate::images::remote_image(url.to_string(), crate::images::width_for(url, 16., 16. / 9.).min(30.), 16., 3.))
+        }
+        (_, Some(f)) => el.child(favicon_el(f, 14.)),
+        _ => el.child(icon(icon_name, 13., accent)),
     };
 
     match preview.as_ref() {
         Some(p) => {
-            el = el.child(
-                div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(c(pal().text_dim)).child(p.site.clone()),
-            );
+            if favicon.is_none() && kind != LinkKind::Image {
+                el = el.child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(c(pal().text_dim)).child(p.site.clone()));
+            }
             let title = p
                 .title
                 .clone()
                 .or_else(|| (kind != LinkKind::Page).then(|| file_name(url)))
                 .unwrap_or_else(|| short_path(url));
-            el = el.child(div().text_color(c(pal().text)).truncate().child(title));
-            if let Some(author) = &p.author {
-                el = el.child(div().flex_none().text_color(c(pal().muted)).max_w(px(120.)).truncate().child(author.clone()));
-            }
-            for fact in p.facts.iter().take(2) {
+            el = el.child(div().min_w_0().text_color(c(pal().text)).truncate().child(title));
+            // One short fact (LIVE, a length, a size) still fits; the author and the rest are in the hover card.
+            if let Some(fact) = p.facts.first() {
                 el = el.child(
                     div().flex_none().px(px(4.)).rounded(px(3.)).bg(c(0xFFFFFF0D)).text_size(px(11.)).text_color(c(pal().text_dim)).child(fact.clone()),
                 );
@@ -135,8 +135,8 @@ pub fn render_link(url: &SharedString, id: usize, settings: &Settings) -> AnyEle
         }
         None => {
             el = el
-                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(c(pal().text_dim)).child(host_of(url)))
-                .child(div().text_color(c(pal().link)).truncate().child(if kind == LinkKind::Page { short_path(url) } else { file_name(url) }));
+                .child(div().flex_none().max_w(px(120.)).truncate().font_weight(FontWeight::SEMIBOLD).text_color(c(pal().text_dim)).child(host_of(url)))
+                .child(div().min_w_0().text_color(c(pal().link)).truncate().child(if kind == LinkKind::Page { short_path(url) } else { file_name(url) }));
             let u = url.clone();
             let is_image = kind == LinkKind::Image;
             el = el.tooltip(move |_, cx| {
@@ -149,6 +149,16 @@ pub fn render_link(url: &SharedString, id: usize, settings: &Settings) -> AnyEle
         }
     }
     el.into_any_element()
+}
+
+/// A site icon; dark ones get a light tile so they show on the dark chip.
+pub fn favicon_el(url: &str, size: f32) -> gpui_kit::Div {
+    let img = crate::images::remote_image(url.to_string(), size, size, 2.);
+    if crate::images::is_dark(url) {
+        div().flex_none().p(px(1.)).rounded(px(3.)).bg(c(0xE8E8E8FF)).child(img)
+    } else {
+        div().flex_none().child(img)
+    }
 }
 
 fn short_path(url: &str) -> String {

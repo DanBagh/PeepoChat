@@ -271,7 +271,16 @@ impl Render for TooltipView {
                     let w = crate::images::width_for(thumb, h, if p.site == "7TV" { 1. } else { 344. / 194. }).min(344.);
                     col = col.child(div().w_full().flex().justify_center().child(crate::images::remote_image(thumb.clone(), w, h, 6.)));
                 }
-                col = col.child(div().text_color(c(pal().muted)).text_size(px(11.)).child(p.site.clone()));
+                col = col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_color(c(pal().muted))
+                        .text_size(px(11.))
+                        .when_some(p.icon.clone().filter(|i| !crate::images::failed(i)), |d, i| d.child(crate::ui::embed::favicon_el(&i, 12.)))
+                        .child(p.site.clone()),
+                );
                 if let Some(t) = &p.title {
                     col = col.child(div().font_weight(FontWeight::SEMIBOLD).line_clamp(3).child(t.clone()));
                 }

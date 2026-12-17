@@ -41,6 +41,8 @@ pub struct LinkPreview {
     /// Extra compact facts: duration, views, file size…
     pub facts: Vec<String>,
     pub theme_color: Option<Rgba>,
+    /// The site's own icon (favicon), shown in place of its name.
+    pub icon: Option<String>,
 }
 
 impl LinkPreview {
@@ -63,6 +65,7 @@ impl LinkPreview {
             thumbnail,
             facts: Vec::new(),
             theme_color: None,
+            icon: None,
         }
     }
 }
@@ -257,6 +260,28 @@ pub fn preview(url: &str) -> Option<Arc<LinkPreview>> {
 // ---------------------------------------------------------------------------
 
 async fn fetch(url: &str) -> anyhow::Result<LinkPreview> {
+    let mut p = fetch_any(url).await?;
+    if p.icon.is_none() {
+        p.icon = default_icon(url);
+    }
+    Ok(p)
+}
+
+/// The usual favicon address of the link's site. Twitter links live on x.com now.
+fn default_icon(url: &str) -> Option<String> {
+    let u = url::Url::parse(url).ok()?;
+    let host = u.host_str()?.to_ascii_lowercase();
+    let host = match host.trim_start_matches("www.").trim_start_matches("mobile.") {
+        "twitter.com" | "fxtwitter.com" | "vxtwitter.com" | "fixupx.com" => "x.com".to_string(),
+        "youtu.be" | "m.youtube.com" | "music.youtube.com" => "www.youtube.com".to_string(),
+        "clips.twitch.tv" | "m.twitch.tv" => "www.twitch.tv".to_string(),
+        "voca.ro" => "vocaroo.com".to_string(),
+        _ => host.clone(),
+    };
+    Some(format!("{}://{host}/favicon.ico", u.scheme()))
+}
+
+async fn fetch_any(url: &str) -> anyhow::Result<LinkPreview> {
     let parsed = url::Url::parse(url)?;
     if !matches!(parsed.scheme(), "http" | "https") {
         anyhow::bail!("unsupported scheme");
@@ -353,6 +378,7 @@ async fn fetch_youtube(url: &str, video_id: &str) -> anyhow::Result<LinkPreview>
         thumbnail: Some(format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")),
         facts: Vec::new(),
         theme_color: Some(crate::model::rgba_u32(0xFF0033FF)),
+        icon: None,
     };
     let key = crate::config::credentials().youtube_api_key;
     let api = async {
@@ -458,6 +484,7 @@ async fn fetch_tweet(url: &str, user: &str, id: &str) -> anyhow::Result<LinkPrev
         thumbnail,
         facts,
         theme_color: None,
+        icon: None,
     })
 }
 
@@ -497,6 +524,7 @@ async fn fetch_seventv_emote(url: &str, id: &str) -> anyhow::Result<LinkPreview>
         thumbnail: Some(format!("https://cdn.7tv.app/emote/{id}/4x.webp")),
         facts,
         theme_color: Some(crate::model::rgba_u32(0x29B6F6FF)),
+        icon: None,
     })
 }
 
@@ -533,6 +561,7 @@ async fn fetch_soundcloud(url: &str) -> anyhow::Result<LinkPreview> {
         thumbnail: v.get("thumbnail_url").and_then(Value::as_str).map(str::to_string),
         facts: Vec::new(),
         theme_color: Some(crate::model::rgba_u32(0xFF5500FF)),
+        icon: None,
     })
 }
 
@@ -628,6 +657,7 @@ async fn fetch_page(url: &str) -> anyhow::Result<LinkPreview> {
         thumbnail: meta.og_image.or(meta.twitter_image).map(resolve),
         facts: Vec::new(),
         theme_color: meta.theme_color.as_deref().and_then(parse_hex_color),
+        icon: meta.icon.map(resolve),
     })
 }
 
@@ -648,6 +678,8 @@ pub(crate) struct PageMeta {
     pub twitter_image: Option<String>,
     pub theme_color: Option<String>,
     pub author: Option<String>,
+    /// Best `<link rel="icon">` address, as written in the page.
+    pub icon: Option<String>,
 }
 
 /// Extract `<title>` and `<meta>` information from (possibly truncated) HTML.
@@ -709,6 +741,35 @@ pub(crate) fn extract_meta(html: &str) -> PageMeta {
             *slot = Some(content);
         }
     }
+
+    // <link rel="icon" …>: a PNG or SVG icon beats an .ico, which beats the big apple-touch-icon.
+    let mut best: Option<(u8, String)> = None;
+    let mut from = 0;
+    while let Some(i) = lower[from..].find("<link") {
+        let start = from + i + 5;
+        let Some(end) = find_tag_end(&html[start..]) else { break };
+        let attrs = parse_attrs(&html[start..start + end]);
+        from = start + end;
+        let get = |k: &str| attrs.iter().find(|(n, _)| n == k).map(|(_, v)| v.trim());
+        let (Some(rel), Some(href)) = (get("rel"), get("href")) else { continue };
+        let rel = rel.to_ascii_lowercase();
+        if href.is_empty() || href.starts_with("data:") || !rel.split_whitespace().any(|r| r == "icon" || r == "apple-touch-icon") {
+            continue;
+        }
+        let h = href.to_ascii_lowercase();
+        let kind = get("type").unwrap_or("").to_ascii_lowercase();
+        let rank = if rel.contains("apple") {
+            1
+        } else if kind.contains("png") || kind.contains("svg") || h.contains(".png") || h.contains(".svg") {
+            3
+        } else {
+            2
+        };
+        if best.as_ref().is_none_or(|(r, _)| rank > *r) {
+            best = Some((rank, href.to_string()));
+        }
+    }
+    meta.icon = best.map(|(_, h)| h);
     meta
 }
 
@@ -1019,5 +1080,16 @@ mod tests {
         let media = crate::rt::runtime().block_on(media_url("https://clyp.it/cywmbuxn")).unwrap();
         println!("clyp file: {}", &media[..60]);
         assert!(media.starts_with("https://audio.clyp.it/"));
+    }
+
+    #[test]
+    fn picks_a_page_icon() {
+        let m = extract_meta(
+            r#"<link rel="apple-touch-icon" href="/apple.png"><link rel="shortcut icon" href="/favicon.ico"><link rel="icon" type="image/png" href="/icon-32.png"><title>x</title>"#,
+        );
+        assert_eq!(m.icon.as_deref(), Some("/icon-32.png"));
+        let m = extract_meta(r#"<link rel="stylesheet" href="/a.css"><link rel="apple-touch-icon" href="/apple.png">"#);
+        assert_eq!(m.icon.as_deref(), Some("/apple.png"));
+        assert_eq!(default_icon("https://youtu.be/abc").as_deref(), Some("https://www.youtube.com/favicon.ico"));
     }
 }

@@ -129,6 +129,11 @@ pub fn elapsed() -> Duration {
     EPOCH.get_or_init(Instant::now).elapsed()
 }
 
+/// Whether loading `url` already failed (so a fallback can be drawn instead).
+pub fn failed(url: &str) -> bool {
+    matches!(store().lock().entries.get(url), Some(Entry::Failed))
+}
+
 /// Get a decoded image, starting a download on first request.
 pub fn get(url: &str) -> Option<Arc<Loaded>> {
     if url.is_empty() || url.starts_with("builtin:") {
@@ -199,6 +204,30 @@ async fn fetch_and_decode(url: &str) -> anyhow::Result<Loaded> {
 /// Colours across an image, left to right, as gradient stops: how image
 /// paints (7TV) are drawn on names, a colour per glyph. `None` until the
 /// image has loaded (it starts loading and the view is redrawn when it has).
+/// Whether a loaded image is a dark mark on a see-through background (like GitHub's black cat), which would vanish on a dark theme.
+pub fn is_dark(url: &str) -> bool {
+    static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(d) = cache.lock().get(url) {
+        return *d;
+    }
+    let Some(loaded) = get(url) else { return false };
+    let Some(bytes) = loaded.image.as_bytes(0) else { return false };
+    let (mut lum, mut a, mut clear) = (0f32, 0f32, 0usize);
+    for px in bytes.chunks_exact(4) {
+        let pa = px[3] as f32 / 255.;
+        if pa < 0.1 {
+            clear += 1;
+        }
+        // BGRA
+        lum += (0.0722 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.2126 * px[2] as f32) / 255. * pa;
+        a += pa;
+    }
+    let dark = a > 0.5 && lum / a < 0.25 && clear * 8 > bytes.len() / 4;
+    cache.lock().insert(url.to_string(), dark);
+    dark
+}
+
 pub fn colour_stops(url: &str) -> Option<Arc<Vec<(f32, gpui_kit::Rgba)>>> {
     static CACHE: OnceLock<Mutex<HashMap<String, Arc<Vec<(f32, gpui_kit::Rgba)>>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
@@ -245,6 +274,11 @@ fn sniff(bytes: &[u8]) -> Option<ImageFormat> {
         Some(ImageFormat::Jpeg)
     } else if bytes.starts_with(b"<svg") || bytes.starts_with(b"<?xml") {
         Some(ImageFormat::Svg)
+    } else if bytes.starts_with(&[0, 0, 1, 0]) {
+        // Favicons.
+        Some(ImageFormat::Ico)
+    } else if bytes.starts_with(b"BM") {
+        Some(ImageFormat::Bmp)
     } else {
         None
     }
