@@ -27,6 +27,7 @@ flate2 = "1"
 semver = "1"
 # `std::time::Instant` on desktop, a `performance.now()` clock in the browser.
 web-time = "1"
+emojis = "0.9.1"
 
 # Desktop: native windows, a tokio runtime and OS integrations.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
@@ -43,7 +44,6 @@ open = "5"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 tar = "0.4"
 self-replace = "1"
-emojis = "0.9.1"
 
 # Browser (wasm32-unknown-unknown): one canvas, single-threaded, so it builds on stable
 # and needs no cross-origin isolation. See web/README.md.
