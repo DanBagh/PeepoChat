@@ -66,9 +66,19 @@ pub async fn refresh(account: Account) -> anyhow::Result<Account> {
     }
 }
 
+/// One refresh at a time. Refresh tokens are single use (Twitch for apps
+/// without a secret, Kick always), so when several chats connected at once
+/// and each refreshed the same expired token, only the first worked; the
+/// rest were turned down and those chats asked to sign in again.
+static REFRESHING: std::sync::LazyLock<futures::lock::Mutex<()>> = std::sync::LazyLock::new(|| futures::lock::Mutex::new(()));
+
 /// Refresh if needed and store the result when the token changed. Never
 /// fails: on error the account is returned unchanged.
 pub async fn ensure_fresh(account: Account) -> Account {
+    let _one_at_a_time = REFRESHING.lock().await;
+    // The caller's copy may be older than a refresh that finished while it
+    // waited, so work from the account as it is stored now.
+    let account = crate::config::config().read().accounts.list.iter().find(|a| a.platform == account.platform && a.user_id == account.user_id).cloned().unwrap_or(account);
     let before = account.access_token.clone();
     match refresh(account.clone()).await {
         Ok(a) => {
@@ -212,6 +222,10 @@ async fn twitch_login(on_prompt: Box<dyn Fn(DeviceCodePrompt) + Send + Sync>) ->
 }
 
 async fn twitch_refresh(mut account: Account) -> anyhow::Result<Account> {
+    // Checked recently and good for a while yet: skip asking Twitch again, so chats opening together don't each wait for a check.
+    if account.expires_at.is_some_and(|e| e > now() + 600) {
+        return Ok(account);
+    }
     let resp = crate::rt::http()
         .get("https://id.twitch.tv/oauth2/validate")
         .header("Authorization", format!("OAuth {}", account.access_token))

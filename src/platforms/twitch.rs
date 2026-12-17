@@ -190,12 +190,13 @@ async fn run(
     let key = channel.key.clone();
     let mut attempt: u32 = 0;
     let mut force_anonymous = false;
+    let mut auth_retried = false;
     loop {
         if !emit_status(&tx, &key, ConnStatus::Connecting) {
             return;
         }
         let mut connected = false;
-        let end = session(&channel, &tx, &mut rx, &mut connected, &mut force_anonymous).await;
+        let end = session(&channel, &tx, &mut rx, &mut connected, &mut force_anonymous, &mut auth_retried).await;
         let reason = match end {
             Ok(SessionEnd::Stop) => return,
             Ok(SessionEnd::Reconnect(r)) => r,
@@ -233,6 +234,7 @@ async fn session(
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<Outgoing>,
     connected: &mut bool,
     force_anonymous: &mut bool,
+    auth_retried: &mut bool,
 ) -> anyhow::Result<SessionEnd> {
     let key = channel.key.clone();
     let login = channel.info.read().login.to_lowercase();
@@ -301,6 +303,8 @@ async fn session(
                             if let Some(c) = msg.tag("color") { me.color = Some(c.to_string()); }
                             if let Some(d) = msg.tag("display-name") { me.display_name = Some(d.to_string()); }
                             if msg.tags.contains_key("badges") { me.badges = msg.tag("badges").map(str::to_string); }
+                            // Signed in fine, so a later failure gets its own retry.
+                            if msg.command == "GLOBALUSERSTATE" { *auth_retried = false; }
                             if msg.command == "USERSTATE" {
                                 if let (Some(id), Some(acct)) = (msg.tag("id"), account.as_ref()) {
                                     if let Some(p) = pending.pop_front() {
@@ -313,6 +317,17 @@ async fn session(
                         "NOTICE" => {
                             let text = msg.trailing();
                             if text.contains("Login authentication failed") || text.contains("Improperly formatted auth") {
+                                // The token may have run out since it was last checked: check it again (refreshing it) and try once more before giving up on it.
+                                if !*auth_retried {
+                                    *auth_retried = true;
+                                    if let Some(acct) = account.as_ref() {
+                                        let mut cfg = crate::config::config().write();
+                                        if let Some(a) = cfg.accounts.list.iter_mut().find(|a| a.platform == Platform::Twitch && a.user_id == acct.user_id) {
+                                            a.expires_at = None;
+                                        }
+                                    }
+                                    return Ok(SessionEnd::Reconnect("Login authentication failed, checking the sign-in".into()));
+                                }
                                 *force_anonymous = true;
                                 emit_status(tx, &key, ConnStatus::Error("Twitch login failed — log in again. Reconnecting anonymously.".into()));
                                 return Ok(SessionEnd::Reconnect("Login authentication failed".into()));
