@@ -587,7 +587,11 @@ pub fn handle_message(channel: &ChannelState, msg: &IrcMessage, my_logins: &[Str
 
             remember_emotes(channel, &natives);
             let is_me = my_logins.iter().any(|m| m.eq_ignore_ascii_case(&author.login));
-            let tok = tokenize(&text, &natives, channel, Platform::Twitch, &author.id, my_logins);
+            let mut tok = tokenize(&text, &natives, channel, Platform::Twitch, &author.id, my_logins);
+            if msg.tag("bits").is_some() {
+                let room = msg.tag("source-room-id").or(msg.tag("room-id")).unwrap_or(&channel.key.id);
+                tok.segments = crate::emotes::cheer::apply(room, tok.segments);
+            }
             let msg = ChatMessage {
                 id: msg.tag("id").unwrap_or("").to_string(),
                 channel: key,

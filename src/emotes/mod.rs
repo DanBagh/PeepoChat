@@ -6,6 +6,7 @@
 
 pub mod badges;
 pub mod bttv;
+pub mod cheer;
 pub mod ffz;
 pub mod seventv;
 pub mod twitch;
@@ -266,8 +267,11 @@ pub async fn load_channel(channel: Arc<ChannelState>, tx: futures::channel::mpsc
             Platform::YouTube | Platform::TikTok => Ok(()),
         }
     };
-    let (a, b, c, d) = futures::join!(seventv_fut, bttv_fut, ffz_fut, badges_fut);
-    for (name, res) in [("7tv", a), ("bttv", b), ("ffz", c), ("badges/kick emotes", d)] {
+    let cheer_fut = async {
+        if platform == Platform::Twitch { cheer::load(&channel.key.id).await } else { Ok(()) }
+    };
+    let (a, b, c, d, e) = futures::join!(seventv_fut, bttv_fut, ffz_fut, badges_fut, cheer_fut);
+    for (name, res) in [("7tv", a), ("bttv", b), ("ffz", c), ("badges/kick emotes", d), ("cheermotes", e)] {
         if let Err(err) = res {
             log::warn!("failed to load {name} for {:?}: {err:#}", channel.key);
         }

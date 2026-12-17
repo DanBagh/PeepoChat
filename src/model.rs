@@ -365,6 +365,8 @@ pub enum Segment {
     },
     Mention(SharedString),
     Link(SharedString),
+    /// A Twitch cheer (`Cheer100`): its tier's image, then the amount in the tier's colour.
+    Cheer { emote: Arc<Emote>, bits: u32, color: Rgba },
 }
 
 #[derive(Clone, Debug, PartialEq)]

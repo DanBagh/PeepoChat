@@ -126,6 +126,16 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
             Segment::Link(url) => {
                 row = row.child(render_link(url, ix * 1000 + si, &ctx.settings));
             }
+            Segment::Cheer { emote, bits, color } => {
+                row = row.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.))
+                        .child(render_emote_stack(Some(emote), &[], emote_h, ("emote", ix * 1000 + si)))
+                        .child(div().font_weight(FontWeight::BOLD).text_color(*color).child(bits.to_string())),
+                );
+            }
         }
     }
     if deleted {
