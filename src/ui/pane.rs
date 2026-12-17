@@ -73,6 +73,8 @@ pub struct Pane {
     completion: Option<(String, Vec<String>, usize)>,
     /// Suggestions for the word being typed (`:emo` for emotes, `@na` for chatters).
     suggest: Option<Suggest>,
+    /// Messages sent from this box, for the up and down arrows.
+    history: History,
     /// Set by the workspace before each render.
     pub compact: bool,
     pub focused: bool,
@@ -154,6 +156,11 @@ impl Pane {
             InputEvent::PressEnter { .. } => this.submit(window, cx),
             InputEvent::Change => {
                 this.completion = None;
+                // A message brought back with the arrow keys isn't being typed, so it doesn't open suggestions.
+                if std::mem::take(&mut this.history.recalled) {
+                    this.suggest = None;
+                    return;
+                }
                 this.update_suggest(cx);
             }
             _ => {}
@@ -176,10 +183,13 @@ impl Pane {
                 return;
             }
             pane.update(cx, |this, cx| {
-                if this.suggest.is_none() || !gpui_kit::Focusable::focus_handle(this.composer.read(cx), cx).is_focused(window) {
+                if !gpui_kit::Focusable::focus_handle(this.composer.read(cx), cx).is_focused(window) {
                     return;
                 }
-                if this.suggest_key(&ev.keystroke.key, window, cx) {
+                let key = ev.keystroke.key.as_str();
+                let arrows_to_list = this.suggest.as_ref().is_some_and(|s| s.asked) || !matches!(key, "up" | "down");
+                let used = if this.suggest.is_some() && arrows_to_list { this.suggest_key(key, window, cx) } else { this.history_key(key, window, cx) };
+                if used {
                     cx.stop_propagation();
                 }
             });
@@ -189,6 +199,7 @@ impl Pane {
             composer,
             completion: None,
             suggest: None,
+            history: History::default(),
             compact: false,
             focused: false,
             closable: false,
@@ -544,6 +555,7 @@ impl Pane {
             return;
         }
         let Some(room) = self.room.clone() else { return };
+        self.history.push(text.clone());
         if !self.run_command(&text, window, cx) {
             room.update(cx, |room, cx| room.send(text, cx));
         }
@@ -705,7 +717,7 @@ impl Pane {
         let had = self.suggest.is_some();
         // With a `:` the list is asked for, so Enter picks from it; on a plain word Enter still sends unless you moved through the list.
         let enter_picks = word.starts_with(':') || word.starts_with('@');
-        self.suggest = (!items.is_empty()).then(|| Suggest { start, items, sel: 0, enter_picks });
+        self.suggest = (!items.is_empty()).then(|| Suggest { start, items, sel: 0, enter_picks, asked: enter_picks });
         if had || self.suggest.is_some() {
             cx.notify();
         }
@@ -727,6 +739,26 @@ impl Pane {
         });
         self.suggest = None;
         cx.notify();
+    }
+
+    /// Up and down walk through the messages sent from this box, like Chatterino. What you were typing comes back after the newest one; down from there keeps it in the history and clears the box. Returns true if the key was used.
+    fn history_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let current = self.composer.read(cx).value().to_string();
+        let Some(next) = (match key {
+            "up" => self.history.up(&current),
+            "down" => self.history.down(&current),
+            _ => None,
+        }) else {
+            return false;
+        };
+        if next != current {
+            self.history.recalled = true;
+            self.composer.update(cx, |input, cx| input.set_value(next, window, cx));
+        }
+        self.completion = None;
+        self.suggest = None;
+        cx.notify();
+        true
     }
 
     /// Arrow keys, Tab, Enter and Esc while suggestions are showing. Returns true if the key was used.
@@ -808,7 +840,7 @@ impl Pane {
                     .flex()
                     .flex_col()
                     .children(rows)
-                    .child(div().px(px(6.)).pt(px(3.)).text_size(px(10.5)).text_color(c(p.faint)).child(if sg.enter_picks { "↑↓ to choose · Tab or Enter to use · Esc to close" } else { "Tab to use · ↑↓ to choose · Esc to close" }))
+                    .child(div().px(px(6.)).pt(px(3.)).text_size(px(10.5)).text_color(c(p.faint)).child(if sg.enter_picks { "↑↓ to choose · Tab or Enter to use · Esc to close" } else { "Tab to use · Esc to close" }))
                     .into_any_element(),
             );
         }
@@ -1904,10 +1936,100 @@ struct Suggest {
     sel: usize,
     /// Whether Enter picks the selection (or sends the message).
     enter_picks: bool,
+    /// Opened by typing `:` or `@`. Lists that pop up on a plain word leave the arrow keys to the message history.
+    asked: bool,
 }
 
 enum SuggestItem {
     Emote(std::sync::Arc<crate::model::Emote>),
     /// A chatter's display name and name colour.
     User(SharedString, gpui_kit::Rgba),
+}
+
+/// Sent messages of one message box, oldest first, and where the arrow keys are in them.
+#[derive(Default)]
+struct History {
+    sent: Vec<String>,
+    /// The entry shown, or None while on your own draft.
+    at: Option<usize>,
+    /// What was in the box before going up.
+    draft: String,
+    /// The next change to the box came from here (see `Pane::new`).
+    recalled: bool,
+}
+
+impl History {
+    const MAX: usize = 100;
+
+    fn push(&mut self, text: String) {
+        self.at = None;
+        self.draft.clear();
+        if self.sent.last() != Some(&text) {
+            self.sent.push(text);
+            if self.sent.len() > Self::MAX {
+                self.sent.remove(0);
+            }
+        }
+    }
+
+    /// The text to show after pressing up, or None when there's nothing older.
+    fn up(&mut self, current: &str) -> Option<String> {
+        let ix = match self.at {
+            None if self.sent.is_empty() => return None,
+            None => {
+                self.draft = current.to_string();
+                self.sent.len() - 1
+            }
+            Some(0) => return Some(current.to_string()),
+            Some(i) => i - 1,
+        };
+        self.at = Some(ix);
+        Some(self.sent[ix].clone())
+    }
+
+    /// The text to show after pressing down, or None when there's nothing to do.
+    fn down(&mut self, current: &str) -> Option<String> {
+        match self.at {
+            Some(i) if i + 1 < self.sent.len() => {
+                self.at = Some(i + 1);
+                Some(self.sent[i + 1].clone())
+            }
+            Some(_) => {
+                self.at = None;
+                Some(std::mem::take(&mut self.draft))
+            }
+            // On the draft: keep it for later (up brings it back) and start over.
+            None if !current.trim().is_empty() => {
+                self.push(current.to_string());
+                Some(String::new())
+            }
+            None => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::History;
+
+    #[test]
+    fn walks_back_and_returns_to_the_draft() {
+        let mut h = History::default();
+        h.push("one".into());
+        h.push("two".into());
+        assert_eq!(h.up("typing").as_deref(), Some("two"));
+        assert_eq!(h.up("two").as_deref(), Some("one"));
+        assert_eq!(h.up("one").as_deref(), Some("one"));
+        assert_eq!(h.down("one").as_deref(), Some("two"));
+        assert_eq!(h.down("two").as_deref(), Some("typing"));
+        assert_eq!(h.down("typing").as_deref(), Some(""));
+        assert_eq!(h.up("").as_deref(), Some("typing"));
+    }
+
+    #[test]
+    fn empty_history_leaves_the_keys_alone() {
+        let mut h = History::default();
+        assert_eq!(h.up("x"), None);
+        assert_eq!(h.down(""), None);
+    }
 }
