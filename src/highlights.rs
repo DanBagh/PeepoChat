@@ -25,11 +25,13 @@ pub struct HighlightRule {
     /// Also counts as a mention (Mentions page, sidebar badge).
     pub mention: bool,
     pub enabled: bool,
+    /// Only in these chats (channel names); empty means every chat.
+    pub channels: Vec<String>,
 }
 
 impl Default for HighlightRule {
     fn default() -> Self {
-        Self { pattern: String::new(), user: false, regex: false, case_sensitive: false, color: Some(COLORS[1].into()), mention: false, enabled: true }
+        Self { pattern: String::new(), user: false, regex: false, case_sensitive: false, color: Some(COLORS[1].into()), mention: false, enabled: true, channels: Vec::new() }
     }
 }
 
@@ -42,9 +44,17 @@ pub struct Hit {
 
 struct Compiled {
     version: u64,
-    rules: Vec<(Regex, bool, Hit)>,
+    rules: Vec<Rule>,
     ignored_users: Vec<String>,
     ignored_phrases: Vec<String>,
+}
+
+struct Rule {
+    re: Regex,
+    user: bool,
+    hit: Hit,
+    /// Lower-case channel names; empty means every chat.
+    channels: Vec<String>,
 }
 
 static VERSION: AtomicU64 = AtomicU64::new(1);
@@ -86,7 +96,8 @@ fn with<R>(f: impl FnOnce(&Compiled) -> R) -> R {
         .iter()
         .filter_map(|r| {
             let color = r.color.as_deref().and_then(crate::ui::theme::hex::parse);
-            compile_rule(r).map(|re| (re, r.user, Hit { color, mention: r.mention }))
+            let channels = r.channels.iter().map(|c| c.trim().trim_start_matches('#').to_lowercase()).filter(|c| !c.is_empty()).collect();
+            compile_rule(r).map(|re| Rule { re, user: r.user, hit: Hit { color, mention: r.mention }, channels })
         })
         .collect();
     let compiled = Compiled {
@@ -109,11 +120,35 @@ pub fn is_valid(r: &HighlightRule) -> bool {
 pub fn check(msg: &ChatMessage) -> Option<Hit> {
     let a = msg.author.as_ref()?;
     with(|c| {
-        c.rules.iter().find_map(|(re, user, hit)| {
-            let m = if *user { re.is_match(&a.login) || re.is_match(&a.display_name) } else { re.is_match(&msg.plain_text) };
-            m.then_some(*hit)
+        // The chat's names, looked up only when a rule is limited to some chats.
+        let mut names: Option<Vec<String>> = None;
+        c.rules.iter().find_map(|r| {
+            if !r.channels.is_empty() {
+                let names = names.get_or_insert_with(|| channel_names(&msg.channel));
+                if !r.channels.iter().any(|ch| names.contains(ch)) {
+                    return None;
+                }
+            }
+            let m = if r.user { r.re.is_match(&a.login) || r.re.is_match(&a.display_name) } else { r.re.is_match(&msg.plain_text) };
+            m.then_some(r.hit)
         })
     })
+}
+
+/// A channel's login and display name, lower-case, from the saved chats.
+fn channel_names(key: &crate::model::ChannelKey) -> Vec<String> {
+    let cfg = crate::config::config().read();
+    cfg.rooms
+        .iter()
+        .flat_map(|r| r.channels.iter())
+        .find(|ch| ch.platform == key.platform && ch.id == key.id)
+        .map(|ch| vec![ch.login.trim_start_matches('@').to_lowercase(), ch.display_name.to_lowercase()])
+        .unwrap_or_default()
+}
+
+/// Turn a comma separated list of chats into channel names.
+pub fn split_channels(s: &str) -> Vec<String> {
+    s.split([',', ' ']).map(|c| c.trim().trim_start_matches(['#', '@']).to_string()).filter(|c| !c.is_empty()).collect()
 }
 
 /// Whether a message is from an ignored user or contains an ignored phrase.
@@ -173,6 +208,28 @@ mod tests {
         let re = compile_rule(&HighlightRule { user: true, ..rule("@xQc") }).unwrap();
         assert!(re.is_match("xqc"));
         assert!(!re.is_match("xqcfan"));
+    }
+
+    #[test]
+    fn rules_can_be_limited_to_some_chats() {
+        use crate::model::{Author, ChannelKey, ChatMessage, Platform};
+        let info = |id: &str, login: &str| serde_json::from_value::<crate::model::ChannelInfo>(serde_json::json!({"platform": "Twitch", "id": id, "login": login, "display_name": login, "avatar_url": null})).unwrap();
+        {
+            let mut cfg = crate::config::config().write();
+            cfg.rooms.push(crate::config::SavedRoom { name: "test".into(), channels: vec![info("901", "hlscopea"), info("902", "hlscopeb")], pinned: false, folder: None });
+            cfg.settings.highlights = vec![HighlightRule { mention: true, channels: split_channels("#HLScopeA"), ..rule("dan") }];
+        }
+        changed();
+        let msg = |id: &str| {
+            let mut m = ChatMessage::system(ChannelKey::new(Platform::Twitch, id), "");
+            m.author = Some(Author { platform: Platform::Twitch, id: "1".into(), login: "someone".into(), display_name: "someone".into(), color: None, badges: Vec::new(), paint: None });
+            m.plain_text = "hey dan".into();
+            m
+        };
+        assert!(check(&msg("901")).is_some_and(|h| h.mention));
+        assert!(check(&msg("902")).is_none());
+        crate::config::config().write().settings.highlights.clear();
+        changed();
     }
 
     #[test]

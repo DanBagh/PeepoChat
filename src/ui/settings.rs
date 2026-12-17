@@ -89,6 +89,8 @@ pub struct SettingsPanel {
     login_state: Option<(Platform, LoginState)>,
     /// One pattern box per highlight rule (rebuilt when rules are added or removed).
     hl_inputs: Vec<Entity<InputState>>,
+    /// One "only in these chats" box per highlight rule.
+    hl_channels: Vec<Entity<InputState>>,
     hl_subs: Vec<Subscription>,
     ignored_users: Entity<InputState>,
     ignored_phrases: Entity<InputState>,
@@ -144,6 +146,7 @@ impl SettingsPanel {
             editor: None,
             login_state: None,
             hl_inputs: Vec::new(),
+            hl_channels: Vec::new(),
             hl_subs: Vec::new(),
             ignored_users,
             ignored_phrases,
@@ -623,7 +626,7 @@ impl SettingsPanel {
     }
 
     fn page_mentions(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = cx;
+        let scoped = config::config().read().settings.highlights.iter().filter(|r| r.mention && !r.channels.is_empty()).count();
         div()
             .flex()
             .flex_col()
@@ -642,6 +645,33 @@ impl SettingsPanel {
                     .child(Input::new(&self.mention_words)),
             )
             .child(note("Your account names count automatically, but only on their own platform: your Twitch name isn't a mention in a Kick chat. Each account can have its own extra words on the Accounts page."))
+            .child(
+                card()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(div().text_size(px(13.)).child("Words for some chats only"))
+                            .child(div().text_size(px(12.)).text_color(c(pal().muted)).child(match scoped {
+                                0 => "A word like \"dan\" can count as a mention only in the chats you pick. These are highlights with Mention on and a list of chats.".to_string(),
+                                1 => "1 highlight counts as a mention in only some chats.".to_string(),
+                                n => format!("{n} highlights count as mentions in only some chats."),
+                            })),
+                    )
+                    .child(div().flex_none().child(button("mention-scoped-add", "Add one", false).on_click(cx.listener(|this, _, _, cx| {
+                        config::config().write().settings.highlights.push(crate::highlights::HighlightRule { mention: true, color: None, ..Default::default() });
+                        config::save();
+                        crate::highlights::changed();
+                        this.hl_inputs.clear();
+                        this.set_page(Page::Highlights, cx);
+                    })))),
+            )
     }
 
     /// Change highlight rule `ix` and apply it everywhere.
@@ -660,6 +690,20 @@ impl SettingsPanel {
         let rules = config::config().read().settings.highlights.clone();
         if self.hl_inputs.len() != rules.len() {
             self.hl_subs.clear();
+            self.hl_channels = rules
+                .iter()
+                .enumerate()
+                .map(|(ix, r)| {
+                    let input = cx.new(|cx| InputState::new(window, cx).placeholder("Every chat (or list some: xqc, forsen)").default_value(r.channels.join(", ")));
+                    self.hl_subs.push(cx.subscribe(&input, move |_, input, ev: &InputEvent, cx| {
+                        if matches!(ev, InputEvent::Change) {
+                            let v = crate::highlights::split_channels(&input.read(cx).value());
+                            Self::edit_rule(ix, |r| r.channels = v, cx);
+                        }
+                    }));
+                    input
+                })
+                .collect();
             self.hl_inputs = rules
                 .iter()
                 .enumerate()
@@ -698,7 +742,7 @@ impl SettingsPanel {
         };
         let mut list = div().flex().flex_col().gap_2();
         for (ix, r) in rules.iter().enumerate() {
-            let Some(input) = self.hl_inputs.get(ix) else { continue };
+            let (Some(input), Some(channels)) = (self.hl_inputs.get(ix), self.hl_channels.get(ix)) else { continue };
             let valid = crate::highlights::is_valid(r);
             let mut colors = div().flex().items_center().gap_1();
             let swatch = |id: usize, color: Option<&'static str>, current: &Option<String>| {
@@ -756,6 +800,14 @@ impl SettingsPanel {
                             .child(chip(("hl-mention", ix), "Mention", "at-sign", r.mention, "Also count as a mention: the Mentions page and the sidebar badge").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.mention = !r.mention, cx)))
                             .child(div().flex_1())
                             .child(colors),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_none().text_size(px(12.)).text_color(c(p.muted)).child("Only in"))
+                            .child(div().flex_1().min_w_0().child(Input::new(channels))),
                     )
                     .when(!valid, |d| d.child(div().text_size(px(11.5)).text_color(c(p.danger)).child("This isn't a valid regular expression, so it's skipped."))),
             );
