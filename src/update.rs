@@ -100,7 +100,8 @@ pub async fn check() -> anyhow::Result<State> {
         .max_by(|a, b| a.0.cmp(&b.0));
     let mine = semver::Version::parse(current()).unwrap_or_else(|_| semver::Version::new(0, 0, 0));
     let next = match newest {
-        Some((v, r)) if v > mine => State::Available(Release {
+        // By version order alone: a test build (`0.1.0-preview.1+dev.12`) is the release it came after.
+        Some((v, r)) if v.cmp_precedence(&mine).is_gt() => State::Available(Release {
             version: v.to_string(),
             preview: r.prerelease,
             page: r.html_url,
@@ -241,6 +242,17 @@ struct GhAsset {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_builds_count_as_the_release_before_them() {
+        let v = |s: &str| semver::Version::parse(s).unwrap();
+        let test_build = v("0.1.0-preview.1+dev.12");
+        // Not offered the release it was built after...
+        assert!(!v("0.1.0-preview.1").cmp_precedence(&test_build).is_gt());
+        // ...but offered the next one.
+        assert!(v("0.1.0-preview.2").cmp_precedence(&test_build).is_gt());
+        assert!(v("0.1.0").cmp_precedence(&test_build).is_gt());
+    }
 
     #[test]
     fn finds_the_binary_in_a_zip() {
