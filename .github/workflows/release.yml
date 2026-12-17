@@ -56,6 +56,9 @@ jobs:
             asset: peepochat-linux-x86_64.tar.gz
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Test builds are named after the last release tag, so they need the tags.
+          fetch-depth: 0
 
       - name: Version from the tag
         shell: bash
@@ -63,7 +66,12 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "PEEPOCHAT_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
           else
-            echo "PEEPOCHAT_VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)-dev.${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
+            # A test build counts as the release it was built after (`+dev.N` doesn't change the version's order),
+            # so the updater offers it the next release and never the one it already has.
+            last=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
+            base=${last#v}
+            [[ -n "$base" ]] || base=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+            echo "PEEPOCHAT_VERSION=${base}+dev.${GITHUB_RUN_NUMBER}" >> "$GITHUB_ENV"
           fi
 
       - uses: dtolnay/rust-toolchain@stable
