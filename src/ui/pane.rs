@@ -105,6 +105,8 @@ pub struct Pane {
     pick_search: Entity<InputState>,
     /// Room on the left for the sidebar button over the message box.
     pub gutter: f32,
+    /// The same on the right, when the sidebar is on the right.
+    pub gutter_right: f32,
     /// Ctrl+F search in this chat.
     search: Option<ChatSearch>,
     _subs: Vec<Subscription>,
@@ -218,6 +220,7 @@ impl Pane {
             autoscroll_task: None,
             pick_search,
             gutter: 0.,
+            gutter_right: 0.,
             search: None,
             _subs: vec![sub, pick_sub, keys_sub],
         };
@@ -1587,7 +1590,7 @@ impl Pane {
                 .child(icon("chevrons-up-down", 11., p.muted))
         });
 
-        let mut col = div().flex().flex_none().flex_col().gap_1p5().px_2().pl(px(8. + self.gutter)).py_2().bg(c(p.bg)).border_t_1().border_color(c(p.border_soft));
+        let mut col = div().flex().flex_none().flex_col().gap_1p5().px_2().pl(px(8. + self.gutter)).pr(px(8. + self.gutter_right)).py_2().bg(c(p.bg)).border_t_1().border_color(c(p.border_soft));
         if let Some(r) = reply {
             let who = r.author.as_ref().map(|a| a.display_name.to_string()).unwrap_or_default();
             let cross_platform = send.is_some_and(|pl| pl != r.channel.platform);

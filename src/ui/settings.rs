@@ -602,6 +602,15 @@ impl SettingsPanel {
             .gap_3()
             .child(page_title("Appearance", "Pick a theme, or make your own in the editor."))
             .child(rows)
+            .child(Self::choice(
+                "sidebar-side",
+                "Sidebar position",
+                "Which edge of the window your chats run along",
+                config::SidebarSide::ALL.iter().map(|s| (*s, s.label())).collect(),
+                config::config().read().settings.sidebar_side,
+                |s, v| s.sidebar_side = v,
+                cx,
+            ))
             .child(
                 div()
                     .flex()

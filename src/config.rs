@@ -77,6 +77,8 @@ pub struct Settings {
     pub max_messages: usize,
     pub emote_scale: f32,
     pub sidebar_expanded: bool,
+    /// Which edge of the window the sidebar runs along.
+    pub sidebar_side: SidebarSide,
     /// Name of the active theme (built-in or a file in the themes folder).
     pub theme: String,
     /// Only list rooms that are live (pinned rooms always show).
@@ -105,6 +107,34 @@ pub struct Settings {
     pub ignored_phrases: Vec<String>,
     /// Offer preview releases as updates, not only stable ones.
     pub preview_updates: bool,
+}
+
+/// Which edge of the window the sidebar runs along.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SidebarSide {
+    #[default]
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl SidebarSide {
+    pub const ALL: [SidebarSide; 4] = [SidebarSide::Left, SidebarSide::Right, SidebarSide::Top, SidebarSide::Bottom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SidebarSide::Left => "Left",
+            SidebarSide::Right => "Right",
+            SidebarSide::Top => "Top",
+            SidebarSide::Bottom => "Bottom",
+        }
+    }
+
+    /// Top and bottom bars run across the window.
+    pub fn horizontal(self) -> bool {
+        matches!(self, SidebarSide::Top | SidebarSide::Bottom)
+    }
 }
 
 /// How the sidebar orders chats.
@@ -150,6 +180,7 @@ impl Default for Settings {
             max_messages: 1000,
             emote_scale: 1.0,
             sidebar_expanded: true,
+            sidebar_side: SidebarSide::Left,
             theme: crate::ui::theme::SYSTEM_THEME.to_string(),
             live_only: false,
             sort: RoomSort::Custom,
