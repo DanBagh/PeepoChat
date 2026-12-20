@@ -1,6 +1,6 @@
 //! Updates from GitHub Releases.
 //!
-//! The app asks GitHub for its releases shortly after starting and then once an hour. A release tagged `vX.Y.Z` is a stable release; one tagged `vX.Y.Z-preview.N` is a preview, offered only to people who opted into previews (or who run a preview build). When a newer one exists, the title bar shows an update button; installing downloads the archive for this platform, puts its executable in place of the running one, and the next start runs the new version. Nothing restarts without being asked.
+//! The app asks GitHub for its releases shortly after starting and then once an hour. A release tagged `vX.Y.Z` is a stable release; one tagged `vX.Y.Z-preview.N` is a preview, offered only to people who opted into previews (or who run a preview build). When a newer one exists, the title bar shows an update button; installing downloads the archive for this platform, puts its executable (on macOS, the whole app) in place of the running one, and the next start runs the new version. Nothing restarts without being asked.
 //!
 //! GitHub can't push to clients, and an hourly request per running app is far below its limit of 60 an hour for each address, so a poll is enough here.
 
@@ -164,8 +164,14 @@ pub fn install() {
 
 /// Start the installed version and quit this one.
 pub fn restart(cx: &mut gpui_kit::App) {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = std::process::Command::new(exe).spawn();
+    #[cfg(target_os = "macos")]
+    let started = mac::INSTALLED.get().is_some_and(|app| std::process::Command::new("/usr/bin/open").arg("-n").arg(app).spawn().is_ok());
+    #[cfg(not(target_os = "macos"))]
+    let started = false;
+    if !started {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).spawn();
+        }
     }
     crate::config::save();
     cx.quit();
@@ -177,6 +183,13 @@ fn binary_name() -> &'static str {
 }
 
 fn replace_with(archive: &[u8]) -> anyhow::Result<()> {
+    // On macOS the whole app is swapped, so its signature and Info.plist match the new executable.
+    #[cfg(target_os = "macos")]
+    if mac::bundle().is_some() {
+        let app = mac::replace_bundle(archive)?;
+        let _ = mac::INSTALLED.set(app);
+        return Ok(());
+    }
     let binary = extract(archive)?;
     let dir = std::env::temp_dir().join("peepochat-update");
     std::fs::create_dir_all(&dir)?;
@@ -276,5 +289,107 @@ mod tests {
         let pre4 = semver::Version::parse("0.2.0-preview.10").unwrap();
         assert!(pre < rel);
         assert!(pre < pre4);
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::{CStr, OsStr, c_char, c_void};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+    use std::sync::OnceLock;
+
+    use anyhow::Context;
+
+    /// Where the new version was put, to start it from there.
+    pub static INSTALLED: OnceLock<PathBuf> = OnceLock::new();
+
+    const MOVE_IT: &str = "macOS is running PeepoChat from a read-only copy because it hasn't been moved since it was downloaded. Move PeepoChat to your Applications folder, open it from there, and update again";
+
+    type CFTypeRef = *const c_void;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFURLCreateFromFileSystemRepresentation(alloc: CFTypeRef, buf: *const u8, len: isize, is_dir: u8) -> CFTypeRef;
+        fn CFURLGetFileSystemRepresentation(url: CFTypeRef, resolve: u8, buf: *mut u8, max: isize) -> u8;
+        fn CFRelease(cf: CFTypeRef);
+    }
+
+    unsafe extern "C" {
+        fn dlopen(path: *const c_char, mode: i32) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+
+    /// The `.app` this executable runs from.
+    pub fn bundle() -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf)
+    }
+
+    /// Where a translocated app really is (macOS runs a downloaded app from a read-only copy until it is moved).
+    fn original_path(path: &Path) -> Option<PathBuf> {
+        // SecTranslocateCreateOriginalPathForURL isn't in the public headers, so it is looked up at run time.
+        unsafe {
+            let security = dlopen(c"/System/Library/Frameworks/Security.framework/Security".as_ptr(), 1);
+            if security.is_null() {
+                return None;
+            }
+            let f = dlsym(security, c"SecTranslocateCreateOriginalPathForURL".as_ptr());
+            if f.is_null() {
+                return None;
+            }
+            let f: extern "C" fn(CFTypeRef, *mut CFTypeRef) -> CFTypeRef = std::mem::transmute(f);
+            let bytes = path.as_os_str().as_bytes();
+            let url = CFURLCreateFromFileSystemRepresentation(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize, 1);
+            if url.is_null() {
+                return None;
+            }
+            let original = f(url, std::ptr::null_mut());
+            CFRelease(url);
+            if original.is_null() {
+                return None;
+            }
+            let mut buf = vec![0u8; 4096];
+            let ok = CFURLGetFileSystemRepresentation(original, 1, buf.as_mut_ptr(), buf.len() as isize);
+            CFRelease(original);
+            if ok == 0 {
+                return None;
+            }
+            let path = PathBuf::from(OsStr::from_bytes(CStr::from_ptr(buf.as_ptr() as *const c_char).to_bytes()));
+            path.exists().then_some(path)
+        }
+    }
+
+    /// Put the `PeepoChat.app` from the archive where the running app is. Returns where it went.
+    pub fn replace_bundle(archive: &[u8]) -> anyhow::Result<PathBuf> {
+        let mut app = bundle().context("PeepoChat isn't running from an app")?;
+        if app.to_string_lossy().contains("/AppTranslocation/") {
+            app = original_path(&app).context(MOVE_IT)?;
+        }
+        let folder = app.parent().context("the app has no folder")?;
+        // Unpacked next to the app, so it can be moved into place on the same disk.
+        let work = folder.join(format!(".peepochat-update-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&work);
+        if let Err(e) = std::fs::create_dir_all(&work) {
+            anyhow::bail!("PeepoChat can't write to {} ({e}). Move PeepoChat to your Applications folder and update again", folder.display());
+        }
+        let result = (|| {
+            let zip = work.join("update.zip");
+            std::fs::write(&zip, archive)?;
+            let unpacked = std::process::Command::new("/usr/bin/ditto").arg("-x").arg("-k").arg(&zip).arg(&work).status()?;
+            anyhow::ensure!(unpacked.success(), "couldn't unpack the update");
+            let new = work.join("PeepoChat.app");
+            anyhow::ensure!(new.join("Contents/MacOS/peepochat").is_file(), "the update has no PeepoChat.app in it");
+            let old = work.join("old.app");
+            std::fs::rename(&app, &old).with_context(|| format!("couldn't move {} aside", app.display()))?;
+            if let Err(e) = std::fs::rename(&new, &app) {
+                let _ = std::fs::rename(&old, &app);
+                return Err(anyhow::Error::from(e).context("couldn't put the new version in place"));
+            }
+            anyhow::Ok(())
+        })();
+        // The running copy keeps working after its files are removed.
+        let _ = std::fs::remove_dir_all(&work);
+        result.map(|()| app)
     }
 }
