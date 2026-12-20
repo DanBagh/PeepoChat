@@ -33,12 +33,29 @@ impl Clock {
 static SYSTEM: AtomicU8 = AtomicU8::new(0);
 
 /// Look up the system's 12/24-hour choice in the background; times use 24-hour until it's known.
+#[cfg(not(target_family = "wasm"))]
 pub fn detect() {
     std::thread::spawn(|| {
         let twelve = system_uses_12h();
         SYSTEM.store(if twelve { 1 } else { 2 }, Ordering::Relaxed);
         crate::rt::request_redraw();
     });
+}
+
+/// The browser knows its 12/24-hour habit straight away.
+#[cfg(target_family = "wasm")]
+pub fn detect() {
+    SYSTEM.store(if system_uses_12h() { 1 } else { 2 }, Ordering::Relaxed);
+}
+
+/// The hour style the browser's locale uses (`h12` for 2:05 PM). It only says when asked to show the hour.
+#[cfg(target_family = "wasm")]
+fn system_uses_12h() -> bool {
+    let options = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&options, &"hour".into(), &"numeric".into());
+    let resolved = js_sys::Intl::DateTimeFormat::new(&js_sys::Array::new(), &options).resolved_options();
+    let cycle = js_sys::Reflect::get(&resolved, &"hourCycle".into()).ok().and_then(|v| v.as_string());
+    matches!(cycle.as_deref(), Some("h12" | "h11"))
 }
 
 /// Whether times are written 12-hour right now.
@@ -115,7 +132,7 @@ fn system_uses_12h() -> bool {
     locale_uses_12h(&read("AppleLocale").unwrap_or_else(locale_from_env))
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_family = "wasm")))]
 fn system_uses_12h() -> bool {
     locale_uses_12h(&locale_from_env())
 }
@@ -132,6 +149,7 @@ fn format_uses_12h(format: &str) -> bool {
 }
 
 /// Regions where clocks are usually 12-hour, for when the system doesn't say.
+#[allow(dead_code)]
 fn locale_uses_12h(locale: &str) -> bool {
     let locale = locale.split(['.', '@']).next().unwrap_or("");
     let mut parts = locale.split(['_', '-']);
