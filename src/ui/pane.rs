@@ -954,6 +954,8 @@ impl Pane {
         let mut thumb: Option<String> = None;
         let mut started: Option<chrono::DateTime<chrono::Utc>> = None;
         let mut total: u64 = 0;
+        // One row per channel for the header's card, plus a line for any that isn't connected.
+        let mut chan_rows: Vec<TipRow> = Vec::new();
         for (ci, ch) in room.channels.iter().enumerate() {
             let info = ch.info();
             let status = room.status.get(&ch.key).cloned().unwrap_or(ConnStatus::Connecting);
@@ -975,17 +977,14 @@ impl Pane {
             if let Some(t) = info.live.as_ref().and_then(|l| l.started_at) {
                 started = Some(started.map_or(t, |s: chrono::DateTime<chrono::Utc>| s.min(t)));
             }
-            let mut tip = RichTip::titled(Some(TipIcon::Platform(info.platform)), format!("{} on {}", info.display_name, info.platform.label())).image(info.thumbnail_url()).row(TipRow::new(Some(TipIcon::Dot(dot)), status_text));
-            match &info.live {
-                Some(lv) => {
-                    tip = tip.row(TipRow::new(Some(TipIcon::Icon("radio", p.live)), "Live").value(lv.viewers.map(|v| format!("{} watching", compact_number(v))).unwrap_or_default()));
-                    if let Some(up) = lv.uptime() {
-                        tip = tip.row(TipRow::new(Some(TipIcon::Icon("clock", p.muted)), "Live for").value(up));
-                    }
-                }
-                None => tip = tip.row(TipRow::new(Some(TipIcon::Icon("radio", p.faint)), "Offline").muted()),
+            let row = TipRow::new(Some(TipIcon::Platform(info.platform)), info.display_name.clone());
+            chan_rows.push(match &info.live {
+                Some(lv) => row.value(lv.viewers.map(compact_number).unwrap_or_else(|| "live".into())),
+                None => row.value("offline").muted(),
+            });
+            if !matches!(status, ConnStatus::Connected) {
+                chan_rows.push(TipRow::new(Some(TipIcon::Dot(dot)), status_text).muted());
             }
-            let tip = tip.hint("Click to open the stream · right-click for the player and more");
             let url = info.url();
             glyphs = glyphs.child(
                 div()
@@ -995,7 +994,6 @@ impl Pane {
                     .rounded(px(4.))
                     .cursor_pointer()
                     .hover(|s| s.bg(c(p.hover)))
-                    .tooltip(move |_, cx| TooltipView::build(TooltipContent::Rich(tip.clone()), cx))
                     .on_click(move |_, _, _| {
                         let _ = open::that(&url);
                     })
@@ -1020,16 +1018,34 @@ impl Pane {
         let category = room.channels.iter().find_map(|c| c.info.read().live.as_ref().and_then(|lv| lv.category.clone()));
         let name = room.name.clone();
 
-        let live_badge = live.then(|| {
-            // Same shape however many channels are live: the total, then one row per channel.
-            let heading = if split.len() > 1 { format!("{} watching in total", compact_number(total)) } else { format!("{} watching", compact_number(total)) };
-            let mut tip = RichTip::titled(Some(TipIcon::Icon("users", p.live_text)), heading).image(thumb.clone());
-            for (pl, name, viewers) in &split {
-                tip = tip.row(TipRow::new(Some(TipIcon::Platform(*pl)), name.clone()).value(viewers.map(compact_number).unwrap_or_else(|| "live".into())));
+        // Everything about the chat in one card, shown wherever the header is hovered.
+        let card = {
+            let heading = match (live, split.len() > 1) {
+                (true, true) => format!("{name} · {} watching in total", compact_number(total)),
+                (true, false) if total > 0 => format!("{name} · {} watching", compact_number(total)),
+                _ => name.to_string(),
+            };
+            let mut tip = RichTip::titled(None, heading).image(if live { thumb.clone() } else { None });
+            if let Some(t) = &title {
+                tip = tip.row(TipRow::new(Some(TipIcon::Icon("type", p.muted)), t.clone()));
+            }
+            if let Some(cat) = &category {
+                tip = tip.row(TipRow::new(Some(TipIcon::Icon("gamepad-2", p.muted)), cat.clone()));
+            }
+            if !live && title.is_some() {
+                tip = tip.row(TipRow::new(Some(TipIcon::Icon("clock", p.faint)), "Title of the last stream").muted());
+            }
+            for r in chan_rows {
+                tip = tip.row(r);
             }
             if let Some(up) = started.and_then(|t| crate::model::LiveInfo { started_at: Some(t), ..Default::default() }.uptime()) {
                 tip = tip.row(TipRow::new(Some(TipIcon::Icon("clock", p.muted)), "Live for").value(up).muted());
             }
+            let hint = if self.multi { "Click a platform icon to open its stream · drag the name to another split · right-click for more" } else { "Click a platform icon to open its stream · right-click for more" };
+            tip.hint(hint)
+        };
+
+        let live_badge = live.then(|| {
             // The red box holds only LIVE; the viewer count sits beside it.
             div()
                 .id("live-badge")
@@ -1038,7 +1054,6 @@ impl Pane {
                 .items_center()
                 .h(px(20.))
                 .gap_2()
-                .tooltip(move |_, cx| TooltipView::build(TooltipContent::Rich(tip.clone()), cx))
                 .child(
                     div()
                         .flex()
@@ -1089,7 +1104,17 @@ impl Pane {
                     cx.notify();
                 }),
             )
-            .child(
+            .child({
+                let info = div()
+                    .id("header-info")
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .items_center()
+                    .gap_2()
+                    .tooltip(move |_, cx| TooltipView::build(TooltipContent::Rich(card.clone()), cx));
+                info.child(
                 div()
                     .id("pane-title")
                     .cursor_grab()
@@ -1097,7 +1122,6 @@ impl Pane {
                         let drag = DraggedRoom { ix, name: name.clone(), avatar: room.primary().and_then(|c| c.info().avatar_url) };
                         d.on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
                     })
-                    .when(self.multi, |d| d.tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Drag to move this chat to another split".into()), cx)))
                     .flex_none()
                     .max_w(px(if compact { 120. } else { 200. }))
                     .truncate()
@@ -1116,17 +1140,9 @@ impl Pane {
                     .truncate()
                     .text_size(px(l.ui_font_size - 1.5))
                     .text_color(c(if live { p.text_dim } else { p.faint }))
-                    .when_some(title.clone(), |d, t| {
-                        let mut tip = RichTip::titled(None, t.clone());
-                        if let Some(cat) = &category {
-                            tip = tip.row(TipRow::new(Some(TipIcon::Icon("gamepad-2", p.muted)), cat.clone()));
-                        }
-                        if !live {
-                            tip = tip.row(TipRow::new(Some(TipIcon::Icon("clock", p.faint)), "Title of the last stream").muted());
-                        }
-                        d.tooltip(move |_, cx| TooltipView::build(TooltipContent::Rich(tip.clone()), cx)).child(t)
-                    }),
+                    .when_some(title.clone(), |d, t| d.child(t)),
             )
+            })
             .when(self.closable, |d| {
                 d.child(
                     icon_button("close-pane", "x", 14.)
