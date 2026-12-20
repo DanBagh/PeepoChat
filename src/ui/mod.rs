@@ -1625,8 +1625,13 @@ impl Workspace {
         // Like Chatterino: a live room shows its stream preview, then each channel.
         let tooltip = {
             let infos: Vec<crate::model::ChannelInfo> = room.channels.iter().map(|c| c.info.read().clone()).collect();
-            let heading = if live && viewers > 0 { format!("{name} · {} watching", compact_number(viewers)) } else { name.to_string() };
-            let mut tip = widgets::RichTip::titled(None, heading).image(infos.iter().find_map(|i| i.thumbnail_url()));
+            // Offline, the card is just one line per channel: the name already says who it is.
+            let mut tip = if live {
+                let heading = if viewers > 0 { format!("{name} · {} watching", compact_number(viewers)) } else { name.to_string() };
+                widgets::RichTip::titled(None, heading).image(infos.iter().find_map(|i| i.thumbnail_url()))
+            } else {
+                widgets::RichTip::default()
+            };
             if let Some(title) = infos.iter().find_map(|i| i.live.as_ref().map(|l| l.title.clone())).filter(|t| !t.is_empty()) {
                 tip = tip.row(widgets::TipRow::new(None, title));
             }
@@ -1642,7 +1647,7 @@ impl Workspace {
                     None => row.value("offline").muted(),
                 });
             }
-            tip.hint("Drag to reorder or onto a chat to open side by side · right-click for more")
+            if live { tip.hint("Drag to reorder or split · right-click for more") } else { tip }
         };
 
         let dragging_room = cx.has_active_drag() && !RESIZING.load(std::sync::atomic::Ordering::Relaxed);
