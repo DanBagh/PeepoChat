@@ -268,7 +268,9 @@ impl Render for TooltipView {
                     .child(div().text_color(c(pal().muted)).max_w(px(w)).truncate().child(caption.clone()))
             }
             TooltipContent::Link(p) => {
-                let mut col = panel.flex().flex_col().gap_1().w(px(360.));
+                // Full width only when there's a picture or a description to fill it; a bare title and address keep the card small.
+                let roomy = p.thumbnail.is_some() || p.description.is_some();
+                let mut col = panel.flex().flex_col().gap_1().when(roomy, |d| d.w(px(360.))).when(!roomy, |d| d.min_w(px(140.)).max_w(px(360.)));
                 if let Some(thumb) = &p.thumbnail {
                     // Emotes keep their own shape at a smaller size; page images fill the card width.
                     let h = if p.site == "7TV" { 112. } else { 194. };
