@@ -776,6 +776,33 @@ async fn ivr_user(param: &str, value: &str) -> anyhow::Result<Option<serde_json:
     })
 }
 
+/// Live status straight from Twitch, as `{"stream": ...}` in ivr.fi's shape (ivr.fi can keep reporting a stream for hours after it ends).
+/// `None` if Twitch couldn't be asked or doesn't know the user.
+async fn gql_stream(login: &str) -> Option<serde_json::Value> {
+    let query = format!("{{user(login:{}){{stream{{type createdAt viewersCount title game{{displayName}}}}}}}}", serde_json::Value::from(login));
+    let resp = crate::rt::http()
+        .post("https://gql.twitch.tv/gql")
+        .header("Client-Id", "kimne78kx3ncx6brgo4mv6wki5h1ko")
+        .json(&serde_json::json!({ "query": query }))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let v: serde_json::Value = resp.json().await.ok()?;
+    let user = v.pointer("/data/user").filter(|u| u.is_object())?;
+    Some(serde_json::json!({ "stream": user.get("stream").cloned().unwrap_or_default() }))
+}
+
+/// Live status, from Twitch if it answers, else from ivr.fi.
+async fn live_status(login: &str, ivr: &serde_json::Value) -> Option<LiveInfo> {
+    match gql_stream(login).await {
+        Some(v) => live_from_ivr(&v),
+        None => live_from_ivr(ivr),
+    }
+}
+
 pub async fn lookup(query: &str) -> anyhow::Result<ChannelInfo> {
     let login = parse_login(query)?;
     let user = ivr_user("login", &login)
@@ -788,6 +815,7 @@ pub async fn lookup(query: &str) -> anyhow::Result<ChannelInfo> {
     }
     let login = if s("login").is_empty() { login } else { s("login") };
     let display = if s("displayName").is_empty() { login.clone() } else { s("displayName") };
+    let live = live_status(&login, &user).await;
     Ok(ChannelInfo {
         platform: Platform::Twitch,
         id,
@@ -796,7 +824,7 @@ pub async fn lookup(query: &str) -> anyhow::Result<ChannelInfo> {
         avatar_url: Some(s("logo")).filter(|l| !l.is_empty()),
         kick_chatroom_id: None,
         kick_channel_id: None,
-        live: live_from_ivr(&user),
+        live,
         last_title: user.pointer("/lastBroadcast/title").and_then(|v| v.as_str()).map(str::to_string).filter(|t| !t.is_empty()),
     })
 }
@@ -895,7 +923,10 @@ pub async fn refresh_live(info: &ChannelInfo) -> anyhow::Result<Option<LiveInfo>
         Some(u) => Some(u),
         None => ivr_user("login", &info.login).await?,
     };
-    Ok(user.as_ref().and_then(live_from_ivr))
+    match user {
+        Some(u) => Ok(live_status(&info.login, &u).await),
+        None => Ok(None),
+    }
 }
 
 #[cfg(test)]
