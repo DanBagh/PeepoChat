@@ -862,7 +862,7 @@ impl Workspace {
     // Channel search
     // -----------------------------------------------------------------------
 
-    fn open_search(&mut self, at: gpui_kit::Point<gpui_kit::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_search(&mut self, at: gpui_kit::Point<gpui_kit::Pixels>, anchor: gpui_kit::Anchor, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find a channel…"));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => {
@@ -878,7 +878,7 @@ impl Workspace {
         });
         input.update(cx, |i, cx| i.focus_handle(cx).focus(window, cx));
         self.search = Some((input, sub));
-        self.menu = Some((SideMenu::Search, at, gpui_kit::Anchor::TopLeft));
+        self.menu = Some((SideMenu::Search, at, anchor));
         cx.notify();
     }
 
@@ -1278,12 +1278,24 @@ impl Workspace {
         let p = pal();
         let open = config::config().read().settings.sidebar_expanded;
         let progress = if full > 0. { (shown / full).clamp(0., 1.) } else { 0. };
-        div()
-            .id("sidebar-handle")
-            .absolute()
-            // Same height and bottom inset as the message box beside it.
-            .left(px(shown + 6.))
-            .bottom(px(5.))
+        let edge = side();
+        // The arrow points the way the sidebar goes: toward its edge to hide it, away to show it.
+        let pi = std::f32::consts::PI;
+        let turn = match edge {
+            config::SidebarSide::Left => pi * (1. - progress),
+            config::SidebarSide::Right => pi * progress,
+            config::SidebarSide::Top => pi / 2. + pi * (1. - progress),
+            config::SidebarSide::Bottom => -pi / 2. + pi * (1. - progress),
+        };
+        // Beside the message box at the bottom corner nearest the sidebar, at the same height.
+        let handle = div().id("sidebar-handle").absolute();
+        let handle = match edge {
+            config::SidebarSide::Left => handle.left(px(shown + 6.)).bottom(px(5.)),
+            config::SidebarSide::Right => handle.right(px(shown + 6.)).bottom(px(5.)),
+            config::SidebarSide::Top => handle.left(px(6.)).bottom(px(5.)),
+            config::SidebarSide::Bottom => handle.left(px(6.)).bottom(px(shown + 5.)),
+        };
+        handle
             .w(px(SIDEBAR_BUTTON_W))
             .h(px(SIDEBAR_BUTTON))
             .flex()
@@ -1308,7 +1320,7 @@ impl Workspace {
                     .path("icons/chevrons-left.svg")
                     .size(px(14.))
                     .text_color(c(p.text_dim))
-                    .with_transformation(gpui_kit::Transformation::rotate(gpui_kit::radians(std::f32::consts::PI * (1. - progress)))),
+                    .with_transformation(gpui_kit::Transformation::rotate(gpui_kit::radians(turn))),
             )
             .into_any_element()
     }
@@ -1480,20 +1492,31 @@ impl Workspace {
         };
 
         let dragging_room = cx.has_active_drag() && !RESIZING.load(std::sync::atomic::Ordering::Relaxed);
+        let edge = side();
         div()
             .id(("room", ix))
             .relative()
             .flex()
+            .flex_none()
             .justify_center()
-            .w(px(width - 8.))
-            .py(px(4.))
+            .items_center()
+            .when(!edge.horizontal(), |d| d.w(px(width - 8.)).py(px(4.)))
+            .when(edge.horizontal(), |d| d.h(px(width - 8.)).px(px(4.)))
             .rounded(px(l.radius))
             .cursor_pointer()
             .when(active, |d| d.bg(c(p.elevated_2)))
             .when(!active && (shown_in_pane || menu_open), |d| d.bg(c(p.elevated)))
             .when(!active, |d| d.hover(|s| s.bg(c(p.hover))))
-            // Bar on the left edge marks the chat in the focused split.
-            .when(active, |d| d.child(div().absolute().left(px(-4.)).top(px(10.)).bottom(px(10.)).w(px(3.)).rounded_r(px(2.)).bg(c(p.accent))))
+            // A bar on the sidebar's outer edge marks the chat in the focused split.
+            .when(active, |d| {
+                let bar = div().absolute().bg(c(p.accent));
+                d.child(match edge {
+                    config::SidebarSide::Left => bar.left(px(-4.)).top(px(10.)).bottom(px(10.)).w(px(3.)).rounded_r(px(2.)),
+                    config::SidebarSide::Right => bar.right(px(-4.)).top(px(10.)).bottom(px(10.)).w(px(3.)).rounded_l(px(2.)),
+                    config::SidebarSide::Top => bar.top(px(-4.)).left(px(10.)).right(px(10.)).h(px(3.)).rounded_b(px(2.)),
+                    config::SidebarSide::Bottom => bar.bottom(px(-4.)).left(px(10.)).right(px(10.)).h(px(3.)).rounded_t(px(2.)),
+                })
+            })
             .tooltip(move |_, cx| TooltipView::build(TooltipContent::Rich(tooltip.clone()), cx))
             .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, window, cx| {
                 if ev.modifiers().control {
@@ -1505,8 +1528,9 @@ impl Workspace {
             .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.show_room_in_split(ix, window, cx)))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, _, cx| {
-                    this.open_menu(SideMenu::Room(ix), gpui_kit::point(px(width + 6.), ev.position.y - px(8.)), gpui_kit::Anchor::TopLeft, cx)
+                cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, window, cx| {
+                    let (at, anchor) = menu_spot(ev.position, false, window);
+                    this.open_menu(SideMenu::Room(ix), at, anchor, cx)
                 }),
             )
             .on_drag(
@@ -1567,13 +1591,16 @@ impl Workspace {
                 .children(rows.into_iter().map(|row| div().flex().justify_center().gap(px(gap)).children(row)))
                 .into_any_element()
         };
+        let across = side().horizontal();
         let tile = div()
             .id(SharedString::from(format!("folder-{}", folder.id)))
             .relative()
             .flex()
+            .flex_none()
             .justify_center()
-            .w(px(width - 8.))
-            .py(px(4.))
+            .items_center()
+            .when(!across, |d| d.w(px(width - 8.)).py(px(4.)))
+            .when(across, |d| d.h(px(width - 8.)).px(px(4.)))
             .rounded(px(l.radius))
             .cursor_pointer()
             .hover(|s| s.bg(c(p.hover)))
@@ -1581,9 +1608,10 @@ impl Workspace {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_folder(&fid, cx)))
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, _, cx| {
+                cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, window, cx| {
                     let ix = config::config().read().folders.iter().position(|f| f.id == fid2).unwrap_or(0);
-                    this.open_menu(SideMenu::Folder(ix), gpui_kit::point(px(width + 6.), ev.position.y - px(8.)), gpui_kit::Anchor::TopLeft, cx)
+                    let (at, anchor) = menu_spot(ev.position, false, window);
+                    this.open_menu(SideMenu::Folder(ix), at, anchor, cx)
                 }),
             )
             .child(
@@ -1612,7 +1640,17 @@ impl Workspace {
             .on_drag(DraggedFolder { id: folder.id.clone(), name: folder.name.clone(), count: members.len() }, |d, _, _, cx| cx.new(|_| d.clone()))
             .when(dragging_room, |d| d.child(drop_zones(DropTarget::Folder(folder.id.clone()), cx)));
 
-        let mut col = div().flex().flex_col().items_center().gap(px(2.)).w(px(width - 6.)).rounded(px(l.radius + 2.)).when(folder.expanded, |d| d.bg(c(p.elevated)).pb(px(2.))).child(tile);
+        // An open folder lists its chats after its tile, down a side bar or across a top or bottom one.
+        let mut col = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(2.))
+            .rounded(px(l.radius + 2.))
+            .when(!across, |d| d.flex_col().w(px(width - 6.)).when(folder.expanded, |d| d.pb(px(2.))))
+            .when(across, |d| d.h(px(width - 6.)).when(folder.expanded, |d| d.pr(px(2.))))
+            .when(folder.expanded, |d| d.bg(c(p.elevated)))
+            .child(tile);
         if folder.expanded {
             for ix in members {
                 col = col.child(self.render_room_item(*ix, focused_room, visible, cx));
@@ -1633,7 +1671,10 @@ impl Workspace {
         let visible: Vec<Entity<Room>> = self.panes.iter().filter_map(|(pn, _)| pn.read(cx).room.clone()).collect();
         let focused_room = self.panes.get(self.focused).and_then(|(pn, _)| pn.read(cx).room.clone());
 
-        let mut items = div().id("rooms").flex().flex_col().items_center().gap(px(4.)).py_1().flex_1().overflow_y_scroll();
+        let edge = side();
+        let across = edge.horizontal();
+        let mut items = div().id("rooms").flex().items_center().gap(px(4.)).flex_1();
+        items = if across { items.min_w_0().px_1().overflow_x_scroll() } else { items.flex_col().min_h_0().py_1().overflow_y_scroll() };
         for entry in self.sidebar_entries(cx) {
             items = items.child(match entry {
                 Entry::Room(ix) => self.render_room_item(ix, focused_room.as_ref(), &visible, cx),
@@ -1678,26 +1719,28 @@ impl Workspace {
                     cx,
                 )
             })
-            .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, _, cx| {
-                this.open_menu(SideMenu::Filter, gpui_kit::point(px(width + 6.), ev.position().y - px(10.)), gpui_kit::Anchor::TopLeft, cx)
+            .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, window, cx| {
+                let (at, anchor) = menu_spot(ev.position(), false, window);
+                this.open_menu(SideMenu::Filter, at, anchor, cx)
             }));
         let search_btn = icon_button("chat-search", "search", 15.)
             .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Find a channel (Ctrl+K)".into()), cx))
             .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, window, cx| {
-                this.open_search(gpui_kit::point(px(width + 6.), ev.position().y - px(10.)), window, cx)
+                let (at, anchor) = menu_spot(ev.position(), false, window);
+                this.open_search(at, anchor, window, cx)
             }));
 
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(width))
-            .h_full()
-            .bg(c(p.panel))
-            .border_r_1()
-            .border_color(c(p.border_soft))
-            .children(self.render_layouts(cx))
-            .child(div().flex().justify_center().gap(px(2.)).pt_1().child(search_btn).child(filter_btn))
+        let tools = div().flex().justify_center().items_center().gap(px(2.));
+        let tools = if across { tools.flex_col().px_1() } else { tools.pt_1() };
+        let bar = div().flex().flex_none().bg(c(p.panel)).border_color(c(p.border_soft));
+        let bar = match edge {
+            config::SidebarSide::Left => bar.flex_col().w(px(width)).h_full().border_r_1(),
+            config::SidebarSide::Right => bar.flex_col().w(px(width)).h_full().border_l_1(),
+            config::SidebarSide::Top => bar.h(px(width)).w_full().items_center().border_b_1(),
+            config::SidebarSide::Bottom => bar.h(px(width)).w_full().items_center().border_t_1(),
+        };
+        bar.children(self.render_layouts(cx))
+            .child(tools.child(search_btn).child(filter_btn))
             .child(items)
             .child(self.render_mentions_button(cx))
             .child(self.render_account(cx))
@@ -1710,12 +1753,15 @@ impl Workspace {
         let l = lay();
         let unread = crate::mentions::unread();
         let open = self.mentions_page.is_some();
+        let across = side().horizontal();
         div()
             .flex()
+            .flex_none()
             .justify_center()
-            .pt(px(6.))
-            .border_t_1()
+            .items_center()
             .border_color(c(p.border_soft))
+            .when(!across, |d| d.pt(px(6.)).border_t_1())
+            .when(across, |d| d.h_full().pl(px(6.)).border_l_1())
             .child(
                 div()
                     .id("mentions-btn")
@@ -1766,7 +1812,6 @@ impl Workspace {
     fn render_account(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let l = lay();
-        let width = l.sidebar_compact_width;
         let accounts = config::config().read().accounts.all();
         let active: Vec<&config::Account> = Platform::ALL.iter().filter_map(|pl| accounts.iter().find(|a| a.platform == *pl && config::is_active(a))).collect();
         let size = 30.;
@@ -1804,12 +1849,15 @@ impl Workspace {
             }
         };
         let open = matches!(self.menu, Some((SideMenu::Account, ..)));
+        let across = side().horizontal();
         div()
             .flex()
+            .flex_none()
             .justify_center()
-            .py(px(6.))
-            .border_t_1()
+            .items_center()
             .border_color(c(p.border_soft))
+            .when(!across, |d| d.py(px(6.)).border_t_1())
+            .when(across, |d| d.h_full().px(px(6.)).border_l_1())
             .child(
                 div()
                     .id("account")
@@ -1820,8 +1868,9 @@ impl Workspace {
                     .when(open, |d| d.bg(c(p.elevated_2)))
                     .hover(|s| s.bg(c(p.hover)))
                     .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(tip.clone()), cx))
-                    .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, _, cx| {
-                        this.open_menu(SideMenu::Account, gpui_kit::point(px(width + 6.), ev.position().y + px(14.)), gpui_kit::Anchor::BottomLeft, cx)
+                    .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, window, cx| {
+                        let (at, anchor) = menu_spot(ev.position(), true, window);
+                        this.open_menu(SideMenu::Account, at, anchor, cx)
                     }))
                     .child(inner)
                     // One small logo per platform signed in to.
@@ -2323,7 +2372,9 @@ impl Workspace {
             return None;
         }
         let (current, _) = self.current_layout(cx);
-        let mut col = div().flex().flex_col().items_center().gap(px(2.)).py_1().border_b_1().border_color(c(p.border_soft));
+        let across = side().horizontal();
+        let mut col = div().flex().flex_none().items_center().gap(px(2.)).border_color(c(p.border_soft));
+        col = if across { col.h_full().px_1().border_r_1() } else { col.flex_col().py_1().border_b_1() };
         for (i, layout) in layouts.iter().enumerate() {
             let active = layout.rooms == current;
             let tip: SharedString = format!("{}\n{} chats side by side\n\nRight-click to rename or delete", layout.name, layout.rooms.len()).into();
@@ -2332,8 +2383,9 @@ impl Workspace {
                     .id(("layout", i))
                     .flex()
                     .justify_center()
-                    .w(px(width - 12.))
-                    .py(px(5.))
+                    .items_center()
+                    .when(!across, |d| d.w(px(width - 12.)).py(px(5.)))
+                    .when(across, |d| d.h(px(width - 12.)).px(px(5.)))
                     .rounded(px(l.radius))
                     .cursor_pointer()
                     .when(active, |d| d.bg(c(p.elevated_2)))
@@ -2342,8 +2394,9 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| this.restore_layout(i, window, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, _, cx| {
-                            this.open_menu(SideMenu::Layout(i), gpui_kit::point(px(width + 6.), ev.position.y - px(8.)), gpui_kit::Anchor::TopLeft, cx)
+                        cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, window, cx| {
+                            let (at, anchor) = menu_spot(ev.position, false, window);
+                            this.open_menu(SideMenu::Layout(i), at, anchor, cx)
                         }),
                     )
                     .child(icon("columns-3", 16., if active { p.accent } else { p.muted })),
@@ -2408,7 +2461,8 @@ impl Render for Workspace {
         let sidebar_w = self.animate_sidebar(target, window);
         let n = self.panes.len().max(1);
         let total_weight: f32 = self.panes.iter().map(|(pn, _)| pn.read(cx).weight).sum::<f32>().max(0.01);
-        let row_w = width - sidebar_w - 5.0 * (n as f32 - 1.0);
+        let edge = side();
+        let row_w = width - if edge.horizontal() { 0. } else { sidebar_w } - 5.0 * (n as f32 - 1.0);
 
         // Hand each pane its layout props before it renders.
         let choices: Vec<(usize, String, bool, Vec<crate::model::Platform>)> = self
@@ -2434,10 +2488,14 @@ impl Render for Workspace {
                 pn.closable = n > 1;
                 pn.multi = n > 1;
                 pn.choices = choices;
-                // The first split's message box leaves room for the sidebar button.
-                let gutter = if i == 0 { SIDEBAR_BUTTON_W + 6. } else { 0. };
-                let changed = changed || pn.gutter != gutter;
+                // The message box nearest the sidebar button leaves room for it: the last split's when the sidebar is on the right.
+                let button = SIDEBAR_BUTTON_W + 6.;
+                let right = edge == config::SidebarSide::Right;
+                let gutter = if i == 0 && !right { button } else { 0. };
+                let gutter_right = if i + 1 == n && right { button } else { 0. };
+                let changed = changed || pn.gutter != gutter || pn.gutter_right != gutter_right;
                 pn.gutter = gutter;
+                pn.gutter_right = gutter_right;
                 if changed {
                     cx.notify();
                 }
@@ -2446,13 +2504,13 @@ impl Render for Workspace {
 
         let titlebar = self.render_titlebar(cx);
         let sidebar = (sidebar_w > 0.5).then(|| {
-            div()
-                .flex_none()
-                .h_full()
-                .w(px(sidebar_w))
-                .overflow_hidden()
-                .child(gpui_kit::AnyView::from(self.sidebar.clone()).cached(gpui_kit::StyleRefinement::default().h_full().w(px(full_sidebar))))
-                .into_any_element()
+            let slot = div().flex_none().overflow_hidden();
+            let (slot, style) = if edge.horizontal() {
+                (slot.w_full().h(px(sidebar_w)), gpui_kit::StyleRefinement::default().w_full().h(px(full_sidebar)))
+            } else {
+                (slot.h_full().w(px(sidebar_w)), gpui_kit::StyleRefinement::default().h_full().w(px(full_sidebar)))
+            };
+            slot.child(gpui_kit::AnyView::from(self.sidebar.clone()).cached(style)).into_any_element()
         });
         let handle = self.render_sidebar_handle(sidebar_w, full_sidebar, cx);
         self.sync_popup(window, cx);
@@ -2598,8 +2656,10 @@ impl Render for Workspace {
                 }
                 if ev.keystroke.key == "k" && (m.control || m.platform) {
                     cx.stop_propagation();
-                    let x = if config::config().read().settings.sidebar_expanded { lay().sidebar_compact_width + 6. } else { 12. };
-                    this.open_search(gpui_kit::point(px(x), px(lay().titlebar_height + 8.)), window, cx);
+                    // Beside the start of the sidebar, or the top left corner while it's hidden.
+                    let corner = gpui_kit::point(px(12.), px(lay().titlebar_height + 8.));
+                    let (at, anchor) = if config::config().read().settings.sidebar_expanded { menu_spot(corner + gpui_kit::point(px(8.), px(8.)), false, window) } else { (corner, gpui_kit::Anchor::TopLeft) };
+                    this.open_search(at, anchor, window, cx);
                 }
             }))
             .capture_any_mouse_up(cx.listener(|this, _, _, cx| {
@@ -2609,7 +2669,15 @@ impl Render for Workspace {
                 }
             }))
             .child(titlebar)
-            .child(div().relative().flex().flex_1().min_h_0().children(sidebar).child(main).child(handle));
+            .child({
+                // The sidebar goes first on the left and top, last on the right and bottom.
+                let body = div().relative().flex().flex_1().min_h_0().when(edge.horizontal(), |d| d.flex_col());
+                let body = match edge {
+                    config::SidebarSide::Left | config::SidebarSide::Top => body.children(sidebar).child(main),
+                    config::SidebarSide::Right | config::SidebarSide::Bottom => body.child(main).children(sidebar),
+                };
+                body.child(handle)
+            });
 
         root.children(popup::layer(window))
     }
@@ -2698,35 +2766,63 @@ impl Render for DraggedFolder {
 
 /// Invisible drop areas over a sidebar chat or folder while a chat is dragged:
 /// the top and bottom edges reorder, the middle groups into a folder.
+/// Which edge the sidebar is on.
+fn side() -> config::SidebarSide {
+    config::config().read().settings.sidebar_side
+}
+
+/// Where a sidebar menu opens: just past the sidebar, beside what was clicked at `pos`. `end` is for the account button at the far end, whose menu opens back toward the chats.
+fn menu_spot(pos: gpui_kit::Point<gpui_kit::Pixels>, end: bool, window: &Window) -> (gpui_kit::Point<gpui_kit::Pixels>, gpui_kit::Anchor) {
+    use gpui_kit::Anchor;
+    let l = lay();
+    let past = px(l.sidebar_compact_width + 6.);
+    let view = window.viewport_size();
+    let along = |v: gpui_kit::Pixels| if end { v + px(14.) } else { v - px(8.) };
+    match side() {
+        config::SidebarSide::Left => (gpui_kit::point(past, along(pos.y)), if end { Anchor::BottomLeft } else { Anchor::TopLeft }),
+        config::SidebarSide::Right => (gpui_kit::point(view.width - past, along(pos.y)), if end { Anchor::BottomRight } else { Anchor::TopRight }),
+        config::SidebarSide::Top => (gpui_kit::point(along(pos.x), px(l.titlebar_height) + past), if end { Anchor::TopRight } else { Anchor::TopLeft }),
+        config::SidebarSide::Bottom => (gpui_kit::point(along(pos.x), view.height - past), if end { Anchor::BottomRight } else { Anchor::BottomLeft }),
+    }
+}
+
 fn drop_zones(target: DropTarget, cx: &mut Context<Workspace>) -> impl IntoElement {
     let p = pal();
+    let across = side().horizontal();
     let zone = |pos: DropPos, cx: &mut Context<Workspace>| {
         let target = target.clone();
         div()
             .id(SharedString::from(format!("drop-{target:?}-{pos:?}")))
-            .w_full()
+            .when(!across, |d| d.w_full())
+            .when(across, |d| d.h_full())
             .when(pos == DropPos::Into, |d| d.flex_1())
-            .when(pos != DropPos::Into, |d| d.h(gpui_kit::relative(0.28)))
-            .drag_over::<DraggedRoom>(move |s, _, _, _| match pos {
-                DropPos::Before => s.border_t_2().border_color(c(p.accent)),
-                DropPos::After => s.border_b_2().border_color(c(p.accent)),
-                DropPos::Into => s.bg(c(p.accent_soft)).rounded(px(8.)),
+            .when(pos != DropPos::Into && !across, |d| d.h(gpui_kit::relative(0.28)))
+            .when(pos != DropPos::Into && across, |d| d.w(gpui_kit::relative(0.28)))
+            // Before and after are above and below in a column, left and right in a row.
+            .drag_over::<DraggedRoom>(move |s, _, _, _| match (pos, across) {
+                (DropPos::Before, false) => s.border_t_2().border_color(c(p.accent)),
+                (DropPos::After, false) => s.border_b_2().border_color(c(p.accent)),
+                (DropPos::Before, true) => s.border_l_2().border_color(c(p.accent)),
+                (DropPos::After, true) => s.border_r_2().border_color(c(p.accent)),
+                (DropPos::Into, _) => s.bg(c(p.accent_soft)).rounded(px(8.)),
             })
             .on_drop({
                 let target = target.clone();
                 cx.listener(move |this, d: &DraggedRoom, _, cx| this.move_room(d.ix, target.clone(), pos, cx))
             })
             // A dragged folder only goes before or after: the middle shows as "before".
-            .drag_over::<DraggedFolder>(move |s, _, _, _| match pos {
-                DropPos::After => s.border_b_2().border_color(c(p.accent)),
-                _ => s.border_t_2().border_color(c(p.accent)),
+            .drag_over::<DraggedFolder>(move |s, _, _, _| match (pos, across) {
+                (DropPos::After, false) => s.border_b_2().border_color(c(p.accent)),
+                (_, false) => s.border_t_2().border_color(c(p.accent)),
+                (DropPos::After, true) => s.border_r_2().border_color(c(p.accent)),
+                (_, true) => s.border_l_2().border_color(c(p.accent)),
             })
             .on_drop({
                 let target = target.clone();
                 cx.listener(move |this, d: &DraggedFolder, _, cx| this.move_folder(&d.id, target.clone(), pos, cx))
             })
     };
-    div().absolute().inset_0().flex().flex_col().child(zone(DropPos::Before, cx)).child(zone(DropPos::Into, cx)).child(zone(DropPos::After, cx))
+    div().absolute().inset_0().flex().when(!across, |d| d.flex_col()).child(zone(DropPos::Before, cx)).child(zone(DropPos::Into, cx)).child(zone(DropPos::After, cx))
 }
 
 /// A chat's avatar, or its first letter when there is none.
