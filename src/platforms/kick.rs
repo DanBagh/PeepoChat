@@ -414,7 +414,8 @@ pub fn chat_message(channel: &ChannelState, data: &Value, my_logins: &[String]) 
     Some(ChatMessage {
         id: as_string(data.get("id")).unwrap_or_default(),
         channel: channel.key.clone(),
-        received_at: Local::now(),
+        // When Kick says it was sent, so times survive lag.
+        received_at: as_string(data.get("created_at")).and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok()).map(|t| t.with_timezone(&Local)).unwrap_or_else(Local::now),
         author: Some(author),
         segments: tok.segments,
         kind: MessageKind::Chat,
