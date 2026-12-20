@@ -191,12 +191,6 @@ impl Default for Layout {
     }
 }
 
-// Layout holds an Option<String>, so it can't be Copy; keep the hot path cheap.
-impl Layout {
-    pub fn timestamp_format(&self) -> &str {
-        self.timestamp_format.as_deref().unwrap_or("%H:%M")
-    }
-}
 
 pub(crate) mod hex {
     use super::*;

@@ -8,6 +8,7 @@ mod assets;
 mod audio;
 mod auth;
 mod channel;
+mod clock;
 mod config;
 #[cfg(target_family = "wasm")]
 #[path = "web/crash.rs"]
@@ -86,6 +87,7 @@ fn run(app: gpui_kit::Application) {
         web_fonts(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         ui::theme::init();
+        clock::detect();
         ui::theme::sync_kit(cx);
         images::init(cx.svg_renderer());
 

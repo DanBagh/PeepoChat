@@ -148,7 +148,7 @@ impl MentionsPage {
     fn render_row(m: &Mention, ix: usize, fresh: bool, ctx: Option<RowCtx>, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let today = chrono::Local::now().date_naive() == m.at.date_naive();
-        let when = if today { m.at.format("%H:%M").to_string() } else { m.at.format("%b %-d, %H:%M").to_string() };
+        let when = if today { crate::clock::time(&m.at) } else { crate::clock::day_and_time(&m.at) };
         let jump = m.clone();
         let body = match (&m.message, ctx) {
             (Some(msg), Some(ctx)) => render_message(msg, ix, &ctx),
