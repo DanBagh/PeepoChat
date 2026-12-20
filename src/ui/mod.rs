@@ -1187,7 +1187,19 @@ impl Workspace {
                     }),
             )
             .child(
-                div().flex().items_center().gap_1().pr_1().children(self.render_update_button(cx)).child(
+                div().flex().items_center().gap_1().pr_1().children(self.render_update_button(cx)).children(side().horizontal().then(|| {
+                    let open = config::config().read().settings.sidebar_expanded;
+                    let name = match (side(), open) {
+                        (config::SidebarSide::Top, true) => "panel-top-close",
+                        (config::SidebarSide::Top, false) => "panel-top-open",
+                        (_, true) => "panel-bottom-close",
+                        (_, false) => "panel-bottom-open",
+                    };
+                    icon_button("tb-sidebar", name, 15.)
+                        .on_mouse_down(MouseButton::Left, stop)
+                        .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(if open { "Hide your chats bar".into() } else { "Show your chats bar".into() }), cx))
+                        .on_click(cx.listener(|_, _, _, cx| toggle_sidebar(cx)))
+                })).child(
                     icon_button("tb-split", "columns-2", 15.)
                         .on_mouse_down(MouseButton::Left, stop)
                         .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Add a split (several chats side by side)".into()), cx))
@@ -1279,21 +1291,23 @@ impl Workspace {
         let open = config::config().read().settings.sidebar_expanded;
         let progress = if full > 0. { (shown / full).clamp(0., 1.) } else { 0. };
         let edge = side();
+        // A bar along the top or bottom is shown and hidden from the title bar instead.
+        if edge.horizontal() {
+            return div().into_any_element();
+        }
         // The arrow points the way the sidebar goes: toward its edge to hide it, away to show it.
         let pi = std::f32::consts::PI;
         let turn = match edge {
             config::SidebarSide::Left => pi * (1. - progress),
             config::SidebarSide::Right => pi * progress,
-            config::SidebarSide::Top => pi / 2. + pi * (1. - progress),
-            config::SidebarSide::Bottom => -pi / 2. + pi * (1. - progress),
+            _ => pi * (1. - progress),
         };
         // Beside the message box at the bottom corner nearest the sidebar, at the same height.
         let handle = div().id("sidebar-handle").absolute();
         let handle = match edge {
             config::SidebarSide::Left => handle.left(px(shown + 6.)).bottom(px(5.)),
             config::SidebarSide::Right => handle.right(px(shown + 6.)).bottom(px(5.)),
-            config::SidebarSide::Top => handle.left(px(6.)).bottom(px(5.)),
-            config::SidebarSide::Bottom => handle.left(px(6.)).bottom(px(shown + 5.)),
+            _ => handle.left(px(shown + 6.)).bottom(px(5.)),
         };
         handle
             .w(px(SIDEBAR_BUTTON_W))
@@ -1307,14 +1321,7 @@ impl Workspace {
             .hover(|s| s.opacity(1.).bg(c(p.elevated_2)))
             .occlude()
             .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(if open { "Hide sidebar".into() } else { "Show sidebar".into() }), cx))
-            .on_click(cx.listener(|_, _, _, cx| {
-                {
-                    let mut cfg = config::config().write();
-                    cfg.settings.sidebar_expanded = !cfg.settings.sidebar_expanded;
-                }
-                config::save();
-                cx.notify();
-            }))
+            .on_click(cx.listener(|_, _, _, cx| toggle_sidebar(cx)))
             .child(
                 gpui_kit::svg()
                     .path("icons/chevrons-left.svg")
@@ -1766,7 +1773,7 @@ impl Workspace {
             .items_center()
             .border_color(c(p.border_soft))
             .when(!across, |d| d.pt(px(6.)).border_t_1())
-            .when(across, |d| d.h_full().pl(px(6.)).border_l_1())
+            .when(across, |d| d.h_full().px(px(6.)).border_l_1())
             .child(
                 div()
                     .id("mentions-btn")
@@ -2496,7 +2503,7 @@ impl Render for Workspace {
                 // The message box nearest the sidebar button leaves room for it: the last split's when the sidebar is on the right.
                 let button = SIDEBAR_BUTTON_W + 6.;
                 let right = edge == config::SidebarSide::Right;
-                let gutter = if i == 0 && !right { button } else { 0. };
+                let gutter = if i == 0 && !right && !edge.horizontal() { button } else { 0. };
                 let gutter_right = if i + 1 == n && right { button } else { 0. };
                 let changed = changed || pn.gutter != gutter || pn.gutter_right != gutter_right;
                 pn.gutter = gutter;
@@ -2771,8 +2778,18 @@ impl Render for DraggedFolder {
 
 /// Invisible drop areas over a sidebar chat or folder while a chat is dragged:
 /// the top and bottom edges reorder, the middle groups into a folder.
+/// Show or hide the sidebar.
+fn toggle_sidebar(cx: &mut Context<Workspace>) {
+    {
+        let mut cfg = config::config().write();
+        cfg.settings.sidebar_expanded = !cfg.settings.sidebar_expanded;
+    }
+    config::save();
+    cx.notify();
+}
+
 /// Which edge the sidebar is on.
-fn side() -> config::SidebarSide {
+pub fn side() -> config::SidebarSide {
     config::config().read().settings.sidebar_side
 }
 

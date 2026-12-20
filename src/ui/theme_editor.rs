@@ -6,7 +6,7 @@ use gpui_kit::{Context, Entity, EventEmitter, FontWeight, Hsla, IntoElement, Par
 
 use crate::config;
 use crate::ui::theme::{self, Theme, c};
-use crate::ui::widgets::{button, icon};
+use crate::ui::widgets::{button, icon, pill};
 
 pub enum ThemeEditorEvent {
     /// Back to the theme list (saved or not).
@@ -127,7 +127,7 @@ impl ThemeEditor {
             .py(px(3.))
             .child(div().flex_1().text_size(px(12.5)).child(label))
             .child(btn(format!("{id}-dec"), "minus").on_click(cx.listener(move |this, _, _, cx| {
-                set(&mut this.draft, ((value - step) * 100.).round() / 100.);
+                set(&mut this.draft, ((value - step).clamp(min, max) * 100.).round() / 100.);
                 cx.notify();
             })))
             .child(div().w(px(44.)).text_center().text_size(px(12.5)).child(if step < 1. { format!("{value:.2}") } else { format!("{value:.0}") }))
@@ -198,6 +198,41 @@ impl Render for ThemeEditor {
             }
             controls = controls.child(g);
         }
+        // Where the sidebar goes is your setting, not the theme's; it's here too so you can see each edge in the preview.
+        let edge = config::config().read().settings.sidebar_side;
+        let mut sides = div().flex().flex_wrap().gap_1();
+        for (i, s) in config::SidebarSide::ALL.into_iter().enumerate() {
+            sides = sides.child(pill(("te-side", i), s.label(), s == edge).on_click(cx.listener(move |_, _, _, cx| {
+                config::config().write().settings.sidebar_side = s;
+                config::save();
+                cx.refresh_windows();
+            })));
+        }
+        // Spacing presets: the default sizes, or Classic Compact's denser ones.
+        let compact = theme::builtin().into_iter().find(|t| t.name == "Classic Compact").map(|t| t.layout).unwrap_or_default();
+        let same = |a: &theme::Layout, b: &theme::Layout| serde_json::to_value(a).ok() == serde_json::to_value(b).ok();
+        let presets = [("Normal", theme::Layout::default()), ("Compact", compact)];
+        let mut spacing = div().flex().flex_wrap().gap_1();
+        for (i, (name, layout)) in presets.into_iter().enumerate() {
+            let selected = same(&self.draft.layout, &layout);
+            spacing = spacing.child(pill(("te-spacing", i), name, selected).on_click(cx.listener(move |this, _, _, cx| {
+                let format = this.draft.layout.timestamp_format.take();
+                this.draft.layout = theme::Layout { timestamp_format: format, ..layout.clone() };
+                cx.notify();
+            })));
+        }
+        let label = |s: &'static str| div().text_size(px(12.5)).child(s);
+        controls = controls.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(div().pt_1().text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(c(p.muted)).child("LAYOUT"))
+                .child(label("Sidebar position"))
+                .child(sides)
+                .child(label("Spacing"))
+                .child(spacing),
+        );
         let l = &self.draft.layout;
         controls = controls.child(
             div()
@@ -211,6 +246,8 @@ impl Render for ThemeEditor {
                 .child(self.stepper("row-pad", "Space between messages", l.row_padding_y, 0.5, 0., 12., |t, v| t.layout.row_padding_y = v, cx))
                 .child(self.stepper("emote-h", "Emote height", l.emote_height, 2., 16., 64., |t, v| t.layout.emote_height = v, cx))
                 .child(self.stepper("radius", "Corner radius", l.radius, 1., 0., 16., |t, v| t.layout.radius = v, cx))
+                .child(self.stepper("bar-size", "Sidebar size", l.sidebar_compact_width, 2., 40., 72., |t, v| t.layout.sidebar_compact_width = v, cx))
+                .child(self.stepper("header-h", "Chat header height", l.header_height, 2., 24., 48., |t, v| t.layout.header_height = v, cx))
                 .child(self.check("alt-rows", "Alternate row backgrounds", l.alternate_rows, |t, v| t.layout.alternate_rows = v, cx))
                 .child(self.check("separators", "Lines between messages", l.row_separators, |t, v| t.layout.row_separators = v, cx))
                 .child(self.check("bold-names", "Bold names", l.bold_names, |t, v| t.layout.bold_names = v, cx))
@@ -316,13 +353,23 @@ fn preview(t: &Theme) -> impl IntoElement {
     let mention = |s: &str| div().px_1().rounded(px(4.)).bg(c(k.accent_soft)).text_color(c(k.mention_text)).child(s.to_string()).into_any_element();
 
     // Rounded avatar with a live dot, a platform badge and, for the open chat, the accent bar beside it.
+    let edge = config::config().read().settings.sidebar_side;
     let avatar = |col: u32, live: bool, open: bool, badge: u32| {
+        let mark = div().absolute().bg(c(k.accent));
+        let mark = match edge {
+            config::SidebarSide::Left => mark.left_0().top(px(6.)).bottom(px(6.)).w(px(3.)).rounded_r(px(2.)),
+            config::SidebarSide::Right => mark.right_0().top(px(6.)).bottom(px(6.)).w(px(3.)).rounded_l(px(2.)),
+            config::SidebarSide::Top => mark.top(px(-6.)).left(px(6.)).right(px(6.)).h(px(3.)).rounded_b(px(2.)),
+            config::SidebarSide::Bottom => mark.bottom(px(-6.)).left(px(6.)).right(px(6.)).h(px(3.)).rounded_t(px(2.)),
+        };
         div()
             .relative()
-            .w_full()
+            .flex_none()
             .flex()
             .justify_center()
-            .when(open, |d| d.child(div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(3.)).rounded_r(px(2.)).bg(c(k.accent))))
+            .when(!edge.horizontal(), |d| d.w_full())
+            .when(edge.horizontal(), |d| d.px(px(4.)))
+            .when(open, |d| d.child(mark))
             .child(
                 div()
                     .relative()
@@ -332,26 +379,27 @@ fn preview(t: &Theme) -> impl IntoElement {
                     .child(div().absolute().bottom(px(-2.)).right(px(-2.)).size(px(12.)).rounded(px(3.)).bg(c(badge)).border_2().border_color(c(k.panel))),
             )
     };
-    let sidebar = div()
-        .w(px(52.))
-        .flex_none()
-        .h_full()
-        .bg(c(k.panel))
-        .border_r_1()
-        .border_color(c(k.border_soft))
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap_2()
-        .pt_1p5()
-        .pb_2()
-        .child(div().flex().gap(px(2.)).child(icon("search", 12., k.muted)).child(icon("list-filter", 12., k.muted)))
+    let edge = config::config().read().settings.sidebar_side;
+    let across = edge.horizontal();
+    let bar = (l.sidebar_compact_width - 4.).max(36.);
+    let sidebar = div().flex_none().bg(c(k.panel)).border_color(c(k.border_soft)).flex().items_center().gap_2();
+    let sidebar = match edge {
+        config::SidebarSide::Left => sidebar.w(px(bar)).h_full().border_r_1(),
+        config::SidebarSide::Right => sidebar.w(px(bar)).h_full().border_l_1(),
+        config::SidebarSide::Top => sidebar.h(px(bar)).w_full().border_b_1(),
+        config::SidebarSide::Bottom => sidebar.h(px(bar)).w_full().border_t_1(),
+    };
+    let sidebar = if across { sidebar.px_1p5() } else { sidebar.flex_col().pt_1p5().pb_2() };
+    let tools = div().flex().gap(px(2.)).when(across, |d| d.flex_col()).child(icon("search", 12., k.muted)).child(icon("list-filter", 12., k.muted));
+    let mentions = div().flex().justify_center().items_center().border_color(c(k.border_soft)).when(!across, |d| d.pt_1().w_full().border_t_1()).when(across, |d| d.pl_1p5().h_full().border_l_1()).child(icon("at-sign", 15., k.muted));
+    let sidebar = sidebar
+        .child(tools)
         .child(avatar(k.elevated_2, true, true, 0x9146FFFF))
         .child(avatar(k.elevated_2, true, false, 0x53FC18FF))
         .child(avatar(k.elevated_2, false, false, 0x9146FFFF))
-        .child(div().size(px(32.)).rounded_full().flex().items_center().justify_center().bg(c(k.elevated)).child(icon("plus", 15., k.accent)))
+        .child(div().flex_none().size(px(32.)).rounded_full().flex().items_center().justify_center().bg(c(k.elevated)).child(icon("plus", 15., k.accent)))
         .child(div().flex_1())
-        .child(div().pt_1().w_full().flex().justify_center().border_t_1().border_color(c(k.border_soft)).child(icon("at-sign", 15., k.muted)));
+        .child(mentions);
 
     let header = div()
         .flex()
@@ -431,7 +479,7 @@ fn preview(t: &Theme) -> impl IntoElement {
         .px_1p5()
         .pb_1p5()
         .pt_1()
-        .child(div().size(px(20.)).flex().items_center().justify_center().child(icon("chevrons-left", 13., k.text_dim)))
+        .when(!across, |d| d.child(div().size(px(20.)).flex().items_center().justify_center().child(icon("chevrons-left", 13., k.text_dim))))
         .child(
             div()
                 .flex_1()
@@ -466,8 +514,14 @@ fn preview(t: &Theme) -> impl IntoElement {
                 .flex_1()
                 .min_h_0()
                 .flex()
-                .child(sidebar)
-                .child(div().relative().flex_1().min_w_0().flex().flex_col().bg(c(k.bg)).child(header).child(messages).child(composer).child(latest).child(popup)),
+                .when(across, |d| d.flex_col())
+                .map(|d| {
+                    let chat = div().relative().flex_1().min_w_0().min_h_0().flex().flex_col().bg(c(k.bg)).child(header).child(messages).child(composer).child(latest).child(popup);
+                    match edge {
+                        config::SidebarSide::Left | config::SidebarSide::Top => d.child(sidebar).child(chat),
+                        _ => d.child(chat).child(sidebar),
+                    }
+                }),
         )
         .child(
             div()
