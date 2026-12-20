@@ -513,6 +513,15 @@ fn announcement_accent(color: Option<&str>) -> u32 {
 }
 
 /// Map a parsed IRC message to chat events.
+/// When Twitch says the message was sent, so times match the chat's own and survive lag; the arrival time if it doesn't say.
+fn sent_at(msg: &IrcMessage) -> chrono::DateTime<Local> {
+    msg.tag("tmi-sent-ts")
+        .and_then(|t| t.parse::<i64>().ok())
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map(|t| t.with_timezone(&Local))
+        .unwrap_or_else(Local::now)
+}
+
 pub fn handle_message(channel: &ChannelState, msg: &IrcMessage, my_logins: &[String]) -> Vec<ChatEvent> {
     let key = channel.key.clone();
     match msg.command.as_str() {
@@ -595,7 +604,7 @@ pub fn handle_message(channel: &ChannelState, msg: &IrcMessage, my_logins: &[Str
             let msg = ChatMessage {
                 id: msg.tag("id").unwrap_or("").to_string(),
                 channel: key,
-                received_at: Local::now(),
+                received_at: sent_at(msg),
                 author: Some(author),
                 segments: tok.segments,
                 kind,
@@ -646,7 +655,7 @@ pub fn handle_message(channel: &ChannelState, msg: &IrcMessage, my_logins: &[Str
             let m = ChatMessage {
                 id: msg.tag("id").unwrap_or("").to_string(),
                 channel: key,
-                received_at: Local::now(),
+                received_at: sent_at(msg),
                 author,
                 segments,
                 kind: MessageKind::Event { accent: rgba_u32(accent) },
