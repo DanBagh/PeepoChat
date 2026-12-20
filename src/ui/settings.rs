@@ -282,6 +282,42 @@ impl SettingsPanel {
             )
     }
 
+    /// A setting with a few named options, shown as pills.
+    #[allow(clippy::too_many_arguments)]
+    fn choice<T: Copy + PartialEq + 'static>(
+        id: &'static str,
+        label: &'static str,
+        desc: &'static str,
+        options: Vec<(T, &'static str)>,
+        current: T,
+        set: fn(&mut Settings, T),
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let p = pal();
+        let pills = options.into_iter().enumerate().map(|(i, (value, name))| {
+            crate::ui::widgets::pill((id, i), name, value == current).on_click(cx.listener(move |_, _, _, cx| {
+                set(&mut config::config().write().settings, value);
+                config::save();
+                cx.refresh_windows();
+            }))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .px_3()
+            .py_2p5()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .child(div().text_size(px(13.)).text_color(c(p.text)).child(label))
+                    .child(div().text_size(px(11.5)).text_color(c(p.muted)).child(desc)),
+            )
+            .child(div().flex().flex_wrap().gap(px(6.)).children(pills))
+    }
+
     fn set_theme(&mut self, name: String, cx: &mut Context<Self>) {
         crate::ui::theme::apply(&name);
         config::save();
@@ -616,6 +652,16 @@ impl SettingsPanel {
             .gap_1()
             .child(page_title("Chat", "How messages look and what they show."))
             .child(Self::toggle("Timestamps", "Show the time next to each message", s.show_timestamps, |s, v| s.show_timestamps = v, cx))
+            .child(Self::choice(
+                "clock",
+                "Clock",
+                "How times are written in chat and on the Mentions page",
+                crate::clock::Clock::ALL.iter().map(|c| (*c, c.label())).collect(),
+                s.clock,
+                |s, v| s.clock = v,
+                cx,
+            ))
+            .child(Self::toggle("Seconds in times", "Show seconds next to each message, like 2:05:09 PM", s.clock_seconds, |s, v| s.clock_seconds = v, cx))
             .child(Self::toggle("Platform icons", "Mark which platform each chatter is on in merged chats", s.show_platform_icons, |s, v| s.show_platform_icons = v, cx))
             .child(Self::toggle("Animated emotes", "Play GIF and animated WebP emotes", s.animate_emotes, |s, v| s.animate_emotes = v, cx))
             .child(Self::toggle("Link previews", "Show titles and details for links (contacts the linked site)", s.link_previews, |s, v| s.link_previews = v, cx))
@@ -911,7 +957,7 @@ impl SettingsPanel {
                                 let _ = this.update(cx, |this, cx| {
                                     this.checking = false;
                                     this.update_note = Some(match result {
-                                        Ok(State::UpToDate) => format!("You're on the latest version (checked {}).", chrono::Local::now().format("%H:%M")),
+                                        Ok(State::UpToDate) => format!("You're on the latest version (checked {}).", crate::clock::time(&chrono::Local::now())),
                                         Ok(_) => String::new(),
                                         Err(e) => format!("Couldn't check: {e:#}"),
                                     });

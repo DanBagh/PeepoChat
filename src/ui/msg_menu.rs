@@ -267,7 +267,7 @@ pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, viewport_w: Pixels, room
     body = body.child(item("mm-copy", "copy", "Copy message".into(), false, Box::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(plain_text.to_string())))));
     let full = format!(
         "[{}] {}{}",
-        msg.received_at.format("%H:%M:%S"),
+        crate::clock::time_with_seconds(&msg.received_at),
         msg.author.as_ref().map(|a| format!("{}: ", a.display_name)).unwrap_or_default(),
         msg.plain_text
     );

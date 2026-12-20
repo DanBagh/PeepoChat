@@ -62,6 +62,10 @@ fn yes() -> bool {
 #[serde(default)]
 pub struct Settings {
     pub show_timestamps: bool,
+    /// 12- or 24-hour times.
+    pub clock: crate::clock::Clock,
+    /// Seconds in message times.
+    pub clock_seconds: bool,
     pub show_platform_icons: bool,
     pub animate_emotes: bool,
     /// Fetch titles / metadata for links. Contacts the linked site.
@@ -135,6 +139,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             show_timestamps: true,
+            clock: crate::clock::Clock::Auto,
+            clock_seconds: false,
             show_platform_icons: true,
             animate_emotes: true,
             link_previews: true,

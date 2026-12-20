@@ -54,7 +54,11 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                 .flex_none()
                 .text_size(px(fs * 0.78))
                 .text_color(c(pal().timestamp))
-                .child(msg.received_at.format(l.timestamp_format()).to_string()),
+                // A theme can set its own format; otherwise the clock setting decides.
+                .child(match l.timestamp_format.as_deref() {
+                    Some(f) => msg.received_at.format(f).to_string(),
+                    None => crate::clock::time(&msg.received_at),
+                }),
         );
     }
     if ctx.multi_platform && ctx.settings.show_platform_icons {
