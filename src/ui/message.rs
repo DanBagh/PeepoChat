@@ -375,6 +375,25 @@ fn render_badge(badge: &Arc<crate::model::Badge>, ix: usize, bi: usize) -> AnyEl
         .into_any_element()
 }
 
+/// A message in a list, with a line naming the day above it when that changed since the message before. `before` gives the earlier messages, nearest first.
+pub fn render_dated<'a>(msg: &Arc<ChatMessage>, before: impl Iterator<Item = &'a Arc<ChatMessage>>, ix: usize, ctx: &RowCtx) -> AnyElement {
+    let row = render_message(msg, ix, ctx);
+    // PeepoChat's own notes carry the time they were added, not a place in the chat.
+    if msg.kind == MessageKind::System {
+        return row;
+    }
+    let prev = before.take(50).find(|m| m.kind != MessageKind::System).map(|m| m.received_at.date_naive());
+    let Some(day) = crate::clock::new_day(prev, msg.received_at.date_naive(), chrono::Local::now().date_naive()) else { return row };
+    let line = || div().flex_1().h(px(1.)).bg(c(pal().border_soft));
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .child(div().flex().items_center().gap_2().px(px(ctx.layout.row_padding_x)).py_1().text_size(px(11.)).text_color(c(pal().faint)).child(line()).child(day).child(line()))
+        .child(row)
+        .into_any_element()
+}
+
 /// A chatter's name colour as the chat shows it (for lists elsewhere).
 pub fn name_color_for(author: &Author) -> gpui_kit::Rgba {
     name_color_of(author)

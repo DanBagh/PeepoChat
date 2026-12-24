@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Datelike, Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 
 /// The clock setting.
@@ -93,6 +93,21 @@ pub fn day_and_time(t: &DateTime<Local>) -> String {
     format!("{}, {}", t.format("%b %-d"), time(t))
 }
 
+/// A day by name: `Today`, `Yesterday`, `Wed, Dec 17`, or `Dec 17, 2025` for another year.
+pub fn day(t: NaiveDate, today: NaiveDate) -> String {
+    match (today - t).num_days() {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        _ if t.year() == today.year() => t.format("%a, %b %-d").to_string(),
+        _ => t.format("%b %-d, %Y").to_string(),
+    }
+}
+
+/// The day to write above a message from `t`, when the one before it is from an earlier day. A list that starts today doesn't say so.
+pub fn new_day(before: Option<NaiveDate>, t: NaiveDate, today: NaiveDate) -> Option<String> {
+    before.map_or(t != today, |b| t > b).then(|| day(t, today))
+}
+
 #[cfg(target_os = "windows")]
 fn system_uses_12h() -> bool {
     use std::os::windows::process::CommandExt;
@@ -172,6 +187,20 @@ mod tests {
         assert_eq!(t.format(time_format(false, false)).to_string(), "14:05");
         let morning = Local.with_ymd_and_hms(2026, 12, 17, 0, 30, 0).unwrap();
         assert_eq!(morning.format(time_format(true, false)).to_string(), "12:30 AM");
+    }
+
+    #[test]
+    fn names_the_day_when_it_changes() {
+        let d = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let today = d(2026, 12, 24);
+        assert_eq!(day(d(2026, 12, 17), today), "Thu, Dec 17");
+        assert_eq!(day(d(2025, 12, 17), today), "Dec 17, 2025");
+        assert_eq!(new_day(None, today, today), None);
+        assert_eq!(new_day(None, d(2026, 12, 23), today).as_deref(), Some("Yesterday"));
+        assert_eq!(new_day(Some(d(2026, 12, 23)), today, today).as_deref(), Some("Today"));
+        assert_eq!(new_day(Some(today), today, today), None);
+        // Chats merge several sources, so a late one can be a little out of order.
+        assert_eq!(new_day(Some(today), d(2026, 12, 23), today), None);
     }
 
     #[test]
