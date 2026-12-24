@@ -79,13 +79,14 @@ pub fn automod_status(message_id: &str) -> Option<AutomodStatus> {
     state().lock().automod.get(message_id).copied()
 }
 
-/// The signed-in Twitch account was made before whispers and AutoMod were supported, so it has to sign in again.
+/// The signed-in Twitch account was made before whispers, AutoMod or blocking were supported, so it has to sign in again.
 pub fn missing_scopes() -> bool {
     MISSING_SCOPES.load(Ordering::Relaxed)
 }
 
 /// (Re)connect for the current Twitch account. Call at startup and whenever accounts change.
 pub fn restart() {
+    super::blocks::reload();
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
     crate::rt::spawn(async move { run(generation).await });
 }
@@ -108,7 +109,7 @@ async fn run(generation: u64) {
             }
         };
         let (whispers, automod) = (scopes.contains(WHISPER_SCOPE), scopes.contains(AUTOMOD_SCOPE));
-        MISSING_SCOPES.store(!(whispers && automod), Ordering::Relaxed);
+        MISSING_SCOPES.store(!(whispers && automod && scopes.contains(super::blocks::READ_SCOPE)), Ordering::Relaxed);
         if !whispers && !automod {
             log::info!("eventsub: the Twitch account needs to sign in again for whispers and AutoMod");
             return;

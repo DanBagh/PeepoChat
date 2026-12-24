@@ -7,8 +7,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::TitleBar;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, InteractiveElement, IntoElement, ListAlignment,
+    AnyElement, App, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ListAlignment,
     ListState, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Task, WeakEntity, Window, div,
     list, prelude::*, px,
@@ -19,7 +20,7 @@ use gpui_kit::{Bounds, WindowBounds, WindowOptions};
 
 use crate::config;
 use crate::model::{Author, ChatMessage, Platform};
-use crate::platforms::users::{ModAction, UserProfile, short_duration};
+use crate::platforms::users::{ModAccess, ModAction, Role, UserProfile, short_duration};
 use crate::ui::compact_number;
 use crate::ui::message::{RowCtx, render_message};
 use crate::ui::room::Room;
@@ -47,10 +48,21 @@ pub fn open_user_card(room: WeakEntity<Room>, author: Author, screen_at: Point<P
     cx.refresh_windows();
 }
 
+/// How big a new card is: about what Chatterino's takes, with room for the moderation row when there is one.
+pub fn card_size(room: &WeakEntity<Room>, author: &Author, cx: &App) -> gpui_kit::Size<Pixels> {
+    // A name without a recent message has no id yet; the row still comes once the profile loads.
+    let mut author = author.clone();
+    if author.id.is_empty() {
+        author.id = "?".into();
+    }
+    let moderate = room.upgrade().is_some_and(|r| r.read(cx).mod_access(&author, Role::of(&author)) != ModAccess::Hidden);
+    gpui_kit::size(px(380.), px(if moderate { 500. } else { 440. }))
+}
+
 /// Open a user card window near `screen_at` (screen coordinates).
 #[cfg(not(target_family = "wasm"))]
 pub fn open_user_card(room: WeakEntity<Room>, author: Author, screen_at: Point<Pixels>, cx: &mut App) {
-    let size = gpui_kit::size(px(400.), px(640.));
+    let size = card_size(&room, &author, cx);
     let origin = fit_on_screen(screen_at + gpui_kit::point(px(16.), px(-60.)), size, cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size))),
@@ -91,7 +103,12 @@ pub struct UserCard {
     loading: bool,
     /// Why there is nothing older to load.
     end_note: Option<String>,
-    /// Right-clicked message.
+    /// The chatter's role in the channel.
+    role: Role,
+    /// Your note on them, while you're writing it.
+    editing: Option<(Entity<InputState>, Subscription)>,
+    /// Block was pressed once; it asks first.
+    confirm_block: bool,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -146,10 +163,12 @@ impl UserCard {
         let _ = window;
         let mut messages = Vec::new();
         let mut channel = None;
+        let mut state = None;
         if let Some(r) = room.upgrade() {
             let r_ref = r.read(cx);
             messages = r_ref.messages_by(&author);
             channel = r_ref.channel_on(author.platform);
+            state = r_ref.channels.iter().find(|c| c.key.platform == author.platform).cloned();
             // New messages from this chatter show up live.
             subs.push(cx.observe(&r, |this, room, cx| this.pull_new(&room, cx)));
         }
@@ -164,6 +183,13 @@ impl UserCard {
         });
 
         let mut tasks = Vec::new();
+        // Kick doesn't tell when you're made a moderator.
+        if let Some(state) = state.filter(|c| c.key.platform == Platform::Kick) {
+            tasks.push(cx.spawn(async move |this, cx| {
+                let _ = crate::rt::run(async move { anyhow::Ok(crate::platforms::users::refresh_kick_role(&state).await) }).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }));
+        }
         if let Some(channel) = channel {
             let login = author.login.clone();
             tasks.push(cx.spawn(async move |this, cx| {
@@ -177,6 +203,9 @@ impl UserCard {
                                     this.author.id = id;
                                 }
                             }
+                            if this.role == Role::Viewer {
+                                this.role = p.role;
+                            }
                             this.profile = Some(p);
                         }
                         Err(err) => log::debug!("user card profile failed: {err:#}"),
@@ -186,6 +215,9 @@ impl UserCard {
             }));
         }
         let mut this = Self {
+            role: Role::of(&author),
+            editing: None,
+            confirm_block: false,
             room,
             author,
             profile: None,
@@ -223,6 +255,11 @@ impl UserCard {
             return;
         }
         for m in fresh.into_iter().rev() {
+            // Their badges tell when they gain a role.
+            match m.author.as_ref().map(Role::of) {
+                Some(role) if role != Role::Viewer => self.role = role,
+                _ => {}
+            }
             self.seen.insert(key_of(&m));
             let at = self.messages.len() + 1;
             self.messages.push(m);
@@ -297,10 +334,14 @@ impl UserCard {
         let author = self.author.clone();
         self.note = Some((true, "Working…".into()));
         cx.notify();
+        let new_role = action.new_role();
         let task = room.update(cx, |r, cx| r.moderate(&author, action, cx));
         self._tasks.push(cx.spawn(async move |this, cx| {
             let res = task.await;
             let _ = this.update(cx, |this, cx| {
+                if let (Ok(_), Some(role)) = (&res, new_role) {
+                    this.role = role;
+                }
                 this.note = Some(match res {
                     Ok(t) => (true, t),
                     Err(e) => (false, e),
@@ -308,6 +349,54 @@ impl UserCard {
                 cx.notify();
             });
         }));
+    }
+
+    /// Block or unblock the chatter on Twitch.
+    fn set_blocked(&mut self, block: bool, cx: &mut Context<Self>) {
+        self.confirm_block = false;
+        self.note = Some((true, "Working…".into()));
+        cx.notify();
+        let (id, name) = (self.author.id.clone(), self.author.display_name.clone());
+        self._tasks.push(cx.spawn(async move |this, cx| {
+            let res = crate::rt::run(async move { crate::platforms::blocks::set(&id, block).await }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.note = Some(match res {
+                    Ok(()) if block => (true, format!("Blocked {name}. Their new messages are hidden.")),
+                    Ok(()) => (true, format!("Unblocked {name}")),
+                    Err(e) => (false, format!("{e:#}")),
+                });
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Write a note on the chatter, starting from the one there is.
+    fn edit_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.is_some() {
+            self.save_note(cx);
+            return;
+        }
+        let old = config::user_note(self.author.platform, &self.author.id).unwrap_or_default();
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Only you see this").default_value(old));
+        let sub = cx.subscribe(&input, |this, _, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. }) {
+                this.save_note(cx);
+            }
+        });
+        input.update(cx, |i, cx| i.focus_handle(cx).focus(window, cx));
+        self.editing = Some((input, sub));
+        cx.notify();
+    }
+
+    fn save_note(&mut self, cx: &mut Context<Self>) {
+        if let Some((input, _)) = self.editing.take() {
+            config::set_user_note(self.author.platform, &self.author.id, &input.read(cx).value());
+        }
+        cx.notify();
+    }
+
+    fn is_me(&self) -> bool {
+        config::account(self.author.platform).is_some_and(|a| if self.author.id.is_empty() { a.login.eq_ignore_ascii_case(&self.author.login) } else { a.user_id == self.author.id })
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -320,15 +409,62 @@ impl UserCard {
             None => div().size(px(72.)).rounded(px(6.)).bg(c(p.elevated_2)).flex().items_center().justify_center().child(platform_glyph(author.platform, 28.)).into_any_element(),
         };
         let fact = |icon_name: &'static str, text: String| div().flex().items_center().gap_1p5().text_size(px(12.)).text_color(c(p.text_dim)).child(icon(icon_name, 13., p.muted)).child(text);
+        // Opens their channel, as in Chatterino; right-click for the picture itself.
+        let profile_url = match author.platform {
+            Platform::Twitch => format!("https://www.twitch.tv/{}", author.login),
+            Platform::Kick => format!("https://kick.com/{}", author.login),
+            Platform::YouTube => format!("https://www.youtube.com/channel/{}", author.id),
+            Platform::TikTok => format!("https://www.tiktok.com/@{}", author.login),
+        };
+        let site = author.platform.label();
+        let picture = self.profile.as_ref().and_then(|p| p.avatar_url.clone());
+        let avatar = div()
+            .id("uc-avatar")
+            .flex_none()
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.85))
+            .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(format!("Open their {site} channel").into()), cx))
+            .on_click(move |_, _, _| {
+                crate::rt::open_url(&profile_url);
+            })
+            .when_some(picture, |d, url| d.on_mouse_down(gpui_kit::MouseButton::Right, move |ev, window, cx| avatar_menu(url.clone(), ev.position, window, cx)))
+            .child(avatar);
         let mut facts = div().flex().flex_col().gap(px(3.)).min_w_0();
+        let copy_name = author.login.clone();
+        let live = self.profile.as_ref().and_then(|p| p.live.clone());
         facts = facts.child(
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap_1p5()
-                .child(div().font_weight(FontWeight::BOLD).text_size(px(16.)).text_color(gpui_kit::Hsla::from(name_col)).child(author.display_name.clone()))
-                .children(author.badges.iter().map(|b| widgets::builtin_badge(&b.url, 16.).unwrap_or_else(|| crate::images::remote_image(b.url.clone(), 16., 16., 2.).into_any_element()))),
+                .child(
+                    div()
+                        .id("uc-name")
+                        .font_weight(FontWeight::BOLD)
+                        .text_size(px(16.))
+                        .text_color(gpui_kit::Hsla::from(name_col))
+                        .cursor_pointer()
+                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Copy name".into()), cx))
+                        .on_click(move |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_name.clone())))
+                        .child(author.display_name.clone()),
+                )
+                .children(author.badges.iter().map(|b| widgets::builtin_badge(&b.url, 16.).unwrap_or_else(|| crate::images::remote_image(b.url.clone(), 16., 16., 2.).into_any_element())))
+                .when_some(live, |d, lv| {
+                    d.child(
+                        div()
+                            .px_1()
+                            .rounded(px(3.))
+                            .bg(c(p.danger))
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c(0xFFFFFFFF))
+                            .child(match lv.viewers {
+                                Some(n) => format!("LIVE · {}", compact_number(n)),
+                                None => "LIVE".into(),
+                            }),
+                    )
+                }),
         );
         if author.display_name.to_lowercase() != author.login.to_lowercase() {
             facts = facts.child(div().text_color(c(p.muted)).text_size(px(12.)).child(author.login.clone()));
@@ -380,6 +516,7 @@ impl UserCard {
                             fact("star", format!("{tier}Subscribed for {m} month{}", if m == 1 { "" } else { "s" }))
                         }
                         (None, Some(t)) => fact("star-off", format!("Not subscribed ({t})")),
+                        (None, None) if pr.sub_hidden => fact("star-off", "Subscription hidden".into()),
                         (None, None) => fact("star-off", "Not subscribed".into()),
                     });
                 }
@@ -404,77 +541,186 @@ impl UserCard {
     fn render_actions(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let author = self.author.clone();
-        let channel_url = match author.platform {
-            Platform::Twitch => format!("https://twitch.tv/{}", author.login),
-            Platform::Kick => format!("https://kick.com/{}", author.login),
-            Platform::YouTube => format!("https://youtube.com/channel/{}", author.id),
-            Platform::TikTok => format!("https://www.tiktok.com/@{}", author.login),
+        // Twitch's own card for the chatter in this channel, like Chatterino's Usercard button. The others have no such page.
+        let channel = self.room.upgrade().and_then(|r| r.read(cx).channel_on(author.platform));
+        let (page_label, page_tip, page_url) = match (author.platform, &channel) {
+            (Platform::Twitch, Some(ch)) => ("Usercard".to_string(), format!("Open their Twitch card for {}'s chat, with their messages there", ch.display_name), format!("https://www.twitch.tv/popout/{}/viewercard/{}", ch.login, author.login)),
+            (Platform::Twitch, None) => ("Open on Twitch".to_string(), "Open their channel".to_string(), format!("https://www.twitch.tv/{}", author.login)),
+            (Platform::Kick, _) => ("Open on Kick".to_string(), "Open their channel".to_string(), format!("https://kick.com/{}", author.login)),
+            (Platform::YouTube, _) => ("Open on YouTube".to_string(), "Open their channel".to_string(), format!("https://www.youtube.com/channel/{}", author.id)),
+            (Platform::TikTok, _) => ("Open on TikTok".to_string(), "Open their profile".to_string(), format!("https://www.tiktok.com/@{}", author.login)),
         };
         let room = self.room.clone();
-        let mention = format!("@{} ", author.display_name);
-        let can_mod = author.platform != Platform::YouTube && config::account(author.platform).is_some() && !author.id.is_empty();
-        let mut col = div().flex().flex_col().gap_2().pb_2().border_b_1().border_color(c(p.border_soft));
-        col = col.child(
+        let card = cx.entity().downgrade();
+        let is_me = self.is_me();
+        let on_twitch = author.platform == Platform::Twitch && config::account(Platform::Twitch).is_some() && !author.id.is_empty();
+        let access = self.room.upgrade().map_or(ModAccess::Hidden, |r| r.read(cx).mod_access(&author, self.role));
+        // Put text in the chat's message box and go there.
+        let insert = move |text: String| {
+            let (room, card) = (room.clone(), card.clone());
+            move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+                let text = text.clone();
+                let _ = room.update(cx, |r, cx| {
+                    r.pending_insert = Some(text);
+                    cx.notify();
+                });
+                let _ = card.update(cx, |this, cx| this.close(window, cx));
+            }
+        };
+        let toggle = |id: &'static str, icon_name: &'static str, tip: String, on: bool| {
             div()
+                .id(id)
+                .flex_none()
+                .size(px(30.))
                 .flex()
-                .gap_2()
-                .child(widgets::button("uc-mention", "Mention", true).on_click(cx.listener(move |this, _, window, cx| {
-                    let text = mention.clone();
-                    let _ = room.update(cx, |r, cx| {
-                        r.pending_insert = Some(text);
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(if on { c(p.accent) } else { c(p.border) })
+                .bg(if on { c(p.accent_soft) } else { c(p.elevated) })
+                .cursor_pointer()
+                .hover(|s| s.bg(c(p.hover)))
+                .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(tip.clone().into()), cx))
+                .child(icon(icon_name, 15., if on { p.accent } else { p.text_dim }))
+        };
+        let name = author.display_name.clone();
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1p5()
+            .child(widgets::button("uc-mention", "Mention", true).on_click(insert(format!("@{name} "))))
+            .child(
+                widgets::button("uc-open", page_label, false)
+                    .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(page_tip.clone().into()), cx))
+                    .on_click(move |_, _, _| {
+                        crate::rt::open_url(&page_url);
+                    }),
+            );
+        if on_twitch && !is_me {
+            row = row.child(toggle("uc-whisper", "message-circle", format!("Whisper {name}"), false).on_click(insert(format!("/w {} ", author.login))));
+        }
+        let saved_note = config::user_note(author.platform, &author.id).filter(|_| !author.id.is_empty());
+        if !author.id.is_empty() {
+            let tip = if saved_note.is_some() { "Edit your note" } else { "Add a note only you see" };
+            row = row.child(toggle("uc-note", "notebook-pen", tip.into(), self.editing.is_some() || saved_note.is_some()).on_click(cx.listener(|this, _, window, cx| this.edit_note(window, cx))));
+        }
+        if !is_me {
+            let login = author.login.clone();
+            let quiet = crate::highlights::is_user_quiet(&login);
+            let tip = if quiet { "Highlight their messages again" } else { "Never highlight their messages or count them as mentions" };
+            row = row.child(toggle("uc-quiet", "bell-off", tip.into(), quiet).on_click(cx.listener(move |_, _, _, cx| {
+                crate::highlights::set_user_quiet(&login, !quiet);
+                cx.refresh_windows();
+            })));
+            let login = author.login.clone();
+            let ignored = crate::highlights::is_user_ignored(&login);
+            let tip = if ignored { "Show their new messages again" } else { "Hide their new messages in PeepoChat, in every chat" };
+            row = row.child(toggle("uc-ignore", "eye-off", tip.into(), ignored).on_click(cx.listener(move |_, _, _, cx| {
+                crate::highlights::set_user_ignored(&login, !ignored);
+                cx.notify();
+            })));
+            if on_twitch {
+                let blocked = crate::platforms::blocks::is_blocked(&author.id);
+                let tip = if blocked { "Unblock on Twitch" } else { "Block on Twitch" };
+                row = row.child(toggle("uc-block", "user-x", tip.into(), blocked).on_click(cx.listener(move |this, _, _, cx| {
+                    if blocked {
+                        this.set_blocked(false, cx);
+                    } else {
+                        this.confirm_block = !this.confirm_block;
                         cx.notify();
-                    });
-                    this.close(window, cx);
-                })))
-                .child(widgets::button("uc-open", format!("Open on {}", author.platform.label()), false).on_click(move |_, _, _| {
-                    crate::rt::open_url(&channel_url);
-                }))
-                .child({
-                    let login = author.login.clone();
-                    let ignored = crate::highlights::is_user_ignored(&login);
-                    widgets::button("uc-ignore", if ignored { "Unignore" } else { "Ignore" }, false)
-                        .tooltip(move |_, cx| widgets::TooltipView::build(widgets::TooltipContent::Text(if ignored { "Show this chatter's new messages again".into() } else { "Hide this chatter's messages from now on, in every chat".into() }), cx))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            crate::highlights::set_user_ignored(&login, !ignored);
-                            cx.notify();
-                        }))
-                }),
-        );
-        if can_mod {
+                    }
+                })));
+            }
+        }
+        let mut col = div().flex().flex_col().gap_2().pb_2().border_b_1().border_color(c(p.border_soft)).child(row);
+        if self.confirm_block {
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(c(p.text_dim)).child(format!("Block {name} on Twitch? It can have side effects like unfollowing.")))
+                    .child(widgets::button("uc-block-yes", "Block", false).text_color(c(p.danger)).on_click(cx.listener(|this, _, _, cx| this.set_blocked(true, cx))))
+                    .child(widgets::button("uc-block-no", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
+                        this.confirm_block = false;
+                        cx.notify();
+                    }))),
+            );
+        }
+        if let Some((input, _)) = &self.editing {
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(input)))
+                    .child(widgets::button("uc-note-save", "Save", false).on_click(cx.listener(|this, _, _, cx| this.save_note(cx)))),
+            );
+        } else if let Some(note) = saved_note {
+            let text = if crate::streamer::active() { "Note hidden in streamer mode".to_string() } else { note };
+            col = col.child(div().flex().gap_1p5().text_size(px(12.)).text_color(c(p.text_dim)).child(div().pt(px(2.)).child(icon("notebook-pen", 12., p.muted))).child(div().flex_1().min_w_0().line_clamp(3).child(text)));
+        }
+        if access != ModAccess::Hidden {
+            let refused = match access {
+                ModAccess::Refused(why) => Some(why),
+                _ => None,
+            };
+            // `role` buttons change what someone is rather than punish them, so they never grey out.
             let tile = |id: SharedString, label: String, tip: String, action: ModAction, danger: bool, cx: &mut Context<Self>| {
+                let refused = refused.filter(|_| action.new_role().is_none());
+                let tip = refused.map(str::to_string).unwrap_or(tip);
                 div()
                     .id(id)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .min_w(px(34.))
+                    .min_w(px(31.))
                     .h(px(28.))
-                    .px(px(6.))
+                    .px(px(4.))
                     .rounded(px(4.))
                     .border_1()
                     .border_color(c(p.border))
                     .bg(c(p.elevated))
                     .text_size(px(12.))
                     .when(danger, |d| d.text_color(c(p.danger)))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(c(p.accent_soft)))
                     .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(tip.clone().into()), cx))
-                    .on_click(cx.listener(move |this, _, _, cx| this.moderate(action.clone(), cx)))
+                    .map(|d| match refused {
+                        Some(_) => d.opacity(0.4).cursor_not_allowed(),
+                        None => d.cursor_pointer().hover(|s| s.bg(c(p.accent_soft))).on_click(cx.listener(move |this, _, _, cx| this.moderate(action.clone(), cx))),
+                    })
                     .child(label)
             };
-            let mut timeouts = div().flex().flex_wrap().gap_1();
+            let mut timeouts = div().flex().flex_wrap().gap(px(3.));
             for secs in [1u64, 30, 60, 300, 1800, 3600, 86_400, 604_800] {
                 timeouts = timeouts.child(tile(format!("uc-to-{secs}").into(), short_duration(secs), format!("Time out for {}", short_duration(secs)), ModAction::Timeout(secs), false, cx));
             }
+            let titled = |title: &'static str| div().flex().flex_col().gap_1().items_center().child(div().text_size(px(10.5)).text_color(c(p.faint)).child(title));
             col = col.child(
                 div()
                     .flex()
                     .items_end()
                     .gap_2()
-                    .child(div().flex().flex_col().gap_1().items_center().child(div().text_size(px(10.5)).text_color(c(p.faint)).child("Unban")).child(tile("uc-unban".into(), "✓".into(), "Unban".into(), ModAction::Unban, false, cx)))
-                    .child(div().flex_1().flex().flex_col().gap_1().items_center().child(div().text_size(px(10.5)).text_color(c(p.faint)).child("Timeouts")).child(timeouts))
-                    .child(div().flex().flex_col().gap_1().items_center().child(div().text_size(px(10.5)).text_color(c(p.faint)).child("Ban")).child(tile("uc-ban".into(), "⊘".into(), "Ban".into(), ModAction::Ban, true, cx))),
+                    .child(titled("Unban").child(tile("uc-unban".into(), "✓".into(), "Unban".into(), ModAction::Unban, false, cx)))
+                    .child(titled("Timeouts").flex_1().child(timeouts))
+                    .child(titled("Ban").child(tile("uc-ban".into(), "⊘".into(), "Ban".into(), ModAction::Ban, true, cx))),
             );
+            // Moderators and VIPs are the broadcaster's to pick.
+            let my_channel = author.platform == Platform::Twitch && channel.as_ref().is_some_and(|ch| config::account(Platform::Twitch).is_some_and(|a| a.user_id == ch.id));
+            if my_channel {
+                let roles: &[(&str, &str, ModAction)] = match self.role {
+                    Role::Moderator => &[("uc-unmod", "Remove moderator", ModAction::Unmod)],
+                    Role::Vip => &[("uc-unvip", "Remove VIP", ModAction::Unvip)],
+                    Role::Viewer => &[("uc-mod", "Make moderator", ModAction::Mod), ("uc-vip", "Make VIP", ModAction::Vip)],
+                    _ => &[],
+                };
+                let mut line = div().flex().gap_1p5();
+                for (id, label, action) in roles {
+                    line = line.child(tile((*id).into(), label.to_string(), format!("{label} in your channel"), action.clone(), false, cx).px_2());
+                }
+                col = col.child(line);
+            }
         }
         if let Some((ok, text)) = self.note.clone() {
             col = col.child(div().text_size(px(12.)).text_color(if ok { c(p.success) } else { c(p.danger) }).child(text));
@@ -525,6 +771,31 @@ impl UserCard {
             .child(crate::ui::scrollbar::list_scrollbar("uc-scroll", &self.list))
             .into_any_element()
     }
+}
+
+/// What can be done with a chatter's picture.
+fn avatar_menu(url: String, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let close: Rc<dyn Fn(&mut App)> = Rc::new(crate::ui::popup::close_all);
+    crate::ui::popup::open(window, at, cx, move |place, _, _| {
+        let (open_url, copy_url, out) = (url.clone(), url.clone(), close.clone());
+        let p = pal();
+        let panel = div()
+            .id("uc-avatar-menu")
+            .occlude()
+            .p_1()
+            .bg(c(p.elevated))
+            .border_1()
+            .border_color(c(p.border))
+            .rounded(px(lay().radius))
+            .shadow_lg()
+            .text_color(c(p.text))
+            .on_mouse_down_out(move |_, _, cx| out(cx))
+            .child(crate::ui::msg_menu::row("uc-av-open", "external-link", "Open picture in browser", false, close.clone(), move |_, _| {
+                crate::rt::open_url(&open_url);
+            }))
+            .child(crate::ui::msg_menu::row("uc-av-copy", "link", "Copy picture link", false, close.clone(), move |_, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_url.clone()))));
+        gpui_kit::anchored().position(place.anchor).snap_to_window_with_margin(px(8.)).child(panel).into_any_element()
+    });
 }
 
 impl Render for UserCard {

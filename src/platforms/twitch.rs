@@ -265,6 +265,7 @@ async fn session(
         sink.send(Message::Text(line.into())).await?;
     }
 
+    *channel.my_role.write() = None;
     let my_logins = my_logins(crate::model::Platform::Twitch);
     let mut me = SelfState::default();
     let mut pending: VecDeque<Pending> = VecDeque::new();
@@ -308,6 +309,7 @@ async fn session(
                             // Signed in fine, so a later failure gets its own retry.
                             if msg.command == "GLOBALUSERSTATE" { *auth_retried = false; }
                             if msg.command == "USERSTATE" {
+                                *channel.my_role.write() = Some(my_role(&msg));
                                 if let (Some(id), Some(acct)) = (msg.tag("id"), account.as_ref()) {
                                     if let Some(p) = pending.pop_front() {
                                         let m = echo_message(channel, acct, &me, &p, id.to_string(), &my_logins);
@@ -382,6 +384,13 @@ async fn session(
             }
         }
     }
+}
+
+/// Our role in a channel, from its USERSTATE.
+fn my_role(msg: &IrcMessage) -> super::users::Role {
+    use super::users::Role;
+    let role = Role::from_badges(msg.tag("badges").unwrap_or_default().split(',').filter_map(|b| b.split('/').next()));
+    if role == Role::Viewer && msg.tag("mod") == Some("1") { Role::Moderator } else { role }
 }
 
 /// Twitch does not echo our own PRIVMSGs; build the message locally.
@@ -796,7 +805,7 @@ async fn gql_stream(login: &str) -> Option<serde_json::Value> {
 }
 
 /// Live status, from Twitch if it answers, else from ivr.fi.
-async fn live_status(login: &str, ivr: &serde_json::Value) -> Option<LiveInfo> {
+pub(super) async fn live_status(login: &str, ivr: &serde_json::Value) -> Option<LiveInfo> {
     match gql_stream(login).await {
         Some(v) => live_from_ivr(&v),
         None => live_from_ivr(ivr),
@@ -946,6 +955,16 @@ mod tests {
         assert_eq!(e.len(), 2);
         assert_eq!((e[0].start, e[0].end, e[0].emote.name.as_ref()), (0, 5, "Kappa"));
         assert_eq!((e[1].start, e[1].end, e[1].emote.name.as_ref()), (6, 11, "Keepo"));
+    }
+
+    #[test]
+    fn own_role_from_userstate() {
+        use super::super::users::Role;
+        let role = |line: &str| my_role(&parse_irc(line).unwrap());
+        assert_eq!(role("@badges=broadcaster/1,subscriber/0;mod=0 :tmi.twitch.tv USERSTATE #chan"), Role::Broadcaster);
+        assert_eq!(role("@badges=moderator/1;mod=1 :tmi.twitch.tv USERSTATE #chan"), Role::Moderator);
+        assert_eq!(role("@badges=;mod=1 :tmi.twitch.tv USERSTATE #chan"), Role::Moderator);
+        assert_eq!(role("@badges=subscriber/3;mod=0 :tmi.twitch.tv USERSTATE #chan"), Role::Viewer);
     }
 
     #[test]

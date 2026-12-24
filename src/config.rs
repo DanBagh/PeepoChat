@@ -21,6 +21,26 @@ pub struct Config {
     pub accounts: Accounts,
     /// Saved split arrangements, restorable from the sidebar.
     pub layouts: Vec<SavedLayout>,
+    /// Your notes on chatters, by `platform:user id`.
+    pub user_notes: std::collections::HashMap<String, String>,
+}
+
+/// Your note on a chatter.
+pub fn user_note(platform: Platform, user_id: &str) -> Option<String> {
+    config().read().user_notes.get(&format!("{}:{user_id}", platform.label().to_lowercase())).cloned()
+}
+
+/// Save (or with an empty note, forget) your note on a chatter.
+pub fn set_user_note(platform: Platform, user_id: &str, note: &str) {
+    let key = format!("{}:{user_id}", platform.label().to_lowercase());
+    {
+        let mut cfg = config().write();
+        match note.trim() {
+            "" => cfg.user_notes.remove(&key),
+            n => cfg.user_notes.insert(key, n.to_string()),
+        };
+    }
+    save();
 }
 
 /// A saved arrangement of chats side by side.
@@ -105,6 +125,8 @@ pub struct Settings {
     pub ignored_users: Vec<String>,
     /// Messages containing any of these are hidden (case-insensitive).
     pub ignored_phrases: Vec<String>,
+    /// Chatters whose messages are never highlighted or counted as mentions.
+    pub quiet_users: Vec<String>,
     /// Offer preview releases as updates, not only stable ones.
     pub preview_updates: bool,
 }
@@ -194,6 +216,7 @@ impl Default for Settings {
             live_notifications: true,
             ignored_users: Vec::new(),
             ignored_phrases: Vec::new(),
+            quiet_users: Vec::new(),
             preview_updates: false,
         }
     }

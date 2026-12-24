@@ -611,6 +611,7 @@ async fn refresh_channel(channel: &ChannelState, tx: &UnboundedSender<ChatEvent>
         info.clone()
     };
     emit(tx, ChatEvent::ChannelUpdated(updated));
+    super::users::refresh_kick_role(channel).await;
     crate::rt::request_redraw();
     Ok(())
 }

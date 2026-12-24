@@ -441,7 +441,7 @@ impl Room {
             return;
         }
         // A highlight rule can make a message count as a mention too.
-        let mention = msg.mentions_me || (msg.author.is_some() && crate::highlights::check(&msg).is_some_and(|h| h.mention));
+        let mention = (msg.mentions_me && !crate::highlights::is_quiet(&msg)) || (msg.author.is_some() && crate::highlights::check(&msg).is_some_and(|h| h.mention));
         if mention && !msg.historical {
             let name = self.channels.iter().find(|c| c.key == msg.channel).map(|c| c.info().display_name.clone()).unwrap_or_else(|| self.name.clone());
             if let Some(m) = crate::mentions::Mention::from_message(&msg, &name) {
@@ -576,6 +576,19 @@ impl Room {
     /// The channel in this room on `platform` (merged rooms have one per platform).
     pub fn channel_on(&self, platform: Platform) -> Option<crate::model::ChannelInfo> {
         self.channels.iter().find(|c| c.key.platform == platform).map(|c| c.info())
+    }
+
+    /// Whether you can ban or time out `author`, whose role here is `role`.
+    pub fn mod_access(&self, author: &crate::model::Author, role: platforms::users::Role) -> platforms::users::ModAccess {
+        use platforms::users::{ModAccess, Role, mod_access};
+        let Some(account) = config::account(author.platform) else { return ModAccess::Hidden };
+        let Some(channel) = self.channels.iter().find(|c| c.key.platform == author.platform) else { return ModAccess::Hidden };
+        if author.id.is_empty() {
+            return ModAccess::Hidden;
+        }
+        let mine = if account.user_id == channel.key.id { Some(Role::Broadcaster) } else { *channel.my_role.read() };
+        let target = if author.id == channel.key.id { Role::Broadcaster } else { role };
+        mod_access(author.platform, mine, account.user_id == author.id, target)
     }
 
     /// The chatter behind an @mention: their last message here if any, else just the name.

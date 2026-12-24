@@ -1836,6 +1836,13 @@ impl Render for Pane {
             if let Some(text) = room.update(cx, |r, _| r.pending_insert.take()) {
                 self.composer.update(cx, |input, cx| {
                     let current = input.value().to_string();
+                    // A whisper from a user card goes first, or it wouldn't be a command.
+                    if text.starts_with('/') {
+                        let rest = if current.starts_with('/') { "" } else { current.as_str() };
+                        input.set_value(format!("{text}{rest}"), window, cx);
+                        gpui_kit::Focusable::focus_handle(input, cx).focus(window, cx);
+                        return;
+                    }
                     let sep = if current.is_empty() || current.ends_with(' ') { "" } else { " " };
                     input.set_value(format!("{current}{sep}{text}"), window, cx);
                     gpui_kit::Focusable::focus_handle(input, cx).focus(window, cx);

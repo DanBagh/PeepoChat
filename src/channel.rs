@@ -32,6 +32,8 @@ pub struct ChannelState {
     /// Channel-specific badges. Twitch: key `"{set_id}/{version}"`.
     /// Kick: key `"subscriber/{months}"`.
     pub badges: RwLock<HashMap<String, Arc<Badge>>>,
+    /// What the account you chat as is here; None while unknown.
+    pub my_role: RwLock<Option<crate::platforms::users::Role>>,
 }
 
 impl std::fmt::Debug for ChannelState {
@@ -47,6 +49,7 @@ impl ChannelState {
             info: RwLock::new(info),
             emotes: RwLock::new(ChannelEmotes::default()),
             badges: RwLock::new(HashMap::new()),
+            my_role: RwLock::new(None),
         })
     }
 

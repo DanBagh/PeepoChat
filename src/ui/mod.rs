@@ -117,7 +117,7 @@ pub struct Workspace {
     /// The browser has one window, so a user card opens inside it: the card,
     /// where it was asked for (window coordinates), and its close subscription.
     #[cfg(target_family = "wasm")]
-    card_overlay: Option<(Entity<usercard::UserCard>, gpui_kit::Point<gpui_kit::Pixels>, Subscription)>,
+    card_overlay: Option<(Entity<usercard::UserCard>, gpui_kit::Point<gpui_kit::Pixels>, gpui_kit::Size<gpui_kit::Pixels>, Subscription)>,
     /// Chats popped out into windows of their own.
     popouts: Vec<(WeakEntity<Room>, gpui_kit::AnyWindowHandle, Subscription)>,
     /// Layout being renamed: (index, name input).
@@ -1177,17 +1177,18 @@ impl Workspace {
     #[cfg(target_family = "wasm")]
     fn render_card_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if let Some((room, author, at)) = usercard::take_request() {
+            let size = usercard::card_size(&room, &author, cx);
             let card = cx.new(|cx| usercard::UserCard::new(room, author, window, cx));
             let sub = cx.subscribe(&card, |this, _, _: &usercard::CardEvent, cx| {
                 this.card_overlay = None;
                 cx.notify();
             });
-            self.card_overlay = Some((card, at - window.bounds().origin, sub));
+            self.card_overlay = Some((card, at - window.bounds().origin, size, sub));
         }
-        let (card, at, _) = self.card_overlay.as_ref()?;
+        let (card, at, size, _) = self.card_overlay.as_ref()?;
         let view = window.viewport_size();
-        let w = px(400.).min(view.width - px(16.));
-        let h = px(640.).min(view.height - px(16.));
+        let w = size.width.min(view.width - px(16.));
+        let h = size.height.min(view.height - px(16.));
         // Beside the click like the desktop's window, kept inside the page.
         let x = (at.x + px(16.)).min(view.width - w - px(8.)).max(px(8.));
         let y = (at.y - px(60.)).min(view.height - h - px(8.)).max(px(8.));
@@ -1245,6 +1246,7 @@ impl Workspace {
     }
 
     fn reconnect_all(&mut self, cx: &mut Context<Self>) {
+        crate::platforms::eventsub::restart();
         for room in self.rooms.clone() {
             room.update(cx, |r, cx| r.reconnect(cx));
         }

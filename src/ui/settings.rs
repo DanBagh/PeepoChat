@@ -94,6 +94,7 @@ pub struct SettingsPanel {
     hl_subs: Vec<Subscription>,
     ignored_users: Entity<InputState>,
     ignored_phrases: Entity<InputState>,
+    quiet_users: Entity<InputState>,
     _subs: Vec<Subscription>,
     _task: Option<Task<()>>,
     /// Result of the last "Check for updates" press.
@@ -124,13 +125,14 @@ impl SettingsPanel {
                 this.save_inputs(cx);
             }
         }));
-        let (users, phrases) = {
+        let (users, phrases, quiet) = {
             let s = &config::config().read().settings;
-            (s.ignored_users.join(", "), s.ignored_phrases.join(", "))
+            (s.ignored_users.join(", "), s.ignored_phrases.join(", "), s.quiet_users.join(", "))
         };
         let ignored_users = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. nightbot, streamelements").default_value(users));
         let ignored_phrases = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. spoiler, !gamble").default_value(phrases));
-        for input in [&ignored_users, &ignored_phrases] {
+        let quiet_users = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. nightbot, streamelements").default_value(quiet));
+        for input in [&ignored_users, &ignored_phrases, &quiet_users] {
             subs.push(cx.subscribe(input, |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. } | InputEvent::Change) {
                     this.save_inputs(cx);
@@ -150,6 +152,7 @@ impl SettingsPanel {
             hl_subs: Vec::new(),
             ignored_users,
             ignored_phrases,
+            quiet_users,
             _subs: subs,
             _task: None,
             update_note: None,
@@ -172,11 +175,13 @@ impl SettingsPanel {
         let words = split_words(&self.mention_words.read(cx).value());
         let per_account: Vec<((Platform, String), Vec<String>)> = self.account_words.iter().map(|(k, i)| (k.clone(), split_words(&i.read(cx).value()))).collect();
         let ignored_users = split_words(&self.ignored_users.read(cx).value());
+        let quiet_users = split_words(&self.quiet_users.read(cx).value());
         let ignored_phrases: Vec<String> = self.ignored_phrases.read(cx).value().split(',').map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect();
         {
             let mut cfg = config::config().write();
             cfg.settings.mention_words = words;
-            if cfg.settings.ignored_users != ignored_users || cfg.settings.ignored_phrases != ignored_phrases {
+            if cfg.settings.ignored_users != ignored_users || cfg.settings.ignored_phrases != ignored_phrases || cfg.settings.quiet_users != quiet_users {
+                cfg.settings.quiet_users = quiet_users;
                 cfg.settings.ignored_users = ignored_users;
                 cfg.settings.ignored_phrases = ignored_phrases;
                 crate::highlights::changed();
@@ -362,8 +367,8 @@ impl SettingsPanel {
                             .flex()
                             .flex_col()
                             .gap_0p5()
-                            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("Sign in to Twitch again for whispers and AutoMod"))
-                            .child(div().text_size(px(12.)).text_color(c(p.muted)).child("Your Twitch sign-in is from before PeepoChat could show whispers and messages AutoMod holds. Signing in again adds those permissions.")),
+                            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("Sign in to Twitch again for whispers, AutoMod and blocking"))
+                            .child(div().text_size(px(12.)).text_color(c(p.muted)).child("Your Twitch sign-in is from before PeepoChat could do all of this: whispers, messages AutoMod holds, blocking chatters, and making moderators and VIPs in your own channel. Signing in again adds the permissions that are missing.")),
                     )
                     .child(button("twitch-rescope", "Sign in again", true).on_click(cx.listener(|this, _, _, cx| this.login(Platform::Twitch, cx)))),
             );
@@ -947,6 +952,15 @@ impl SettingsPanel {
                     .child(div().text_size(px(13.)).child("Ignored phrases"))
                     .child(div().text_size(px(12.)).text_color(c(pal().muted)).child("Messages containing any of these are hidden, whatever the case. Separate them with commas."))
                     .child(Input::new(&self.ignored_phrases)),
+            )
+            .child(
+                card()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .child(div().text_size(px(13.)).child("Never highlighted"))
+                    .child(div().text_size(px(12.)).text_color(c(pal().muted)).child("Messages from these chatters still show, but never as a highlight or a mention. You can also set this from their user card."))
+                    .child(Input::new(&self.quiet_users)),
             )
             .child(note("Changes apply to new messages; ones already in chat stay until they scroll away."))
     }

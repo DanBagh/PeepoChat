@@ -47,6 +47,7 @@ struct Compiled {
     rules: Vec<Rule>,
     ignored_users: Vec<String>,
     ignored_phrases: Vec<String>,
+    quiet_users: Vec<String>,
 }
 
 struct Rule {
@@ -100,10 +101,12 @@ fn with<R>(f: impl FnOnce(&Compiled) -> R) -> R {
             compile_rule(r).map(|re| Rule { re, user: r.user, hit: Hit { color, mention: r.mention }, channels })
         })
         .collect();
+    let names = |list: &[String]| -> Vec<String> { list.iter().map(|u| u.trim().trim_start_matches('@').to_lowercase()).filter(|u| !u.is_empty()).collect() };
     let compiled = Compiled {
         version: v,
         rules,
-        ignored_users: s.ignored_users.iter().map(|u| u.trim().trim_start_matches('@').to_lowercase()).filter(|u| !u.is_empty()).collect(),
+        ignored_users: names(&s.ignored_users),
+        quiet_users: names(&s.quiet_users),
         ignored_phrases: s.ignored_phrases.iter().map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).collect(),
     };
     let r = f(&compiled);
@@ -119,6 +122,9 @@ pub fn is_valid(r: &HighlightRule) -> bool {
 /// The first rule that matches a chatter's message.
 pub fn check(msg: &ChatMessage) -> Option<Hit> {
     let a = msg.author.as_ref()?;
+    if is_quiet(msg) {
+        return None;
+    }
     with(|c| {
         // The chat's names, looked up only when a rule is limited to some chats.
         let mut names: Option<Vec<String>> = None;
@@ -133,6 +139,30 @@ pub fn check(msg: &ChatMessage) -> Option<Hit> {
             m.then_some(r.hit)
         })
     })
+}
+
+/// Whether a message is from someone who should never be highlighted or count as a mention.
+pub fn is_quiet(msg: &ChatMessage) -> bool {
+    let Some(a) = msg.author.as_ref() else { return false };
+    with(|c| !c.quiet_users.is_empty() && c.quiet_users.iter().any(|u| u.eq_ignore_ascii_case(&a.login) || *u == a.display_name.to_lowercase()))
+}
+
+pub fn is_user_quiet(login: &str) -> bool {
+    crate::config::config().read().settings.quiet_users.iter().any(|u| u.eq_ignore_ascii_case(login))
+}
+
+/// Stop (or start again) highlighting a chatter's messages.
+pub fn set_user_quiet(login: &str, on: bool) {
+    {
+        let mut cfg = crate::config::config().write();
+        let list = &mut cfg.settings.quiet_users;
+        list.retain(|u| !u.eq_ignore_ascii_case(login));
+        if on {
+            list.push(login.to_string());
+        }
+    }
+    crate::config::save();
+    changed();
 }
 
 /// A channel's login and display name, lower-case, from the saved chats.
@@ -154,6 +184,9 @@ pub fn split_channels(s: &str) -> Vec<String> {
 /// Whether a message is from an ignored user or contains an ignored phrase.
 pub fn ignored(msg: &ChatMessage) -> bool {
     let Some(a) = msg.author.as_ref() else { return false };
+    if a.platform == crate::model::Platform::Twitch && crate::platforms::blocks::is_blocked(&a.id) {
+        return true;
+    }
     with(|c| {
         if c.ignored_users.is_empty() && c.ignored_phrases.is_empty() {
             return false;
