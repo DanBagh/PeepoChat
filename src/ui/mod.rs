@@ -1131,6 +1131,7 @@ impl Workspace {
     }
 
     fn reconnect_all(&mut self, cx: &mut Context<Self>) {
+        crate::platforms::eventsub::restart();
         for room in self.rooms.clone() {
             room.update(cx, |r, cx| r.reconnect(cx));
         }

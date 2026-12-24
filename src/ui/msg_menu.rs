@@ -10,8 +10,7 @@ use gpui_kit::{
     div, prelude::*, px,
 };
 
-use crate::config;
-use crate::model::{ChatMessage, Emote, EmoteProvider, Platform};
+use crate::model::{ChatMessage, Emote, EmoteProvider};
 use crate::platforms::users::{ModAction, short_duration};
 use crate::ui::room::Room;
 use crate::ui::theme::*;
@@ -35,7 +34,7 @@ pub fn is_open() -> bool {
 /// Open the menu for `msg` at `at` in `window`, in a pop-up that can reach past the window.
 pub fn open(msg: Arc<ChatMessage>, at: Point<Pixels>, room: WeakEntity<Room>, window: &mut Window, cx: &mut App) {
     let close: Rc<dyn Fn(&mut App)> = Rc::new(crate::ui::popup::close_all);
-    crate::ui::popup::open(window, at, cx, move |place, window, _| render(msg.clone(), place.anchor, window.viewport_size().width, room.clone(), close.clone()));
+    crate::ui::popup::open(window, at, cx, move |place, window, cx| render(msg.clone(), place.anchor, window.viewport_size().width, room.clone(), close.clone(), cx));
 }
 
 fn open_sub(msg: &ChatMessage) -> Option<String> {
@@ -95,7 +94,7 @@ pub fn emote_links(e: &Emote) -> (Vec<(&'static str, String)>, Option<(&'static 
 }
 
 /// A menu row; `act` runs and then the menu closes.
-fn row(id: &str, icon_name: &str, label: impl Into<SharedString>, danger: bool, close: Rc<dyn Fn(&mut App)>, act: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
+pub fn row(id: &str, icon_name: &str, label: impl Into<SharedString>, danger: bool, close: Rc<dyn Fn(&mut App)>, act: impl Fn(&mut Window, &mut App) + 'static) -> AnyElement {
     let p = pal();
     let l = lay();
     div()
@@ -201,7 +200,7 @@ fn plain(msg_id: &str, id: &str, el: AnyElement) -> AnyElement {
 }
 
 /// The menu for `msg`, anchored at `at` (window coordinates).
-pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, viewport_w: Pixels, room: WeakEntity<Room>, close: Rc<dyn Fn(&mut App)>) -> AnyElement {
+pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, viewport_w: Pixels, room: WeakEntity<Room>, close: Rc<dyn Fn(&mut App)>, cx: &App) -> AnyElement {
     let p = pal();
     let l = lay();
     let sep = || div().my_1().h(px(1.)).bg(c(p.border_soft));
@@ -295,8 +294,9 @@ pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, viewport_w: Pixels, room
         let name = author.display_name.to_string();
         body = body.child(item("mm-copy-name", "at-sign", "Copy username".into(), false, Box::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(name.clone())))));
 
-        // Moderation needs an account on that platform; the API says if we aren't a mod.
-        let can_mod = author.platform != Platform::YouTube && config::account(author.platform).is_some() && !author.id.is_empty();
+        // Only when you moderate here, and them.
+        let role = crate::platforms::users::Role::of(&author);
+        let can_mod = room.upgrade().is_some_and(|r| r.read(cx).mod_access(&author, role) == crate::platforms::users::ModAccess::Allowed);
         if can_mod {
             let act = |action: ModAction| {
                 let (room, author) = (room.clone(), author.clone());
