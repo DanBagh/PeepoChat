@@ -1297,7 +1297,7 @@ impl Workspace {
                                 .bg(c(p.accent_soft))
                                 .text_size(px(11.))
                                 .text_color(c(p.text_dim))
-                                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Link previews, stream images and notifications are hidden. Change it in Settings > Chat.".into()), cx))
+                                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Streamer mode is on".into()), cx))
                                 .child(icon("eye-off", 11., p.accent))
                                 .child("Streamer mode"),
                         )
@@ -1319,7 +1319,7 @@ impl Workspace {
                 })).child(
                     icon_button("tb-split", "columns-2", 15.)
                         .on_mouse_down(MouseButton::Left, stop)
-                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Add a split (several chats side by side)".into()), cx))
+                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Add a split".into()), cx))
                         .on_click(cx.listener(|this, _, window, cx| {
                             let at = this.focused + 1;
                             this.push_pane(None, at, window, cx);
@@ -1380,12 +1380,12 @@ impl Workspace {
             State::UpToDate => return None,
             State::Available(r) => (
                 format!("Update to {}", r.version),
-                if r.asset.is_some() { "Download and install it; it runs the next time PeepoChat starts".into() } else { "Open the release page to download it".into() },
+                if r.asset.is_some() { "Download and install".into() } else { "Open the release page".into() },
                 "download",
             ),
             State::Installing(r) => (format!("Installing {}…", r.version), "Downloading the update".into(), "loader"),
-            State::Ready(r) => (format!("Restart for {}", r.version), "The update is installed; restart PeepoChat to use it".into(), "refresh-cw"),
-            State::Failed(r, e) => (format!("Update to {} failed", r.version), format!("{e}\nClick to try again, or download it from the release page")
+            State::Ready(r) => (format!("Restart for {}", r.version), "Restart to finish updating".into(), "refresh-cw"),
+            State::Failed(r, e) => (format!("Update to {} failed", r.version), format!("{e}\nClick to try again")
                 .into(), "triangle-alert"),
         };
         let ready = matches!(state, State::Ready(_));
@@ -1637,8 +1637,7 @@ impl Workspace {
             let infos: Vec<crate::model::ChannelInfo> = room.channels.iter().map(|c| c.info.read().clone()).collect();
             // Offline, the card is just one line per channel: the name already says who it is.
             let mut tip = if live {
-                let heading = if viewers > 0 { format!("{name} · {} watching", compact_number(viewers)) } else { name.to_string() };
-                widgets::RichTip::titled(None, heading).image(infos.iter().find_map(|i| i.thumbnail_url()))
+                widgets::RichTip::titled(None, name.clone()).total(viewers).image(infos.iter().find_map(|i| i.thumbnail_url()))
             } else {
                 widgets::RichTip::default()
             };
@@ -1648,16 +1647,12 @@ impl Workspace {
             for i in &infos {
                 let row = widgets::TipRow::new(Some(widgets::TipIcon::Platform(i.platform)), i.display_name.clone());
                 tip = tip.row(match &i.live {
-                    Some(l) => row.value(match (l.viewers, l.uptime()) {
-                        (Some(v), Some(up)) => format!("{} · {up}", compact_number(v)),
-                        (Some(v), None) => compact_number(v),
-                        (None, Some(up)) => up,
-                        (None, None) => "live".into(),
-                    }),
-                    None => row.value("offline").muted(),
+                    Some(l) if l.viewers.is_none() && l.uptime().is_none() => row.value("Live"),
+                    Some(l) => row.stats(l.viewers, l.uptime()),
+                    None => row.value("Offline").muted(),
                 });
             }
-            if live { tip.hint("Drag to reorder or split · right-click for more") } else { tip }
+            tip
         };
 
         let dragging_room = cx.has_active_drag() && !RESIZING.load(std::sync::atomic::Ordering::Relaxed);
@@ -1721,7 +1716,7 @@ impl Workspace {
         let unread = members.iter().any(|ix| self.rooms[*ix].read(cx).unread > 0);
         let mention = members.iter().any(|ix| self.rooms[*ix].read(cx).unread_mention);
         let names: Vec<String> = members.iter().map(|ix| self.rooms[*ix].read(cx).name.clone()).collect();
-        let tip: SharedString = format!("{}\n{}\n\nClick to {}. Right-click to rename or ungroup", folder.name, names.join(", "), if folder.expanded { "collapse" } else { "expand" }).into();
+        let tip: SharedString = format!("{}\n{}", folder.name, names.join(", ")).into();
         let fid = folder.id.clone();
         let fid2 = folder.id.clone();
         let dragging_room = cx.has_active_drag() && !RESIZING.load(std::sync::atomic::Ordering::Relaxed);
@@ -1853,7 +1848,7 @@ impl Workspace {
                     .text_size(px(10.5))
                     .text_color(c(p.faint))
                     .tooltip(move |_, cx| {
-                        TooltipView::build(TooltipContent::Text(format!("{hidden} offline channel{} hidden (Live only)", if hidden == 1 { "" } else { "s" }).into()), cx)
+                        TooltipView::build(TooltipContent::Text(format!("{hidden} offline channel{} hidden", if hidden == 1 { "" } else { "s" }).into()), cx)
                     })
                     .child(format!("+{hidden}"))
                     .into_any_element(),
@@ -1874,7 +1869,7 @@ impl Workspace {
                 .bg(c(p.elevated))
                 .cursor_pointer()
                 .hover(|s| s.bg(c(p.accent)).rounded(px(l.radius + 4.)))
-                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Add a channel (Twitch, Kick or YouTube)".into()), cx))
+                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Add a channel".into()), cx))
                 .on_click(cx.listener(|this, _, window, cx| this.open_add_dialog(None, window, cx)))
                 .child(gpui_kit::svg().path("icons/plus.svg").size(px(18.)).text_color(c(p.accent)).group_hover("add-room", |s| s.text_color(c(p.on_accent)))),
         );
@@ -2011,10 +2006,10 @@ impl Workspace {
                 .into_any_element(),
         };
         let tip: SharedString = match active.as_slice() {
-            [] => "Not signed in\nClick to sign in or open settings".into(),
+            [] => "Not signed in".into(),
             list => {
                 let lines: Vec<String> = list.iter().map(|a| format!("{} · {}", a.platform.label(), a.display_name)).collect();
-                format!("{}\n\nClick to switch accounts or open settings", lines.join("\n")).into()
+                lines.join("\n").into()
             }
         };
         let open = matches!(self.menu, Some((SideMenu::Account, ..)));
@@ -2307,7 +2302,7 @@ impl Workspace {
                                         .id(SharedString::from(format!("rm-unmerge-{:?}-{}", key.platform, key.id)))
                                         .rounded(px(3.))
                                         .hover(|s| s.bg(c(p.hover)))
-                                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Remove from this merged chat".into()), cx))
+                                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Remove from this chat".into()), cx))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
                                             let key = key.clone();
@@ -2332,7 +2327,7 @@ impl Workspace {
                             .child(div().flex_1().min_w_0().truncate().text_color(c(p.text_dim)).child(info.display_name.clone()))
                             .child(div().text_size(px(10.5)).text_color(c(if linked { p.success } else { p.warning })).child(if linked { "7TV linked" } else { "same name" }))
                             .child(icon("plus", 13., p.accent))
-                            .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(if linked { "Also streams here (linked on 7TV). Click to merge into this chat".into() } else { "A channel with the same name. Click to merge into this chat".into() }), cx))
+                            .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(if linked { "Linked on 7TV · merge into this chat".into() } else { "Same name · merge into this chat".into() }), cx))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 close(this);
                                 let info = info.clone();
@@ -2548,7 +2543,7 @@ impl Workspace {
         col = if across { col.h_full().px_1().border_r_1() } else { col.flex_col().py_1().border_b_1() };
         for (i, layout) in layouts.iter().enumerate() {
             let active = layout.rooms == current;
-            let tip: SharedString = format!("{}\n{} chats side by side\n\nRight-click to rename or delete", layout.name, layout.rooms.len()).into();
+            let tip: SharedString = format!("{} · {} chats", layout.name, layout.rooms.len()).into();
             col = col.child(
                 div()
                     .id(("layout", i))
@@ -2576,7 +2571,7 @@ impl Workspace {
         if multi && !layouts.iter().any(|ly| ly.rooms == current) {
             col = col.child(
                 icon_button("save-layout", "bookmark-plus", 15.)
-                    .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Save the current splits as a layout".into()), cx))
+                    .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Save as a layout".into()), cx))
                     .on_click(cx.listener(|this, _, _, cx| this.save_layout(cx))),
             );
         }
@@ -2602,7 +2597,7 @@ impl Workspace {
                     .text_center()
                     .text_size(px(13.5))
                     .text_color(c(p.muted))
-                    .child("One native chat for Twitch, Kick and YouTube. Add a streamer and PeepoChat will find their other channels and merge them into a single chat."),
+                    .child("Twitch, Kick and YouTube chat in one place."),
             )
             .child(widgets::button("welcome-add", "Add a channel", true).on_click(cx.listener(|this, _, window, cx| this.open_add_dialog(None, window, cx))))
             .into_any_element()
@@ -2718,7 +2713,7 @@ impl Render for Workspace {
                             .bg(c(p.bg))
                             .cursor_col_resize()
                             .child(div().w(px(1.)).h_full().bg(c(p.border)).group_hover("divider", |s| s.w(px(3.)).bg(c(p.accent))))
-                                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Drag to resize · double-click to make all splits equal".into()), cx))
+                                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Double-click to even out".into()), cx))
                                 .on_click(cx.listener(|this, ev: &gpui_kit::ClickEvent, _, cx| {
                                     if ev.click_count() >= 2 {
                                         this.reset_widths(cx);

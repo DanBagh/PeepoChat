@@ -259,7 +259,7 @@ impl Render for MentionsPage {
             .when(count > 0, |d| {
                 d.child(
                     icon_button("mentions-clear", "trash", 14.)
-                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Clear all mentions".into()), cx))
+                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Clear all".into()), cx))
                         .on_click(cx.listener(|this, _, _, cx| {
                             mentions::clear();
                             this.fresh.clear();
@@ -269,7 +269,7 @@ impl Render for MentionsPage {
             })
             .child(
                 icon_button("mentions-close", "x", 15.)
-                    .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Back to chats".into()), cx))
+                    .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Close".into()), cx))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(MentionsEvent::Close))),
             );
         let body = if count == 0 {
@@ -290,7 +290,7 @@ impl Render for MentionsPage {
                         .text_center()
                         .text_size(px(12.5))
                         .text_color(c(p.faint))
-                        .child("Messages in any open chat that @ you, use your name, or use one of your mention words (Settings) collect here."),
+                        .child("Messages that mention you show up here."),
                 )
                 .into_any_element()
         } else {

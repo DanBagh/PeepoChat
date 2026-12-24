@@ -190,7 +190,7 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                 .id(("reply-head", ix))
                 .cursor_pointer()
                 .hover(|s| s.text_color(c(pal().text_dim)))
-                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Show the whole conversation".into()), cx))
+                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Show conversation".into()), cx))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     let _ = room.update(cx, |r, cx| {
@@ -349,7 +349,7 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                         .rounded(px(4.))
                         .cursor_pointer()
                         .hover(|s| s.bg(c(pal().hover)))
-                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Copy text (right-click the message for more)".into()), cx))
+                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Copy".into()), cx))
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(plain2.clone()));
                             let _ = room2.update(cx, |_, _| {});

@@ -69,8 +69,7 @@ pub enum TooltipContent {
     Badge(Arc<Badge>),
     Link(Arc<crate::embeds::LinkPreview>),
     Image { url: String, caption: SharedString },
-    /// A heading, rows with an icon and an optional right-aligned value, and
-    /// a faint hint line at the bottom.
+    /// A heading, and rows with an icon and an optional right-aligned value.
     Rich(RichTip),
 }
 
@@ -90,11 +89,40 @@ pub struct TipRow {
     pub value: Option<SharedString>,
     /// Drawn in the muted colour (secondary details).
     pub muted: bool,
+    pub stats: Stats,
+}
+
+/// How a live channel is doing: viewers and time live, drawn as icons with numbers.
+#[derive(Clone, Default)]
+pub struct Stats {
+    pub viewers: Option<u64>,
+    pub uptime: Option<String>,
+    /// The viewers of every channel in the chat together.
+    pub total: bool,
+}
+
+impl Stats {
+    fn render(&self) -> Option<gpui_kit::Div> {
+        let p = pal();
+        let part = |name: &'static str, text: String| div().flex().items_center().gap(px(3.)).child(icon(name, 12., p.muted)).child(text);
+        (self.viewers.is_some() || self.uptime.is_some()).then(|| {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .pl_3()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(p.text))
+                .children(self.viewers.map(|v| part("users", if self.total { format!("{} total", crate::ui::compact_number(v)) } else { crate::ui::compact_number(v) })))
+                .children(self.uptime.clone().map(|u| part("clock", u)))
+        })
+    }
 }
 
 impl TipRow {
     pub fn new(icon: Option<TipIcon>, label: impl Into<SharedString>) -> Self {
-        Self { icon, label: label.into(), value: None, muted: false }
+        Self { icon, label: label.into(), value: None, muted: false, stats: Stats::default() }
     }
     pub fn value(mut self, v: impl Into<SharedString>) -> Self {
         self.value = Some(v.into());
@@ -104,6 +132,10 @@ impl TipRow {
         self.muted = true;
         self
     }
+    pub fn stats(mut self, viewers: Option<u64>, uptime: Option<String>) -> Self {
+        self.stats = Stats { viewers, uptime, total: false };
+        self
+    }
 }
 
 #[derive(Clone, Default)]
@@ -111,8 +143,9 @@ pub struct RichTip {
     /// A 16:9 picture above everything else (stream thumbnails).
     pub image: Option<String>,
     pub title: Option<(Option<TipIcon>, SharedString)>,
+    /// Beside the title.
+    pub stats: Stats,
     pub rows: Vec<TipRow>,
-    pub hint: Option<SharedString>,
 }
 
 impl RichTip {
@@ -127,8 +160,9 @@ impl RichTip {
         self.image = url;
         self
     }
-    pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
-        self.hint = Some(hint.into());
+    /// Viewers of all the chat's channels, beside the title.
+    pub fn total(mut self, viewers: u64) -> Self {
+        self.stats = Stats { viewers: (viewers > 0).then_some(viewers), uptime: None, total: true };
         self
     }
 }
@@ -196,7 +230,7 @@ impl Render for TooltipView {
                     col = col.child(div().w(px(320.)).h(px(180.)).mb(px(2.)).rounded(px(6.)).overflow_hidden().bg(c(p.elevated_2)).child(crate::images::remote_image(url.clone(), 320., 180., 6.)));
                 }
                 if let Some((ic, title)) = &tip.title {
-                    col = col.child(div().flex().items_center().gap_1p5().font_weight(FontWeight::SEMIBOLD).children(ic.as_ref().map(tip_icon)).child(div().flex_1().min_w_0().child(title.clone())));
+                    col = col.child(div().flex().items_center().gap_1p5().font_weight(FontWeight::SEMIBOLD).children(ic.as_ref().map(tip_icon)).child(div().flex_1().min_w_0().child(title.clone())).children(tip.stats.render()));
                 }
                 if !tip.rows.is_empty() {
                     col = col.child(div().flex().flex_col().gap(px(3.)).children(tip.rows.iter().map(|r| {
@@ -205,16 +239,11 @@ impl Render for TooltipView {
                             .items_center()
                             .gap_1p5()
                             .text_color(c(if r.muted { p.muted } else { p.text_dim }))
-                            .child(match &r.icon {
-                                Some(i) => tip_icon(i),
-                                None => div().w(px(13.)).flex_none().into_any_element(),
-                            })
+                            .children(r.icon.as_ref().map(tip_icon))
                             .child(div().flex_1().min_w_0().child(r.label.clone()))
                             .children(r.value.clone().map(|v| div().pl_3().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(c(p.text)).child(v)))
+                            .children(r.stats.render())
                     })));
-                }
-                if let Some(h) = &tip.hint {
-                    col = col.child(div().mt(px(2.)).pt(px(5.)).border_t_1().border_color(c(p.border_soft)).text_size(px(11.)).text_color(c(p.faint)).child(h.clone()));
                 }
                 panel.child(col)
             }

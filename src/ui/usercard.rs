@@ -274,7 +274,7 @@ impl UserCard {
             return;
         }
         if self.author.platform != Platform::Twitch {
-            self.end_note = Some("Older messages are only kept while PeepoChat is open".into());
+            self.end_note = Some("No older messages".into());
             cx.notify();
             return;
         }
@@ -460,7 +460,7 @@ impl UserCard {
                             .font_weight(FontWeight::BOLD)
                             .text_color(c(0xFFFFFFFF))
                             .child(match lv.viewers {
-                                Some(n) => format!("LIVE · {}", compact_number(n)),
+                                Some(n) => format!("LIVE {}", compact_number(n)),
                                 None => "LIVE".into(),
                             }),
                     )
@@ -609,14 +609,14 @@ impl UserCard {
         if !is_me {
             let login = author.login.clone();
             let quiet = crate::highlights::is_user_quiet(&login);
-            let tip = if quiet { "Highlight their messages again" } else { "Never highlight their messages or count them as mentions" };
+            let tip = if quiet { "Highlight again" } else { "Never highlight" };
             row = row.child(toggle("uc-quiet", "bell-off", tip.into(), quiet).on_click(cx.listener(move |_, _, _, cx| {
                 crate::highlights::set_user_quiet(&login, !quiet);
                 cx.refresh_windows();
             })));
             let login = author.login.clone();
             let ignored = crate::highlights::is_user_ignored(&login);
-            let tip = if ignored { "Show their new messages again" } else { "Hide their new messages in PeepoChat, in every chat" };
+            let tip = if ignored { "Stop hiding" } else { "Hide their messages" };
             row = row.child(toggle("uc-ignore", "eye-off", tip.into(), ignored).on_click(cx.listener(move |_, _, _, cx| {
                 crate::highlights::set_user_ignored(&login, !ignored);
                 cx.notify();
@@ -641,7 +641,7 @@ impl UserCard {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(c(p.text_dim)).child(format!("Block {name} on Twitch? It can have side effects like unfollowing.")))
+                    .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(c(p.text_dim)).child(format!("Block {name} on Twitch? They will also stop following you.")))
                     .child(widgets::button("uc-block-yes", "Block", false).text_color(c(p.danger)).on_click(cx.listener(|this, _, _, cx| this.set_blocked(true, cx))))
                     .child(widgets::button("uc-block-no", "Cancel", false).on_click(cx.listener(|this, _, _, cx| {
                         this.confirm_block = false;

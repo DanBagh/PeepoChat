@@ -187,7 +187,7 @@ impl Render for AddChannel {
         match &self.phase {
             Phase::Idle => {
                 body = body.child(div().text_size(px(12.5)).text_color(c(pal().muted)).child(
-                    "PeepoChat checks 7TV-linked accounts and same-name channels on the other platforms, so you can merge them into one chat.",
+                    "Their channels on other platforms are found for you.",
                 ));
             }
             Phase::Searching => {
@@ -200,9 +200,9 @@ impl Render for AddChannel {
                 body = body.child(div().p_3().rounded(px(10.)).bg(c(pal().elevated_2)).child(Self::channel_card(main)));
                 body = body.child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c(pal().text_dim)).child("Also streams on"));
                 if *detecting {
-                    body = body.child(div().flex().items_center().gap_2().text_size(px(12.5)).text_color(c(pal().muted)).child(icon("loader-circle", 14., pal().muted)).child("Searching Twitch, Kick and YouTube… You can open the chat now; matches will show up when you right-click it in the sidebar."));
+                    body = body.child(div().flex().items_center().gap_2().text_size(px(12.5)).text_color(c(pal().muted)).child(icon("loader-circle", 14., pal().muted)).child("Searching other platforms…"));
                 } else if sisters.is_empty() {
-                    body = body.child(div().text_size(px(12.5)).text_color(c(pal().faint)).child("No matching channels found on other platforms."));
+                    body = body.child(div().text_size(px(12.5)).text_color(c(pal().faint)).child("Nothing found on other platforms."));
                 } else {
                     for (i, (cand, on)) in sisters.iter().enumerate() {
                         let (label, color) = match cand.source {
