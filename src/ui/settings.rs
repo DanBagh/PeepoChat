@@ -271,7 +271,7 @@ impl SettingsPanel {
                     .flex_col()
                     .gap(px(2.))
                     .child(div().text_size(px(13.)).text_color(c(p.text)).child(label))
-                    .child(div().text_size(px(11.5)).text_color(c(p.muted)).child(desc)),
+                    .when(!desc.is_empty(), |d| d.child(div().text_size(px(11.5)).text_color(c(p.muted)).child(desc))),
             )
             .child(
                 div()
@@ -318,7 +318,7 @@ impl SettingsPanel {
                     .flex_col()
                     .gap(px(2.))
                     .child(div().text_size(px(13.)).text_color(c(p.text)).child(label))
-                    .child(div().text_size(px(11.5)).text_color(c(p.muted)).child(desc)),
+                    .when(!desc.is_empty(), |d| d.child(div().text_size(px(11.5)).text_color(c(p.muted)).child(desc))),
             )
             .child(div().flex().flex_wrap().gap(px(6.)).children(pills))
     }
@@ -351,7 +351,7 @@ impl SettingsPanel {
         let accounts: Vec<config::Account> = config::config().read().accounts.list.clone();
         let mut list = div().flex().flex_col().gap_2();
         if accounts.is_empty() {
-            list = list.child(card().text_size(px(12.5)).text_color(c(p.muted)).child("You're not signed in anywhere. Chats are read-only until you sign in; add an account below."));
+            list = list.child(card().text_size(px(12.5)).text_color(c(p.muted)).child("Not signed in. Chats are read-only."));
         }
         if crate::platforms::eventsub::missing_scopes() && config::account(Platform::Twitch).is_some() {
             list = list.child(
@@ -368,7 +368,7 @@ impl SettingsPanel {
                             .flex_col()
                             .gap_0p5()
                             .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("Sign in to Twitch again for whispers, AutoMod and blocking"))
-                            .child(div().text_size(px(12.)).text_color(c(p.muted)).child("Your Twitch sign-in is from before PeepoChat could do all of this: whispers, messages AutoMod holds, blocking chatters, and making moderators and VIPs in your own channel. Signing in again adds the permissions that are missing.")),
+                            .child(div().text_size(px(12.)).text_color(c(p.muted)).child("Your sign-in is missing newer permissions.")),
                     )
                     .child(button("twitch-rescope", "Sign in again", true).on_click(cx.listener(|this, _, _, cx| this.login(Platform::Twitch, cx)))),
             );
@@ -486,12 +486,12 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap_3()
-            .child(page_title("Accounts", "Sign in to chat. You can add several accounts on the same platform and pick which one you chat as; in merged chats the selector next to the message box picks the platform."))
+            .child(page_title("Accounts", ""))
             .child(list)
             .child(section("Add an account"))
             .child(add)
             .children(status)
-            .child(note("Mention words on an account only count in chats on that account's platform. Words that should count everywhere go on the Mentions page."))
+            .child(note("Mention words here only count on that account's platform."))
     }
 
     fn page_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
@@ -502,7 +502,7 @@ impl SettingsPanel {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(page_title("Theme editor", "Edits a copy of the current theme. The preview shows your changes; the app keeps its theme until you save."))
+                .child(page_title("Theme editor", ""))
                 .child(div().flex_1().min_h_0().child(editor.clone()))
                 .into_any_element();
         }
@@ -578,7 +578,7 @@ impl SettingsPanel {
                                 .text_color(c(p.danger))
                                 .when(confirming, |d| d.bg(c(p.danger)).text_color(c(p.on_accent)))
                                 .when(!confirming, |d| d.hover(|s| s.bg(c(p.hover))))
-                                .tooltip(|_, cx| crate::ui::widgets::TooltipView::build(crate::ui::widgets::TooltipContent::Text("Delete this theme".into()), cx))
+                                .tooltip(|_, cx| crate::ui::widgets::TooltipView::build(crate::ui::widgets::TooltipContent::Text("Delete".into()), cx))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     if this.confirm_delete.as_deref() != Some(tname.as_str()) {
@@ -601,12 +601,12 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap_3()
-            .child(page_title("Appearance", "Pick a theme, or make your own in the editor."))
+            .child(page_title("Appearance", ""))
             .child(rows)
             .child(Self::choice(
                 "sidebar-side",
                 "Sidebar position",
-                "Which edge of the window your chats run along",
+                "",
                 config::SidebarSide::ALL.iter().map(|s| (*s, s.label())).collect(),
                 config::config().read().settings.sidebar_side,
                 |s, v| s.sidebar_side = v,
@@ -620,7 +620,7 @@ impl SettingsPanel {
                     .child(button("theme-edit", "Open theme editor", true).on_click(cx.listener(|this, _, window, cx| this.open_editor(window, cx))))
                     .child(button("theme-copy", "Copy to share", false).on_click(cx.listener(|this, _, _, cx| {
                         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(theme::export_current()));
-                        this.theme_note = Some((true, "Theme copied. Anyone can paste it with Paste theme.".into()));
+                        this.theme_note = Some((true, "Theme copied.".into()));
                         cx.notify();
                     })))
                     .child(button("theme-paste", "Paste theme", false).on_click(cx.listener(|this, _, _, cx| {
@@ -640,7 +640,7 @@ impl SettingsPanel {
                     })),
             )
             .when_some(theme_note, |d, (ok, text)| d.child(div().text_size(px(12.)).text_color(if ok { c(p.muted) } else { c(p.danger) }).child(text)))
-            .child(note("Themes are JSON files in the themes folder covering colours, fonts and spacing; edits to a file there show up live. A theme can start with \"base\": \"Classic Compact\" and list only what it changes."))
+            .child(note("Themes are JSON files. Edits to one show up live."))
             .into_any_element()
     }
 
@@ -664,25 +664,25 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap_1()
-            .child(page_title("Chat", "How messages look and what they show."))
-            .child(Self::toggle("Timestamps", "Show the time next to each message", s.show_timestamps, |s, v| s.show_timestamps = v, cx))
+            .child(page_title("Chat", ""))
+            .child(Self::toggle("Timestamps", "", s.show_timestamps, |s, v| s.show_timestamps = v, cx))
             .child(Self::choice(
                 "clock",
                 "Clock",
-                "How times are written in chat and on the Mentions page",
+                "",
                 crate::clock::Clock::ALL.iter().map(|c| (*c, c.label())).collect(),
                 s.clock,
                 |s, v| s.clock = v,
                 cx,
             ))
-            .child(Self::toggle("Seconds in times", "Show seconds next to each message, like 2:05:09 PM", s.clock_seconds, |s, v| s.clock_seconds = v, cx))
-            .child(Self::toggle("Platform icons", "Mark which platform each chatter is on in merged chats", s.show_platform_icons, |s, v| s.show_platform_icons = v, cx))
-            .child(Self::toggle("Animated emotes", "Play GIF and animated WebP emotes", s.animate_emotes, |s, v| s.animate_emotes = v, cx))
-            .child(Self::toggle("Link previews", "Show titles and details for links (contacts the linked site)", s.link_previews, |s, v| s.link_previews = v, cx))
-            .child(Self::toggle("Inline audio player", "Play .mp3, .ogg and .wav links right in chat", s.inline_audio, |s, v| s.inline_audio = v, cx))
-            .child(Self::toggle("Streamer mode", "Hide link previews, stream preview images and desktop notifications", s.streamer_mode, |s, v| s.streamer_mode = v, cx))
-            .child(Self::toggle("Streamer mode while OBS runs", "Turn streamer mode on by itself whenever OBS is open", s.streamer_mode_obs, |s, v| s.streamer_mode_obs = v, cx))
-            .child(Self::toggle("Live notifications", "A desktop notification when one of your channels goes live (a note is always added to its chat)", s.live_notifications, |s, v| s.live_notifications = v, cx))
+            .child(Self::toggle("Seconds in times", "", s.clock_seconds, |s, v| s.clock_seconds = v, cx))
+            .child(Self::toggle("Platform icons", "In merged chats", s.show_platform_icons, |s, v| s.show_platform_icons = v, cx))
+            .child(Self::toggle("Animated emotes", "", s.animate_emotes, |s, v| s.animate_emotes = v, cx))
+            .child(Self::toggle("Link previews", "Contacts the linked site", s.link_previews, |s, v| s.link_previews = v, cx))
+            .child(Self::toggle("Inline audio player", "For .mp3, .ogg and .wav links", s.inline_audio, |s, v| s.inline_audio = v, cx))
+            .child(Self::toggle("Streamer mode", "Hides link previews, stream images and notifications", s.streamer_mode, |s, v| s.streamer_mode = v, cx))
+            .child(Self::toggle("Streamer mode while OBS runs", "", s.streamer_mode_obs, |s, v| s.streamer_mode_obs = v, cx))
+            .child(Self::toggle("Live notifications", "When one of your channels goes live", s.live_notifications, |s, v| s.live_notifications = v, cx))
     }
 
     fn page_mentions(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -693,7 +693,7 @@ impl SettingsPanel {
             .gap_3()
             .child(page_title(
                 "Mentions",
-                "Messages that @ you, use your name or one of your mention words are highlighted and collected on the Mentions page (the @ button in the sidebar).",
+                "",
             ))
             .child(
                 card()
@@ -701,10 +701,10 @@ impl SettingsPanel {
                     .flex_col()
                     .gap_1p5()
                     .child(div().text_size(px(13.)).child("Mention words for every chat"))
-                    .child(div().text_size(px(12.)).text_color(c(pal().muted)).child("Count in chats on any platform, credited to the account you chat as there. Separate words with commas."))
+                    .child(div().text_size(px(12.)).text_color(c(pal().muted)).child("Separated by commas"))
                     .child(Input::new(&self.mention_words)),
             )
-            .child(note("Your account names count automatically, but only on their own platform: your Twitch name isn't a mention in a Kick chat. Each account can have its own extra words on the Accounts page."))
+            .child(note("Your own names already count, each on its own platform."))
             .child(
                 card()
                     .flex()
@@ -719,9 +719,9 @@ impl SettingsPanel {
                             .gap_0p5()
                             .child(div().text_size(px(13.)).child("Words for some chats only"))
                             .child(div().text_size(px(12.)).text_color(c(pal().muted)).child(match scoped {
-                                0 => "A word like \"dan\" can count as a mention only in the chats you pick. These are highlights with Mention on and a list of chats.".to_string(),
-                                1 => "1 highlight counts as a mention in only some chats.".to_string(),
-                                n => format!("{n} highlights count as mentions in only some chats."),
+                                0 => "Highlights with Mention on and a list of chats".to_string(),
+                                1 => "1 highlight".to_string(),
+                                n => format!("{n} highlights"),
                             })),
                     )
                     .child(div().flex_none().child(button("mention-scoped-add", "Add one", false).on_click(cx.listener(|this, _, _, cx| {
@@ -833,9 +833,9 @@ impl SettingsPanel {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(chip(("hl-kind", ix), if r.user { "Chatter" } else { "Text" }, if r.user { "user" } else { "message-square" }, false, "Match the message text or the chatter's name. Click to switch.").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.user = !r.user, cx)))
+                            .child(chip(("hl-kind", ix), if r.user { "Chatter" } else { "Text" }, if r.user { "user" } else { "message-square" }, false, "Match text or a chatter").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.user = !r.user, cx)))
                             .child(div().flex_1().min_w_0().child(Input::new(input)))
-                            .child(crate::ui::widgets::icon_button(("hl-del", ix), "x", 14.).tooltip(|_, cx| crate::ui::widgets::TooltipView::build(crate::ui::widgets::TooltipContent::Text("Delete this highlight".into()), cx)).on_click(cx.listener(move |this, _, _, cx| {
+                            .child(crate::ui::widgets::icon_button(("hl-del", ix), "x", 14.).tooltip(|_, cx| crate::ui::widgets::TooltipView::build(crate::ui::widgets::TooltipContent::Text("Delete".into()), cx)).on_click(cx.listener(move |this, _, _, cx| {
                                 {
                                     let mut cfg = config::config().write();
                                     if ix < cfg.settings.highlights.len() {
@@ -857,7 +857,7 @@ impl SettingsPanel {
                             .child(chip(("hl-on", ix), if r.enabled { "On" } else { "Off" }, "power", r.enabled, "Turn this highlight on or off").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.enabled = !r.enabled, cx)))
                             .child(chip(("hl-re", ix), "Regex", "regex", r.regex, "Treat the pattern as a regular expression").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.regex = !r.regex, cx)))
                             .child(chip(("hl-case", ix), "Match case", "case-sensitive", r.case_sensitive, "Only match the same upper and lower case").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.case_sensitive = !r.case_sensitive, cx)))
-                            .child(chip(("hl-mention", ix), "Mention", "at-sign", r.mention, "Also count as a mention: the Mentions page and the sidebar badge").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.mention = !r.mention, cx)))
+                            .child(chip(("hl-mention", ix), "Mention", "at-sign", r.mention, "Count as a mention").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.mention = !r.mention, cx)))
                             .child(div().flex_1())
                             .child(colors),
                     )
@@ -869,7 +869,7 @@ impl SettingsPanel {
                             .child(div().flex_none().text_size(px(12.)).text_color(c(p.muted)).child("Only in"))
                             .child(div().flex_1().min_w_0().child(Input::new(channels))),
                     )
-                    .when(!valid, |d| d.child(div().text_size(px(11.5)).text_color(c(p.danger)).child("This isn't a valid regular expression, so it's skipped."))),
+                    .when(!valid, |d| d.child(div().text_size(px(11.5)).text_color(c(p.danger)).child("Invalid regex"))),
             );
         }
         let add = |kind_user: bool| {
@@ -884,7 +884,7 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap_3()
-            .child(page_title("Highlights", "Colour messages that contain a word or phrase, or that come from certain chatters. The first matching rule wins; your own mentions always use the mention colours."))
+            .child(page_title("Highlights", "The first match wins."))
             .when(rules.is_empty(), |d| d.child(note("No highlights yet.")))
             .child(list)
             .child(
@@ -894,7 +894,7 @@ impl SettingsPanel {
                     .child(button("hl-add-text", "Add phrase", true).on_click(cx.listener(add(false))))
                     .child(button("hl-add-user", "Add chatter", false).on_click(cx.listener(add(true)))),
             )
-            .child(note("Phrases match whole words (\"gg\" doesn't match \"eggs\") and ignore case unless Match case is on. With Regex on, the pattern is used as written."))
+            .child(note("Phrases match whole words."))
     }
 
     fn page_ignored(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -903,14 +903,14 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap_3()
-            .child(page_title("Ignored", "Hide messages from some chatters, or that contain some words. They're dropped as they arrive, so they don't show anywhere."))
+            .child(page_title("Ignored", ""))
             .child(
                 card()
                     .flex()
                     .flex_col()
                     .gap_1p5()
                     .child(div().text_size(px(13.)).child("Ignored chatters"))
-                    .child(div().text_size(px(12.)).text_color(c(pal().muted)).child("Names on any platform, separated by commas. You can also ignore someone from their user card."))
+                    .child(div().text_size(px(12.)).text_color(c(pal().muted)).child("Separated by commas"))
                     .child(Input::new(&self.ignored_users)),
             )
             .child(
@@ -919,7 +919,7 @@ impl SettingsPanel {
                     .flex_col()
                     .gap_1p5()
                     .child(div().text_size(px(13.)).child("Ignored phrases"))
-                    .child(div().text_size(px(12.)).text_color(c(pal().muted)).child("Messages containing any of these are hidden, whatever the case. Separate them with commas."))
+                    .child(div().text_size(px(12.)).text_color(c(pal().muted)).child("Separated by commas"))
                     .child(Input::new(&self.ignored_phrases)),
             )
             .child(
@@ -928,10 +928,10 @@ impl SettingsPanel {
                     .flex_col()
                     .gap_1p5()
                     .child(div().text_size(px(13.)).child("Never highlighted"))
-                    .child(div().text_size(px(12.)).text_color(c(pal().muted)).child("Messages from these chatters still show, but never as a highlight or a mention. You can also set this from their user card."))
+                    .child(div().text_size(px(12.)).text_color(c(pal().muted)).child("Chatters, separated by commas"))
                     .child(Input::new(&self.quiet_users)),
             )
-            .child(note("Changes apply to new messages; ones already in chat stay until they scroll away."))
+            .child(note("Applies to new messages."))
     }
 
     fn page_about(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -940,9 +940,9 @@ impl SettingsPanel {
         let s = config::config().read().settings.clone();
         let status: String = match update::current_state() {
             State::UpToDate => self.update_note.clone().unwrap_or_else(|| "Updates are checked every hour.".into()),
-            State::Available(r) => format!("{} {} is available. Install it from the button in the title bar.", if r.preview { "Preview" } else { "Version" }, r.version),
+            State::Available(r) => format!("{} {} is available.", if r.preview { "Preview" } else { "Version" }, r.version),
             State::Installing(r) => format!("Installing {}…", r.version),
-            State::Ready(r) => format!("{} is installed and runs the next time PeepoChat starts.", r.version),
+            State::Ready(r) => format!("{} is ready. Restart to use it.", r.version),
             State::Failed(r, e) => format!("Installing {} failed: {e}", r.version),
         };
         let checking = self.checking;
@@ -950,7 +950,7 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap_1()
-            .child(page_title("About", "Version and updates."))
+            .child(page_title("About", ""))
             .child(
                 card()
                     .flex()
@@ -990,7 +990,7 @@ impl SettingsPanel {
                         })),
                     ),
             )
-            .child(Self::toggle("Preview updates", "Also offer preview releases, which get new features first and may have rough edges", s.preview_updates, |s, v| s.preview_updates = v, cx))
+            .child(Self::toggle("Preview updates", "New features first, may have bugs", s.preview_updates, |s, v| s.preview_updates = v, cx))
             .child(
                 div()
                     .id("releases-link")
@@ -1012,9 +1012,9 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap_1()
-            .child(page_title("7TV", "Emotes, name paints and badges from 7TV."))
-            .child(Self::toggle("Name paints", "Show 7TV name paints, and let other 7TV users see yours when you chat", s.seventv_paints, |s, v| s.seventv_paints = v, cx))
-            .child(Self::toggle("Live emote updates", "Apply 7TV emote changes in real time", s.seventv_live_updates, |s, v| s.seventv_live_updates = v, cx))
+            .child(page_title("7TV", ""))
+            .child(Self::toggle("Name paints", "Also lets others see yours", s.seventv_paints, |s, v| s.seventv_paints = v, cx))
+            .child(Self::toggle("Live emote updates", "", s.seventv_live_updates, |s, v| s.seventv_live_updates = v, cx))
     }
 }
 
@@ -1098,7 +1098,7 @@ fn page_title(title: &'static str, desc: &'static str) -> impl IntoElement {
         .gap_1()
         .pb_2()
         .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).child(title))
-        .child(div().text_size(px(12.5)).text_color(c(pal().muted)).child(desc))
+        .when(!desc.is_empty(), |d| d.child(div().text_size(px(12.5)).text_color(c(pal().muted)).child(desc)))
 }
 
 fn section(title: &'static str) -> impl IntoElement {

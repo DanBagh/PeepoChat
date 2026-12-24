@@ -306,7 +306,7 @@ impl Render for ThemeEditor {
                             .gap_2()
                             .child(div().text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(c(p.muted)).child("PREVIEW"))
                             .child(preview(&self.draft))
-                            .child(div().text_size(px(11.5)).text_color(c(p.faint)).child("Only this preview changes while you edit. Save to use the theme.")),
+                            .child(div().text_size(px(11.5)).text_color(c(p.faint)).child("Save to use it.")),
                     ),
             )
             .child(footer)

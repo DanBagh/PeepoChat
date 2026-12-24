@@ -120,27 +120,6 @@ pub fn seventv_badge_for(platform: Platform, user_id: &str) -> Option<Arc<Badge>
     cos.badges.get(id).cloned()
 }
 
-/// Every emote name usable in `channel` (for tab-completion), sorted.
-pub fn completion_names(channel: &ChannelState) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    {
-        let ch = channel.emotes.read();
-        names.extend(ch.seventv.keys().cloned());
-        names.extend(ch.bttv.keys().cloned());
-        names.extend(ch.ffz.keys().cloned());
-        names.extend(ch.native.keys().cloned());
-    }
-    {
-        let g = global().read();
-        names.extend(g.seventv.keys().cloned());
-        names.extend(g.bttv.keys().cloned());
-        names.extend(g.ffz.keys().cloned());
-    }
-    names.sort_unstable_by_key(|n| n.to_lowercase());
-    names.dedup();
-    names
-}
-
 /// Every emote you can type in these channels, channel ones first: your own Twitch emotes (subscriptions, follower emotes) on Twitch, your 7TV personal emotes, then the channels' 7TV/BTTV/FFZ/native emotes, then globals. The first emote with a given name wins, as in chat.
 fn typeable(channels: &[Arc<ChannelState>]) -> Vec<Arc<Emote>> {
     let mut out: Vec<Arc<Emote>> = Vec::new();
@@ -185,22 +164,43 @@ fn typeable(channels: &[Arc<ChannelState>]) -> Vec<Arc<Emote>> {
     out
 }
 
-/// Emotes matching what you've typed so far, for the suggestion list: names starting with it first, then names containing it, shorter names first; case doesn't matter.
-pub fn suggest(channels: &[Arc<ChannelState>], typed: &str, limit: usize) -> Vec<Arc<Emote>> {
-    let q = typed.to_lowercase();
-    if q.is_empty() {
+/// How well an emote's name fits what was typed, lowest first: names starting with it before names containing it, shorter names first. Case doesn't matter for matching, but typing a capital puts names spelled that way ahead, and otherwise it only settles ties.
+fn fit(name: &str, typed: &str) -> Option<(bool, bool, usize, bool, String)> {
+    let (n, q) = (name.to_lowercase(), typed.to_lowercase());
+    if !n.contains(&q) {
+        return None;
+    }
+    let other_case = !name.contains(typed);
+    let capitals = typed.chars().any(char::is_uppercase);
+    Some((!n.starts_with(&q), capitals && other_case, n.chars().count(), other_case, n))
+}
+
+/// Emotes matching what you've typed so far, best first (see [`fit`]). `overlays` keeps only zero-width emotes, and lists them all when nothing was typed.
+pub fn suggest(channels: &[Arc<ChannelState>], typed: &str, limit: usize, overlays: bool) -> Vec<Arc<Emote>> {
+    if typed.is_empty() && !overlays {
         return Vec::new();
     }
-    let mut hits: Vec<(u8, usize, String, Arc<Emote>)> = typeable(channels)
-        .into_iter()
-        .filter_map(|e| {
-            let n = e.name.to_lowercase();
-            let rank = if n.starts_with(&q) { 0 } else if n.contains(&q) { 1 } else { return None };
-            Some((rank, n.len(), n, e))
-        })
-        .collect();
-    hits.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
-    hits.into_iter().take(limit).map(|h| h.3).collect()
+    let mut hits: Vec<_> = typeable(channels).into_iter().filter(|e| e.zero_width || !overlays).filter_map(|e| Some((fit(&e.name, typed)?, e))).collect();
+    hits.sort_by(|a, b| a.0.cmp(&b.0));
+    hits.into_iter().take(limit).map(|h| h.1).collect()
+}
+
+#[cfg(test)]
+mod fit_tests {
+    fn order(typed: &str, names: &[&'static str]) -> Vec<&'static str> {
+        let mut v: Vec<_> = names.iter().filter_map(|n| Some((super::fit(n, typed)?, *n))).collect();
+        v.sort();
+        v.into_iter().map(|x| x.1).collect()
+    }
+
+    #[test]
+    fn best_emote_first() {
+        assert_eq!(order("kap", &["KappaPride", "MiniKap", "Kappa", "LUL"]), ["Kappa", "KappaPride", "MiniKap"]);
+        // A capital asks for that spelling, even when it's longer.
+        assert_eq!(order("PAJ", &["pajaW", "PAJAWWW"]), ["PAJAWWW", "pajaW"]);
+        // Same length: the one spelled as typed.
+        assert_eq!(order("pajaw", &["PAJAW", "pajaw"]), ["pajaw", "PAJAW"]);
+    }
 }
 
 /// The emote a word in your draft would become, for the preview above the message box.
