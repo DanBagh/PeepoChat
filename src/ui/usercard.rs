@@ -544,7 +544,7 @@ impl UserCard {
         // Twitch's own card for the chatter in this channel, like Chatterino's Usercard button. The others have no such page.
         let channel = self.room.upgrade().and_then(|r| r.read(cx).channel_on(author.platform));
         let (page_label, page_tip, page_url) = match (author.platform, &channel) {
-            (Platform::Twitch, Some(ch)) => ("Usercard".to_string(), format!("Open their Twitch card for {}'s chat, with their messages there", ch.display_name), format!("https://www.twitch.tv/popout/{}/viewercard/{}", ch.login, author.login)),
+            (Platform::Twitch, Some(ch)) => ("Usercard".to_string(), "Their messages in this chat".to_string(), format!("https://www.twitch.tv/popout/{}/viewercard/{}", ch.login, author.login)),
             (Platform::Twitch, None) => ("Open on Twitch".to_string(), "Open their channel".to_string(), format!("https://www.twitch.tv/{}", author.login)),
             (Platform::Kick, _) => ("Open on Kick".to_string(), "Open their channel".to_string(), format!("https://kick.com/{}", author.login)),
             (Platform::YouTube, _) => ("Open on YouTube".to_string(), "Open their channel".to_string(), format!("https://www.youtube.com/channel/{}", author.id)),
