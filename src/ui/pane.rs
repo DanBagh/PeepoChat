@@ -12,7 +12,7 @@ use std::rc::Rc;
 use crate::config;
 use crate::model::{ConnStatus, Platform};
 use crate::ui::compact_number;
-use crate::ui::message::{RowCtx, render_message};
+use crate::ui::message::{RowCtx, render_dated};
 use crate::ui::room::Room;
 use crate::ui::theme::*;
 use crate::ui::widgets::{self, RichTip, TipIcon, TipRow, TooltipContent, TooltipView, icon, icon_button, platform_glyph};
@@ -1476,7 +1476,7 @@ impl Pane {
                     .on_click(move |_, window, cx| {
                         let _ = me.update(cx, |this, cx| this.jump_to(m2.clone(), window, cx));
                     })
-                    .child(render_message(&msg, ix, &ctx))
+                    .child(render_dated(&msg, results[..ix].iter().rev(), ix, &ctx))
                     .into_any_element()
             })
             .size_full()
@@ -1512,8 +1512,9 @@ impl Pane {
                 select: None,
                 on_reply: None,
             };
-            match room_for_list.read(cx).messages.get(ix) {
-                Some(msg) => render_message(msg, ix, &ctx),
+            let messages = &room_for_list.read(cx).messages;
+            match messages.get(ix) {
+                Some(msg) => render_dated(msg, messages.range(..ix).rev(), ix, &ctx),
                 None => div().into_any_element(),
             }
         })

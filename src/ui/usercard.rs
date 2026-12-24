@@ -19,7 +19,7 @@ use crate::config;
 use crate::model::{Author, ChatMessage, Platform};
 use crate::platforms::users::{ModAccess, ModAction, Role, UserProfile, short_duration};
 use crate::ui::compact_number;
-use crate::ui::message::{RowCtx, render_message};
+use crate::ui::message::{RowCtx, render_dated};
 use crate::ui::room::Room;
 use crate::ui::theme::*;
 use crate::ui::widgets::{self, TooltipContent, TooltipView, icon, icon_button, platform_glyph};
@@ -703,7 +703,7 @@ impl UserCard {
                 on_reply: None,
             };
             match messages.get(ix - 1) {
-                Some(m) => render_message(m, ix, &ctx),
+                Some(m) => render_dated(m, messages[..ix - 1].iter().rev(), ix, &ctx),
                 None => div().into_any_element(),
             }
         })
