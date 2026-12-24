@@ -1423,7 +1423,7 @@ impl Pane {
         } else {
             list(s.list.clone(), move |ix, _, _| {
                 let Some(msg) = results.get(ix).cloned() else { return div().into_any_element() };
-                let ctx = RowCtx { room: weak.clone(), settings: config::config().read().settings.clone(), multi_platform: multi, layout: lay(), chat_font: chat_font.clone(), on_menu: None, flash: None, tint_mentions: true };
+                let ctx = RowCtx { room: weak.clone(), settings: config::config().read().settings.clone(), multi_platform: multi, layout: lay(), chat_font: chat_font.clone(), on_menu: None, flash: None, tint_mentions: true, select: None, on_reply: None };
                 let me = me.clone();
                 let m2 = msg.clone();
                 div()
@@ -1467,6 +1467,8 @@ impl Pane {
                 on_menu: Some(on_menu.clone()),
                 flash: room_for_list.read(cx).flash.as_ref().map(|(m, _)| m.clone()),
                 tint_mentions: true,
+                select: None,
+                on_reply: None,
             };
             match room_for_list.read(cx).messages.get(ix) {
                 Some(msg) => render_message(msg, ix, &ctx),
