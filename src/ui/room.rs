@@ -568,6 +568,16 @@ impl Room {
         shown
     }
 
+    /// Add words to the message box of the pane showing this chat, if you can write in it.
+    pub fn add_to_message(&mut self, words: &str, cx: &mut Context<Self>) {
+        if self.send_platform.and_then(crate::config::account).is_none() {
+            return;
+        }
+        // Several quick clicks can come before the pane picks the text up.
+        self.pending_insert.get_or_insert_default().push_str(&format!("{words} "));
+        cx.notify();
+    }
+
     pub fn mark_read(&mut self) {
         self.unread = 0;
         self.unread_mention = false;

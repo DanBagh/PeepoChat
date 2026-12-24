@@ -118,7 +118,25 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
             }
             Segment::Emote { base, overlays } => {
                 let names: Vec<&str> = base.iter().chain(overlays.iter()).map(|e| e.name.as_ref()).collect();
-                row = row.child(whole(&names.join(" "), render_emote_stack(base.as_ref(), overlays, emote_h, ("emote", ix * 1000 + si))));
+                let names = names.join(" ");
+                let stack = render_emote_stack(base.as_ref(), overlays, emote_h, ("emote", ix * 1000 + si));
+                // A click adds it to your message. Not where text is selected: that page has no message box.
+                row = row.child(match &ctx.select {
+                    Some(s) => s.whole(names, stack),
+                    None => {
+                        let room = ctx.room.clone();
+                        div()
+                            .id(("emote-add", ix * 1000 + si))
+                            .flex_none()
+                            .cursor_pointer()
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                let _ = room.update(cx, |r, cx| r.add_to_message(&names, cx));
+                            })
+                            .child(stack)
+                            .into_any_element()
+                    }
+                });
             }
             Segment::Mention(name) => {
                 let (room, name2, platform) = (ctx.room.clone(), name.clone(), msg.channel.platform);
