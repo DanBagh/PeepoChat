@@ -27,6 +27,10 @@ pub struct RowCtx {
     pub flash: Option<Arc<ChatMessage>>,
     /// Tint messages that mention you (off on the Mentions page, where all do).
     pub tint_mentions: bool,
+    /// Collects the message's words, where its text can be selected.
+    pub select: Option<std::rc::Rc<crate::ui::select::SelectRow>>,
+    /// Runs after the reply buttons, where the chat they act on isn't on screen.
+    pub on_reply: Option<std::rc::Rc<dyn Fn(&mut gpui_kit::App)>>,
 }
 
 pub type MenuHandler = std::rc::Rc<dyn Fn(Arc<ChatMessage>, gpui_kit::Point<gpui_kit::Pixels>, &mut gpui_kit::Window, &mut gpui_kit::App)>;
@@ -97,19 +101,29 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
         _ => c(pal().text),
     };
 
+    // Where text can be selected, emotes and links are picked up as a whole.
+    let whole = |text: &str, el: AnyElement| match &ctx.select {
+        Some(s) => s.whole(text.to_string(), el),
+        None => el,
+    };
     for (si, seg) in msg.segments.iter().enumerate() {
         match seg {
             Segment::Text(t) => {
                 for word in t.split(' ').filter(|w| !w.is_empty()) {
-                    row = row.child(div().text_color(text_color).child(SharedString::from(word.to_string())));
+                    row = row.child(match &ctx.select {
+                        Some(s) => div().text_color(text_color).child(s.word(word)),
+                        None => div().text_color(text_color).child(SharedString::from(word.to_string())),
+                    });
                 }
             }
             Segment::Emote { base, overlays } => {
-                row = row.child(render_emote_stack(base.as_ref(), overlays, emote_h, ("emote", ix * 1000 + si)));
+                let names: Vec<&str> = base.iter().chain(overlays.iter()).map(|e| e.name.as_ref()).collect();
+                row = row.child(whole(&names.join(" "), render_emote_stack(base.as_ref(), overlays, emote_h, ("emote", ix * 1000 + si))));
             }
             Segment::Mention(name) => {
                 let (room, name2, platform) = (ctx.room.clone(), name.clone(), msg.channel.platform);
-                row = row.child(
+                row = row.child(whole(
+                    name,
                     div()
                         .id(("mention", ix * 1000 + si))
                         .cursor_pointer()
@@ -124,21 +138,24 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                         .bg(c(pal().accent_soft))
                         .text_color(c(pal().mention_text))
                         .font_weight(FontWeight::MEDIUM)
-                        .child(name.clone()),
-                );
+                        .child(name.clone())
+                        .into_any_element(),
+                ));
             }
             Segment::Link(url) => {
-                row = row.child(render_link(url, ix * 1000 + si, &ctx.settings));
+                row = row.child(whole(url, render_link(url, ix * 1000 + si, &ctx.settings).into_any_element()));
             }
             Segment::Cheer { emote, bits, color } => {
-                row = row.child(
+                row = row.child(whole(
+                    &format!("{}{bits}", emote.name),
                     div()
                         .flex()
                         .items_center()
                         .gap(px(2.))
                         .child(render_emote_stack(Some(emote), &[], emote_h, ("emote", ix * 1000 + si)))
-                        .child(div().font_weight(FontWeight::BOLD).text_color(*color).child(bits.to_string())),
-                );
+                        .child(div().font_weight(FontWeight::BOLD).text_color(*color).child(bits.to_string()))
+                        .into_any_element(),
+                ));
             }
         }
     }
@@ -149,7 +166,7 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
     // --- container with reply header / event header -------------------------
     let mut col = div().flex().flex_col().gap(px(1.)).w_full();
     if let Some(reply) = &msg.reply {
-        let (room, m) = (ctx.room.clone(), msg.clone());
+        let (room, m, after) = (ctx.room.clone(), msg.clone(), ctx.on_reply.clone());
         col = col.child(
             div()
                 .id(("reply-head", ix))
@@ -162,6 +179,9 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                         r.pending_thread = Some(m.clone());
                         cx.notify();
                     });
+                    if let Some(after) = &after {
+                        after(cx);
+                    }
                 })
                 .flex()
                 .items_center()
@@ -211,6 +231,7 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
     let reply_target = msg.clone();
     let room = ctx.room.clone();
     let room2 = ctx.room.clone();
+    let after_reply = ctx.on_reply.clone();
     let can_reply = msg.author.is_some() && !msg.id.is_empty();
 
     let mut outer = div()
@@ -236,7 +257,7 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                 }
                 None => {
                     crate::ui::msg_menu::arm();
-                    cx.write_to_clipboard(ClipboardItem::new_string(plain.clone()))
+                    cx.write_to_clipboard(ClipboardItem::new_string(crate::ui::select::text().unwrap_or_else(|| plain.clone())))
                 }
             }
         })
@@ -297,6 +318,9 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                                 room.reply_to = Some(target);
                                 cx.notify();
                             });
+                            if let Some(after) = &after_reply {
+                                after(cx);
+                            }
                         })
                         .child(icon("reply", 14., pal().text_dim)),
                 )

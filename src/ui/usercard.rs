@@ -755,6 +755,8 @@ impl UserCard {
                 on_menu: Some(on_menu.clone()),
                 flash: None,
                 tint_mentions: true,
+                select: None,
+                on_reply: None,
             };
             match messages.get(ix - 1) {
                 Some(m) => render_message(m, ix, &ctx),

@@ -10,6 +10,7 @@ pub mod pane;
 pub mod popup;
 pub mod room;
 pub mod scrollbar;
+pub mod select;
 pub mod settings;
 pub mod theme_editor;
 pub mod theme;
@@ -1065,7 +1066,7 @@ impl Workspace {
 
     fn toggle_mentions(&mut self, cx: &mut Context<Self>) {
         if self.mentions_page.take().is_none() {
-            let page = cx.new(|_| mentions::MentionsPage::new());
+            let page = cx.new(mentions::MentionsPage::new);
             let sub = cx.subscribe(&page, |this, _, ev: &mentions::MentionsEvent, cx| match ev {
                 mentions::MentionsEvent::Close => {
                     this.mentions_page = None;

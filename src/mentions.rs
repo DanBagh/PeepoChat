@@ -47,6 +47,9 @@ pub struct Mention {
     pub source: MentionSource,
     #[serde(default)]
     pub read: bool,
+    /// A whisper: it isn't in any chat.
+    #[serde(default)]
+    pub whisper: bool,
     /// Which of your accounts was mentioned (platform user id and name).
     #[serde(default)]
     pub account_id: Option<String>,
@@ -71,6 +74,8 @@ impl Mention {
             at: msg.received_at,
             source: MentionSource::Live,
             read: false,
+            // Whispers are drawn as an event with this heading (see `Workspace::handle_eventsub`).
+            whisper: msg.id.is_empty() && msg.system_text.as_ref().is_some_and(|t| t.starts_with("Whisper")),
             account_id: None,
             account_name: None,
             message: Some(msg.clone()),
@@ -215,6 +220,7 @@ mod tests {
             at: DateTime::from_timestamp(1_700_000_000 + secs, 0).unwrap().with_timezone(&Local),
             source: MentionSource::Live,
             read: false,
+            whisper: false,
             account_id: None,
             account_name: None,
             message: None,

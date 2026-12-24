@@ -1,12 +1,13 @@
 //! The Mentions page: every message that mentioned you in any chat, newest
-//! at the bottom like a chat. Click one to jump to it in its chat; the message's own reply
-//! button also sets the reply box there.
+//! at the bottom like a chat. Each has a button that jumps to it in its chat, and
+//! its text can be selected and copied; the message's own reply button goes to
+//! the chat with the reply box set.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, Context, EventEmitter, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render, SharedString,
+    AnyElement, ClipboardItem, Context, EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, list, prelude::*, px,
 };
 
@@ -15,6 +16,7 @@ use crate::mentions::{self, Mention, MentionSource};
 use crate::model::ChannelKey;
 use crate::ui::message::{RowCtx, render_message};
 use crate::ui::room::Room;
+use crate::ui::select::{self, SelectRow};
 use crate::ui::theme::*;
 use crate::ui::widgets::{TooltipContent, TooltipView, icon, icon_button, platform_glyph};
 
@@ -43,13 +45,16 @@ pub struct MentionsPage {
     list: ListState,
     /// Open chats by channel, so messages render with their room (emotes, user cards).
     pub rooms: HashMap<ChannelKey, WeakEntity<Room>>,
+    /// Takes the keyboard for Ctrl+C once text is selected.
+    focus: FocusHandle,
 }
 
 impl EventEmitter<MentionsEvent> for MentionsPage {}
 
 impl MentionsPage {
-    pub fn new() -> Self {
-        let mut this = Self { all: Vec::new(), items: Rc::new(Vec::new()), filter: None, version: u64::MAX, fresh: Default::default(), waiting: 0, list: ListState::new(0, ListAlignment::Bottom, px(600.)), rooms: HashMap::new() };
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let mut this = Self { all: Vec::new(), items: Rc::new(Vec::new()), filter: None, version: u64::MAX, fresh: Default::default(), waiting: 0, list: ListState::new(0, ListAlignment::Bottom, px(600.)), rooms: HashMap::new(), focus: cx.focus_handle() };
+        select::clear();
         this.list.set_follow_mode(gpui_kit::FollowMode::Tail);
         this.refresh(true);
         this
@@ -57,7 +62,7 @@ impl MentionsPage {
 
     /// Reload from the store if it changed; marks everything read.
     /// New mentions only slide in while the list is at the bottom, so nothing
-    /// moves under the pointer while you read; otherwise they wait behind a
+    /// moves under the pointer while you read or select text; otherwise they wait behind a
     /// "show new" button. `force` loads them anyway.
     pub fn refresh(&mut self, force: bool) {
         let v = mentions::version();
@@ -66,7 +71,7 @@ impl MentionsPage {
         }
         let first = self.version == u64::MAX;
         let at_bottom = self.list.is_following_tail() || self.list.is_scrolled_to_end().unwrap_or(true);
-        if !first && !force && !at_bottom {
+        if !first && !force && (!at_bottom || select::text().is_some()) {
             self.waiting = mentions::unread();
             return;
         }
@@ -145,10 +150,21 @@ impl MentionsPage {
         Some(row.into_any_element())
     }
 
-    fn render_row(m: &Mention, ix: usize, fresh: bool, ctx: Option<RowCtx>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(m: &Mention, ix: usize, fresh: bool, mut ctx: Option<RowCtx>, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let today = chrono::Local::now().date_naive() == m.at.date_naive();
         let when = if today { crate::clock::time(&m.at) } else { crate::clock::day_and_time(&m.at) };
+        // Whispers aren't in a chat, and a chat that was closed has nowhere to go.
+        let can_jump = ctx.is_some() && !m.whisper && !m.id.is_empty();
+        let weak = cx.entity().downgrade();
+        let sel = SelectRow::new(key(m));
+        if let Some(ctx) = &mut ctx {
+            ctx.select = Some(sel.clone());
+            let (weak, jump) = (weak.clone(), m.clone());
+            ctx.on_reply = Some(Rc::new(move |cx| {
+                let _ = weak.update(cx, |_, cx| cx.emit(MentionsEvent::Jump(jump.clone())));
+            }));
+        }
         let jump = m.clone();
         let body = match (&m.message, ctx) {
             (Some(msg), Some(ctx)) => render_message(msg, ix, &ctx),
@@ -158,7 +174,7 @@ impl MentionsPage {
                     .px(px(lay().row_padding_x))
                     .py(px(2.))
                     .text_size(px(lay().chat_font_size))
-                    .child(div().flex().flex_wrap().gap_1().child(div().font_weight(FontWeight::SEMIBOLD).text_color(gpui_kit::Hsla::from(name_color(col))).child(format!("{}:", m.author_name))).child(m.text.clone()))
+                    .child(div().flex().flex_wrap().gap_1().child(div().font_weight(FontWeight::SEMIBOLD).text_color(gpui_kit::Hsla::from(name_color(col))).child(format!("{}:", m.author_name))).children(m.text.split_whitespace().map(|w| sel.word(w))))
                     .into_any_element()
             }
         };
@@ -175,9 +191,7 @@ impl MentionsPage {
             .border_color(c(p.border_soft))
             // New since the page was last opened: a bar on the left.
             .when(fresh, |d| d.child(div().absolute().left_0().top_0().bottom_0().w(px(2.)).bg(c(p.mention_bar))))
-            .cursor_pointer()
             .hover(|s| s.bg(c(p.hover)))
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(MentionsEvent::Jump(jump.clone()))))
             .child(
                 div()
                     .flex()
@@ -187,11 +201,35 @@ impl MentionsPage {
                     .text_size(px(11.5))
                     .text_color(c(p.muted))
                     .child(platform_glyph(m.platform(), 12.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(p.text_dim)).child(m.channel_name.clone()))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(p.text_dim)).child(if m.whisper { "Whisper".to_string() } else { m.channel_name.clone() }))
                     .child(div().text_color(c(p.faint)).child(when))
                     .when(m.source == MentionSource::Server, |d| d.child(div().text_color(c(p.faint)).child("· while closed")))
+                    .child(div().flex_1())
+                    .when(can_jump, |d| {
+                        d.child(
+                            div()
+                                .id(("mention-jump", ix))
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .px_2()
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .border_1()
+                                .border_color(c(p.border))
+                                .bg(c(p.elevated))
+                                .text_color(c(p.text_dim))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(c(p.accent_soft)).text_color(c(p.text)))
+                                .on_click(cx.listener(move |_, _, _, cx| cx.emit(MentionsEvent::Jump(jump.clone()))))
+                                .child("Go to message")
+                                .child(icon("arrow-right", 11., p.muted)),
+                        )
+                    }),
             )
-            .child(div().w_full().child(body))
+            .child(sel.wrap(body, move |cx| {
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            }))
             .into_any_element()
     }
 }
@@ -269,6 +307,8 @@ impl Render for MentionsPage {
                     on_menu: None,
                     flash: None,
                     tint_mentions: false,
+                    select: None,
+                    on_reply: None,
                 });
                 weak.update(cx, |_, cx| MentionsPage::render_row(m, ix, fresh.contains(&key(m)), ctx, cx)).unwrap_or_else(|_| div().into_any_element())
             })
@@ -308,6 +348,21 @@ impl Render for MentionsPage {
                 .into_any_element()
         };
         let filters = self.render_filters(cx);
-        div().flex().flex_col().flex_1().min_w_0().h_full().bg(c(p.bg)).child(header).children(filters).child(body)
+        div()
+            .track_focus(&self.focus)
+            // Any click drops the selection; one on a message then starts a new one.
+            .capture_any_mouse_down(cx.listener(|this, ev: &gpui_kit::MouseDownEvent, window, cx| {
+                if ev.button == gpui_kit::MouseButton::Left {
+                    if select::clear() {
+                        cx.notify();
+                    }
+                    this.focus.focus(window, cx);
+                }
+            }))
+            .on_action(|_: &gpui_kit::component::input::Copy, _, cx| match select::text() {
+                Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                None => cx.propagate(),
+            })
+            .flex().flex_col().flex_1().min_w_0().h_full().bg(c(p.bg)).child(header).children(filters).child(body)
     }
 }
