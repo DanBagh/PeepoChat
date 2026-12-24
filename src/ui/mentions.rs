@@ -363,6 +363,15 @@ impl Render for MentionsPage {
                 Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
                 None => cx.propagate(),
             })
+            // The browser build has no Cmd+C of its own on a Mac.
+            .on_key_down(|ev, _, cx| {
+                if ev.keystroke.key == "c" && ev.keystroke.modifiers.secondary(cx) {
+                    if let Some(text) = select::text() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        cx.stop_propagation();
+                    }
+                }
+            })
             .flex().flex_col().flex_1().min_w_0().h_full().bg(c(p.bg)).child(header).children(filters).child(body)
     }
 }
