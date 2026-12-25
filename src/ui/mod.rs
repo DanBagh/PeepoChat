@@ -7,6 +7,7 @@ pub mod mentions;
 pub mod message;
 pub mod msg_menu;
 pub mod pane;
+pub mod place;
 pub mod popup;
 pub mod room;
 pub mod scrollbar;
@@ -180,6 +181,9 @@ impl Workspace {
                         break;
                     }
                 }
+                if tick % 100 == 0 {
+                    place::save();
+                }
                 let reload = tick % 100 == 0 && theme::poll_reload();
                 if !due.is_empty() || reload {
                     let res = this.update(cx, |_, cx| {
@@ -213,6 +217,7 @@ impl Workspace {
             }
         });
 
+        place::remember(window, cx);
         let (saved, saved_panes, saved_weights) = {
             let cfg = config::config().read();
             (cfg.rooms.clone(), cfg.settings.panes.clone(), cfg.settings.pane_weights.clone())
@@ -246,6 +251,7 @@ impl Workspace {
                         popup::owner_deactivated(cx);
                     }
                 }),
+                cx.observe_window_bounds(window, |_, window, cx| place::remember(window, cx)),
             ],
             _tasks: vec![redraw, ticker],
         };
@@ -443,9 +449,10 @@ impl Workspace {
             }
         }
         let name = room.read(cx).name.clone();
-        let size = gpui_kit::size(px(420.), px(720.));
+        let (bounds, display_id) = place::centered(gpui_kit::size(px(420.), px(720.)), cx);
         let options = gpui_kit::WindowOptions {
-            window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(None, size, cx))),
+            window_bounds: Some(bounds),
+            display_id,
             window_min_size: Some(gpui_kit::size(px(260.), px(240.))),
             titlebar: Some(gpui_kit::TitlebarOptions { title: Some(format!("{name} - PeepoChat").into()), ..TitleBar::title_bar_options() }),
             ..TitleBar::window_options()

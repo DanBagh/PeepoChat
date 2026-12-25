@@ -643,8 +643,8 @@ impl Pane {
                     let platform = room.read(cx).send_platform.or_else(|| room.read(cx).platforms().first().copied());
                     if let Some(platform) = platform {
                         let author = room.read(cx).find_author(&first, platform);
-                        let at = window.bounds().origin + gpui_kit::point(px(120.), px(120.));
-                        crate::ui::usercard::open_user_card(room.downgrade(), author, at, cx);
+                        let at = gpui_kit::point(px(120.), px(120.));
+                        crate::ui::usercard::open_user_card(room.downgrade(), author, window, at, cx);
                     }
                 }
             }

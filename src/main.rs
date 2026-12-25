@@ -42,9 +42,10 @@ fn main() {
         ui::theme::sync_kit(cx);
         images::init(cx.svg_renderer());
 
-        let bounds = Bounds::centered(None, size(px(1180.), px(780.)), cx);
+        let (bounds, display_id) = ui::place::main_window(cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(bounds),
+            display_id,
             titlebar: Some(TitlebarOptions {
                 title: Some("PeepoChat".into()),
                 // Centre the macOS traffic lights in our bar, whose height comes from the theme.
@@ -52,7 +53,7 @@ fn main() {
                 ..gpui_kit::component::TitleBar::title_bar_options()
             }),
             app_owns_titlebar_drag: true,
-            window_min_size: Some(size(px(300.), px(320.))),
+            window_min_size: Some(size(px(ui::place::MIN_WIDTH), px(ui::place::MIN_HEIGHT))),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| ui::Workspace::new(window, cx)))
@@ -60,6 +61,7 @@ fn main() {
         update::start();
         cx.on_app_quit(|_| async {
             config::save();
+            ui::place::save();
         })
         .detach();
         cx.activate(true);

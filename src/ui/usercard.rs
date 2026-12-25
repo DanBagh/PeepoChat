@@ -9,9 +9,9 @@ use std::sync::Arc;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ListAlignment,
+    AnyElement, App, Context, Entity, Focusable, FontWeight, InteractiveElement, IntoElement, ListAlignment,
     ListState, ParentElement, Pixels, Point, Render, SharedString, StatefulInteractiveElement,
-    Styled, Subscription, Task, WeakEntity, Window, WindowBounds, WindowOptions, div,
+    Styled, Subscription, Task, WeakEntity, Window, WindowOptions, div,
     list, prelude::*, px,
 };
 
@@ -35,28 +35,19 @@ pub fn card_size(room: &WeakEntity<Room>, author: &Author, cx: &App) -> gpui_kit
     gpui_kit::size(px(380.), px(if moderate { 500. } else { 440. }))
 }
 
-/// Open a user card window near `screen_at` (screen coordinates).
-pub fn open_user_card(room: WeakEntity<Room>, author: Author, screen_at: Point<Pixels>, cx: &mut App) {
+/// Open a user card window around `at` (in `from`'s coordinates).
+pub fn open_user_card(room: WeakEntity<Room>, author: Author, from: &Window, at: Point<Pixels>, cx: &mut App) {
     let size = card_size(&room, &author, cx);
-    let origin = fit_on_screen(screen_at + gpui_kit::point(px(16.), px(-60.)), size, cx);
+    let (bounds, display_id) = crate::ui::place::around(from, at, size, cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size))),
+        window_bounds: Some(bounds),
+        display_id,
         window_min_size: Some(gpui_kit::size(px(300.), px(320.))),
         focus: true,
         titlebar: Some(gpui_kit::TitlebarOptions { title: Some(format!("{} - PeepoChat", author.display_name).into()), ..TitleBar::title_bar_options() }),
         ..TitleBar::window_options()
     };
     gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| UserCard::new(room, author, window, cx))).detach_and_log_err(cx);
-}
-
-/// Keep a new window of `size` at `origin` inside the display that holds it.
-pub fn fit_on_screen(origin: Point<Pixels>, size: gpui_kit::Size<Pixels>, cx: &App) -> Point<Pixels> {
-    let displays = cx.displays();
-    let Some(d) = displays.iter().find(|d| d.bounds().contains(&origin)).or_else(|| displays.first()) else { return origin };
-    let b = d.bounds();
-    let x = origin.x.max(b.origin.x).min(b.origin.x + b.size.width - size.width);
-    let y = origin.y.max(b.origin.y).min(b.origin.y + b.size.height - size.height);
-    gpui_kit::point(x, y)
 }
 
 pub struct UserCard {
