@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    AnyWindowHandle, App, Bounds, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowBounds, WindowOptions, div,
+    AnyWindowHandle, App, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, WindowOptions, div,
     prelude::*, px,
 };
 
@@ -65,9 +65,10 @@ impl Page {
 
 /// Open the settings window (or bring it forward) on `page`.
 pub fn open_window(page: Page, login: Option<Platform>, cx: &mut App) -> Task<anyhow::Result<(AnyWindowHandle, Entity<SettingsPanel>)>> {
-    let size = gpui_kit::size(px(920.), px(680.));
+    let (bounds, display_id) = crate::ui::place::centered(gpui_kit::size(px(920.), px(680.)), cx);
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
+        window_bounds: Some(bounds),
+        display_id,
         window_min_size: Some(gpui_kit::size(px(640.), px(420.))),
         titlebar: Some(gpui_kit::TitlebarOptions { title: Some("Settings - PeepoChat".into()), ..TitleBar::title_bar_options() }),
         ..TitleBar::window_options()

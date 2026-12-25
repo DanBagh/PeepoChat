@@ -287,8 +287,7 @@ pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, viewport_w: Pixels, room
         {
             let (author, room) = (author.clone(), room.clone());
             body = body.child(item("mm-card", "user-round", format!("Open {}'s card", author.display_name), false, Box::new(move |window, cx| {
-                let screen = window.bounds().origin + window.mouse_position();
-                crate::ui::usercard::open_user_card(room.clone(), author.clone(), screen, cx);
+                crate::ui::usercard::open_user_card(room.clone(), author.clone(), window, window.mouse_position(), cx);
             })));
         }
         let name = author.display_name.to_string();

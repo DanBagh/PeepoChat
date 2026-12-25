@@ -147,9 +147,8 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                         .cursor_pointer()
                         .hover(|s| s.underline())
                         .on_click(move |ev, window, cx| {
-                            let screen = window.bounds().origin + ev.position();
                             let Some(author) = room.upgrade().map(|r| r.read(cx).find_author(&name2, platform)) else { return };
-                            crate::ui::usercard::open_user_card(room.clone(), author, screen, cx);
+                            crate::ui::usercard::open_user_card(room.clone(), author, window, ev.position(), cx);
                         })
                         .px(px(3.))
                         .rounded(px(3.))
@@ -463,8 +462,7 @@ fn render_name(author: &Author, ix: usize, is_action: bool, ctx: &RowCtx) -> Any
         .cursor_pointer()
         .hover(|s| s.underline())
         .on_click(move |ev, window, cx| {
-            let screen = window.bounds().origin + ev.position();
-            crate::ui::usercard::open_user_card(room.clone(), author2.clone(), screen, cx);
+            crate::ui::usercard::open_user_card(room.clone(), author2.clone(), window, ev.position(), cx);
         })
         .child(text)
         .into_any_element()
