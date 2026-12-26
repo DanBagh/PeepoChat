@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{Connection, backoff, emit, emit_status, emit_system, my_logins};
+use super::moderation::ChatModes;
 use crate::channel::ChannelState;
 use crate::model::{
     Author, Badge, ChannelInfo, ChatEvent, ChatMessage, ConnStatus, Emote, EmoteProvider, EmoteScope, LiveInfo,
@@ -479,6 +480,13 @@ pub fn handle_event(channel: &ChannelState, event: &str, data: &Value, my_logins
             out.push(ChatEvent::Message(Arc::new(ChatMessage::system(key, text))));
             out
         }
+        "ChatroomUpdatedEvent" => {
+            if let Some(modes) = ChatModes::from_kick(data) {
+                *channel.modes.write() = modes;
+                crate::rt::request_redraw();
+            }
+            vec![]
+        }
         "ChatroomClearEvent" => vec![
             ChatEvent::ClearChat { channel: key.clone() },
             ChatEvent::Message(Arc::new(ChatMessage::system(key, "Chat has been cleared by a moderator."))),
@@ -610,6 +618,10 @@ async fn refresh_channel(channel: &ChannelState, tx: &UnboundedSender<ChatEvent>
         info.clone()
     };
     emit(tx, ChatEvent::ChannelUpdated(updated));
+    let modes = fetch_channel(&format!("{login}/chatroom")).await;
+    if let Some(modes) = modes.ok().as_ref().and_then(ChatModes::from_kick) {
+        *channel.modes.write() = modes;
+    }
     super::users::refresh_kick_role(channel).await;
     crate::rt::request_redraw();
     Ok(())

@@ -79,7 +79,7 @@ pub fn automod_status(message_id: &str) -> Option<AutomodStatus> {
     state().lock().automod.get(message_id).copied()
 }
 
-/// The signed-in Twitch account was made before whispers, AutoMod or blocking were supported, so it has to sign in again.
+/// The Twitch account signed in before the app asked for all the permissions it uses now, so it has to sign in again.
 pub fn missing_scopes() -> bool {
     MISSING_SCOPES.load(Ordering::Relaxed)
 }
@@ -109,7 +109,7 @@ async fn run(generation: u64) {
             }
         };
         let (whispers, automod) = (scopes.contains(WHISPER_SCOPE), scopes.contains(AUTOMOD_SCOPE));
-        MISSING_SCOPES.store(!(whispers && automod && scopes.contains(super::blocks::READ_SCOPE)), Ordering::Relaxed);
+        MISSING_SCOPES.store(crate::auth::TWITCH_SCOPES.split(' ').any(|s| !scopes.contains(s)), Ordering::Relaxed);
         if !whispers && !automod {
             log::info!("eventsub: the Twitch account needs to sign in again for whispers and AutoMod");
             return;

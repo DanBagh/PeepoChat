@@ -5,6 +5,7 @@ pub mod add_channel;
 pub mod embed;
 pub mod mentions;
 pub mod message;
+pub mod mod_panel;
 pub mod msg_menu;
 pub mod pane;
 pub mod place;

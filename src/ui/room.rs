@@ -729,6 +729,106 @@ impl Room {
         })
     }
 
+    /// The channels here that the account you chat as moderates.
+    pub fn moderated(&self) -> Vec<Arc<ChannelState>> {
+        self.channels.iter().filter(|c| c.i_moderate()).cloned().collect()
+    }
+
+    /// Turn a chat mode on or off for everyone. The chat itself says when it worked.
+    pub fn set_mode(&mut self, key: &ChannelKey, mode: platforms::moderation::Mode, to: Option<u64>, cx: &mut Context<Self>) {
+        let Some(state) = self.channels.iter().find(|c| &c.key == key).cloned() else { return };
+        let before = state.modes.read().get(mode);
+        // Shown at once, and put back if it's refused.
+        state.modes.write().set(mode, to);
+        cx.notify();
+        let key = key.clone();
+        cx.spawn(async move |this, cx| {
+            let k = key.clone();
+            if let Err(err) = crate::rt::run(async move { platforms::moderation::set_mode(&k, mode, to).await }).await {
+                state.modes.write().set(mode, before);
+                let _ = this.update(cx, |r, cx| r.note_in(key, format!("Couldn't change {}: {err:#}", mode.label().to_lowercase()), cx));
+            }
+        })
+        .detach();
+    }
+
+    pub fn clear_for_everyone(&mut self, key: &ChannelKey, cx: &mut Context<Self>) {
+        let key = key.clone();
+        cx.spawn(async move |this, cx| {
+            let k = key.clone();
+            if let Err(err) = crate::rt::run(async move { platforms::moderation::clear_chat(&k).await }).await {
+                let _ = this.update(cx, |r, cx| r.note_in(key, format!("Couldn't clear chat: {err:#}"), cx));
+            }
+        })
+        .detach();
+    }
+
+    fn note_in(&mut self, key: ChannelKey, text: String, cx: &mut Context<Self>) {
+        self.push(Arc::new(ChatMessage::system(key, text)));
+        cx.notify();
+    }
+
+    /// The messages a nuke would hit now. Moderators, the broadcaster and you are never among them.
+    pub fn nuke_hits(&self, nuke: &platforms::moderation::Nuke, key: &ChannelKey) -> Vec<Arc<ChatMessage>> {
+        use platforms::users::{ModAccess, Role};
+        nuke.hits(self.messages.iter(), key, chrono::Local::now(), |a| {
+            let role = Role::of(a);
+            matches!(role, Role::Moderator | Role::Broadcaster | Role::Staff) || self.mod_access(a, role) != ModAccess::Allowed
+        })
+    }
+
+    /// Delete every message it hits, or time out or ban everyone who sent one.
+    pub fn nuke(&mut self, nuke: &platforms::moderation::Nuke, key: &ChannelKey, action: platforms::users::ModAction, cx: &mut Context<Self>) {
+        use platforms::users::ModAction;
+        let Some(channel) = self.channels.iter().find(|c| &c.key == key).map(|c| c.info()) else { return };
+        let hits = self.nuke_hits(nuke, key);
+        let deleting = matches!(action, ModAction::Delete(_));
+        let targets = if deleting { hits } else { platforms::moderation::people(&hits) };
+        if targets.is_empty() {
+            return;
+        }
+        let key = key.clone();
+        cx.spawn(async move |this, cx| {
+            let act = action.clone();
+            // A few at a time, so a big one neither takes long nor trips the platform's limits.
+            let results: anyhow::Result<Vec<(String, anyhow::Result<()>)>> = crate::rt::run(async move {
+                let all = futures::stream::iter(targets)
+                    .map(|m| {
+                        let (channel, action) = (channel.clone(), if deleting { ModAction::Delete(m.id.clone()) } else { act.clone() });
+                        async move {
+                            let user = m.author.as_ref().map(|a| a.id.clone()).unwrap_or_default();
+                            (m.id.clone(), platforms::users::moderate(&channel, &user, &action).await)
+                        }
+                    })
+                    .buffer_unordered(4)
+                    .collect()
+                    .await;
+                Ok(all)
+            })
+            .await;
+            let Ok(results) = results else { return };
+            let done = results.iter().filter(|(_, r)| r.is_ok()).count();
+            let failed = results.len() - done;
+            let _ = this.update(cx, |r, cx| {
+                if deleting {
+                    for (id, _) in results.iter().filter(|(_, r)| r.is_ok()) {
+                        r.mark_deleted(id);
+                    }
+                }
+                let mut text = match action {
+                    ModAction::Delete(_) => format!("Nuke: deleted {done} messages"),
+                    ModAction::Timeout(s) => format!("Nuke: timed out {done} for {}", platforms::users::short_duration(s)),
+                    _ => format!("Nuke: banned {done}"),
+                };
+                if let Some(err) = results.iter().find_map(|(_, r)| r.as_ref().err()) {
+                    text += &format!("; {failed} failed: {err:#}");
+                }
+                r.note_in(key, text, cx);
+            });
+        })
+        .detach();
+    }
+
     fn mark_deleted(&mut self, id: &str) {
         if let Some(m) = self.messages.iter().find(|m| m.id == id) {
             m.deleted.store(true, std::sync::atomic::Ordering::Relaxed);

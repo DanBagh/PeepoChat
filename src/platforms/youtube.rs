@@ -949,6 +949,10 @@ struct Draft {
 fn build(channel: &ChannelState, d: Draft, my_logins: &[String]) -> ChatEvent {
     let user_id = d.author.as_ref().map(|a| a.id.clone()).unwrap_or_default();
     let is_me = d.author.as_ref().is_some_and(|a| my_logins.iter().any(|m| m.eq_ignore_ascii_case(&a.login)));
+    // YouTube doesn't say what we are in a chat until we write in it.
+    if let (true, Some(a)) = (is_me, &d.author) {
+        *channel.my_role.write() = Some(super::users::Role::of(a));
+    }
     let tok = tokenize(&d.text, &d.natives, channel, Platform::YouTube, &user_id, my_logins);
     let system = d.system.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
     let plain = match (&system, d.text.is_empty()) {
@@ -1379,6 +1383,46 @@ async fn active_chat_id(video_id: &str, token: &str) -> anyhow::Result<Option<St
         return Err(api_error(status.as_u16(), &body).into());
     }
     Ok(body.pointer("/items/0/liveStreamingDetails").and_then(|d| s(d, "activeLiveChatId")))
+}
+
+/// Bans made since the app started: YouTube only lifts one by its own id, which it tells nobody but whoever made it.
+static BANS: parking_lot::Mutex<Vec<((String, String), String)>> = parking_lot::Mutex::new(Vec::new());
+
+/// Ban or time out a chatter, or lift a ban made here.
+pub async fn moderate(channel: &ChannelInfo, account: &crate::config::Account, user_id: &str, action: &super::users::ModAction) -> anyhow::Result<()> {
+    use super::users::ModAction;
+    let who = (channel.id.clone(), user_id.to_string());
+    let check = async |r: reqwest::Response| -> anyhow::Result<Value> {
+        let status = r.status();
+        let v: Value = r.json().await.unwrap_or(Value::Null);
+        if status.is_success() { Ok(v) } else { Err(api_error(status.as_u16(), &v).into()) }
+    };
+    let http = crate::rt::http();
+    let kind = match action {
+        ModAction::Ban => json!({ "type": "permanent" }),
+        ModAction::Timeout(secs) => json!({ "type": "temporary", "banDurationSeconds": (*secs).clamp(1, 86_400) }),
+        ModAction::Unban => {
+            let Some(id) = BANS.lock().iter().rev().find(|(w, _)| *w == who).map(|(_, id)| id.clone()) else {
+                anyhow::bail!("YouTube only lets you lift older bans on its own site")
+            };
+            check(http.delete(format!("{API}/liveChat/bans")).query(&[("id", &id)]).bearer_auth(&account.access_token).send().await?).await?;
+            BANS.lock().retain(|(w, _)| *w != who);
+            return Ok(());
+        }
+        ModAction::Delete(_) => anyhow::bail!("YouTube only lets you delete messages on its own site"),
+        ModAction::Mod | ModAction::Unmod | ModAction::Vip | ModAction::Unvip => anyhow::bail!("YouTube only lets you change moderators on its own site"),
+    };
+    let video = channel.live.as_ref().and_then(|l| l.video_id.clone()).ok_or_else(|| anyhow::anyhow!("This channel isn't live"))?;
+    let chat = active_chat_id(&video, &account.access_token).await?.ok_or_else(|| anyhow::anyhow!("This stream has no live chat"))?;
+    let mut snippet = kind;
+    snippet["liveChatId"] = json!(chat);
+    snippet["bannedUserDetails"] = json!({ "channelId": user_id });
+    let req = http.post(format!("{API}/liveChat/bans")).query(&[("part", "snippet")]).bearer_auth(&account.access_token);
+    let v = check(req.json(&json!({ "snippet": snippet })).send().await?).await?;
+    if let Some(id) = s(&v, "id") {
+        BANS.lock().push((who, id));
+    }
+    Ok(())
 }
 
 /// Send via `liveChatMessages.insert` with the logged-in account. YouTube

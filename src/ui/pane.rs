@@ -12,7 +12,9 @@ use std::rc::Rc;
 use crate::config;
 use crate::model::{ConnStatus, Platform};
 use crate::ui::compact_number;
+use crate::platforms::moderation::Mode;
 use crate::ui::message::{RowCtx, render_dated};
+use crate::ui::mod_panel::ModPanel;
 use crate::ui::room::Room;
 use crate::ui::theme::*;
 use crate::ui::widgets::{self, RichTip, TipIcon, TipRow, TooltipContent, TooltipView, icon, icon_button, platform_glyph};
@@ -92,6 +94,8 @@ pub struct Pane {
     /// Right-clicked message and where.
     /// Right-click menu of the header: a channel's glyph (index) or the chat.
     header_menu: Option<(Option<usize>, gpui_kit::Point<gpui_kit::Pixels>)>,
+    /// Open moderator panel, and where its button is.
+    mod_panel: Option<(Entity<ModPanel>, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// The menu or picker on screen in a pop-up.
     shown_popup: Option<PanePopup>,
     /// Middle-button autoscroll in progress.
@@ -129,6 +133,7 @@ struct EmotePicker {
 enum PanePopup {
     Header(Option<usize>, gpui_kit::Point<gpui_kit::Pixels>),
     Picker,
+    Moderate(gpui_kit::EntityId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -234,6 +239,7 @@ impl Pane {
             placeholder: SharedString::default(),
             picker: None,
             header_menu: None,
+            mod_panel: None,
             shown_popup: None,
             autoscroll: None,
             autoscroll_task: None,
@@ -259,6 +265,7 @@ impl Pane {
         self.suggest = None;
         self.picker = None;
         self.header_menu = None;
+        self.mod_panel = None;
         cx.notify();
     }
 
@@ -436,7 +443,7 @@ impl Pane {
         let want = match (self.header_menu, &self.picker) {
             (Some((target, at)), _) => Some(PanePopup::Header(target, at)),
             (None, Some(_)) => Some(PanePopup::Picker),
-            (None, None) => None,
+            (None, None) => self.mod_panel.as_ref().map(|(m, _)| PanePopup::Moderate(m.entity_id())),
         };
         if want == self.shown_popup {
             return;
@@ -450,6 +457,10 @@ impl Pane {
             (PanePopup::Header(_, at), _) => (at, None),
             (PanePopup::Picker, Some(pk)) => (pk.at, Some(gpui_kit::Focusable::focus_handle(pk.search.read(cx), cx))),
             (PanePopup::Picker, None) => return,
+            (PanePopup::Moderate(_), _) => match &self.mod_panel {
+                Some((m, at)) => (*at, Some(m.read(cx).focus(cx))),
+                None => return,
+            },
         };
         let pane = cx.entity().downgrade();
         let closed = pane.clone();
@@ -459,6 +470,7 @@ impl Pane {
                     this.shown_popup = None;
                     this.header_menu = None;
                     this.picker = None;
+                    this.mod_panel = None;
                     cx.notify();
                 }
             });
@@ -470,6 +482,10 @@ impl Pane {
                 match want {
                     PanePopup::Header(..) => this.render_header_menu(&room, place.anchor, cx),
                     PanePopup::Picker => this.render_emote_picker(&room, place.anchor, cx),
+                    PanePopup::Moderate(_) => {
+                        let (panel, _) = this.mod_panel.as_ref()?;
+                        Some(anchored().anchor(gpui_kit::Anchor::TopRight).position(place.anchor + gpui_kit::point(px(12.), px(14.))).snap_to_window_with_margin(px(8.)).child(panel.clone()).into_any_element())
+                    }
                 }
             })
             .ok()
@@ -596,6 +612,15 @@ impl Pane {
         cx.notify();
     }
 
+    fn open_mod_panel(&mut self, phrase: &str, at: gpui_kit::Point<gpui_kit::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(room) = self.room.clone() else { return };
+        self.mod_panel = ModPanel::open(&room, phrase, window, cx).map(|m| (m, at));
+        if self.mod_panel.is_none() {
+            room.update(cx, |r, cx| r.note("You don't moderate this chat.", cx));
+        }
+        cx.notify();
+    }
+
     /// Commands handled by PeepoChat itself. Returns false for anything else, which is sent as typed.
     fn run_command(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         use crate::platforms::users::ModAction;
@@ -677,6 +702,40 @@ impl Pane {
                     need_name("/untimeout name", cx);
                 } else {
                     room.update(cx, |r, cx| r.moderate_name(&first, ModAction::Unban, cx));
+                }
+            }
+            "nuke" | "mod" => {
+                let b = self.composer.read(cx).input_bounds();
+                self.open_mod_panel(if cmd == "nuke" { &args } else { "" }, b.center(), window, cx);
+            }
+            "slow" | "slowoff" | "followers" | "followersoff" | "subscribers" | "subscribersoff" | "emoteonly" | "emoteonlyoff" | "uniquechat" | "uniquechatoff" | "shield" | "shieldoff" => {
+                let (name, on) = cmd.strip_suffix("off").map_or((cmd.as_str(), true), |n| (n, false));
+                let mode = match name {
+                    "slow" => Mode::Slow,
+                    "followers" => Mode::Followers,
+                    "subscribers" => Mode::Subs,
+                    "emoteonly" => Mode::Emotes,
+                    "uniquechat" => Mode::Unique,
+                    _ => Mode::Shield,
+                };
+                let length = match mode {
+                    Mode::Slow if first.is_empty() => Some(30),
+                    Mode::Slow => parse_duration(&first),
+                    Mode::Followers if first.is_empty() => Some(0),
+                    // A bare number is minutes, as on Twitch.
+                    Mode::Followers => first.parse().ok().or_else(|| parse_duration(&first).map(|s| s / 60)),
+                    _ => Some(0),
+                };
+                let key = room.read(cx).send_platform.and_then(|p| room.read(cx).channels.iter().find(|c| c.key.platform == p).map(|c| c.key.clone()));
+                match (key, length) {
+                    (Some(key), Some(n)) => room.update(cx, |r, cx| r.set_mode(&key, mode, on.then_some(n), cx)),
+                    _ => need_name(&format!("/{name} [length]"), cx),
+                }
+            }
+            "clearchat" => {
+                let key = room.read(cx).send_platform.and_then(|p| room.read(cx).channels.iter().find(|c| c.key.platform == p).map(|c| c.key.clone()));
+                if let Some(key) = key {
+                    room.update(cx, |r, cx| r.clear_for_everyone(&key, cx));
                 }
             }
             "uptime" | "viewers" => {
@@ -1008,6 +1067,8 @@ impl Pane {
         let mut total: u64 = 0;
         // One row per channel for the header's card, plus a line for any that isn't connected.
         let mut chan_rows: Vec<TipRow> = Vec::new();
+        // Slow mode and so on, shown to everyone.
+        let mut modes: Vec<(Mode, String)> = Vec::new();
         for (ci, ch) in room.channels.iter().enumerate() {
             let info = ch.info();
             let status = room.status.get(&ch.key).cloned().unwrap_or(ConnStatus::Connecting);
@@ -1037,6 +1098,12 @@ impl Pane {
             });
             if !matches!(status, ConnStatus::Connected) {
                 chan_rows.push(TipRow::new(Some(TipIcon::Dot(dot)), status_text).muted());
+            }
+            for (mode, text) in ch.modes.read().on() {
+                chan_rows.push(TipRow::new(Some(TipIcon::Icon(mode.icon(), p.muted)), text.clone()));
+                if !modes.iter().any(|(m, _)| *m == mode) {
+                    modes.push((mode, text));
+                }
             }
             let url = info.url();
             glyphs = glyphs.child(
@@ -1176,6 +1243,7 @@ impl Pane {
             )
             .children(live_badge)
             .child(glyphs)
+            .when(!modes.is_empty(), |d| d.child(div().flex().flex_none().items_center().gap_1().children(modes.iter().map(|(m, _)| icon(m.icon(), 13., p.muted)))))
             .child(
                 div()
                     .id("stream-title")
@@ -1186,6 +1254,13 @@ impl Pane {
                     .text_color(c(if live { p.text_dim } else { p.faint }))
                     .when_some(title.clone(), |d, t| d.child(t)),
             )
+            })
+            .when(!room.moderated().is_empty(), |d| {
+                d.child(
+                    icon_button("mod-panel-open", "shield", 14.)
+                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Moderate".into()), cx))
+                        .on_click(cx.listener(|this, ev: &gpui_kit::ClickEvent, window, cx| this.open_mod_panel("", ev.position(), window, cx))),
+                )
             })
             .when(self.closable, |d| {
                 d.child(
@@ -1974,6 +2049,15 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/untimeout name", "lift a timeout"),
     ("/ban name", "ban someone"),
     ("/unban name", "unban someone"),
+    ("/mod", "open the moderator panel"),
+    ("/nuke phrase", "act on everyone who just said something"),
+    ("/slow 30s", "slow mode; /slowoff ends it"),
+    ("/followers 10m", "followers only; /followersoff ends it"),
+    ("/subscribers", "subscribers only; /subscribersoff ends it"),
+    ("/emoteonly", "emotes only; /emoteonlyoff ends it"),
+    ("/uniquechat", "no repeated messages; /uniquechatoff ends it"),
+    ("/shield", "shield mode; /shieldoff ends it"),
+    ("/clearchat", "clear the chat for everyone"),
     ("/uptime", "how long each channel has been live, and viewers"),
     ("/stream", "open the stream in your browser"),
 ];

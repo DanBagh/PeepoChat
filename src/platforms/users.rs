@@ -22,7 +22,7 @@ impl Role {
     /// The role a platform badge stands for.
     pub fn from_badge(name: &str) -> Option<Role> {
         Some(match name {
-            "broadcaster" => Role::Broadcaster,
+            "broadcaster" | "owner" => Role::Broadcaster,
             "staff" | "admin" | "global_mod" => Role::Staff,
             "moderator" | "lead_moderator" => Role::Moderator,
             "vip" => Role::Vip,
@@ -47,7 +47,7 @@ impl Role {
         // Twitch ids are `moderator/1`, Kick's `builtin:kick/moderator`.
         Role::from_badges(author.badges.iter().filter_map(|b| match b.provider {
             EmoteProvider::Twitch => b.id.split('/').next(),
-            EmoteProvider::Kick => b.id.rsplit('/').next(),
+            EmoteProvider::Kick | EmoteProvider::YouTube => b.id.rsplit('/').next(),
             _ => None,
         }))
     }
@@ -65,7 +65,7 @@ pub enum ModAccess {
 
 /// `mine` is None while your role in the channel isn't known.
 pub fn mod_access(platform: Platform, mine: Option<Role>, is_me: bool, target: Role) -> ModAccess {
-    if is_me || !matches!(platform, Platform::Twitch | Platform::Kick) {
+    if is_me || platform == Platform::TikTok {
         return ModAccess::Hidden;
     }
     match mine {
@@ -287,12 +287,12 @@ pub async fn moderate(channel: &ChannelInfo, user_id: &str, action: &ModAction) 
     match channel.platform {
         Platform::Twitch => twitch_mod(channel, &account, user_id, action).await,
         Platform::Kick => kick_mod(channel, &account, user_id, action).await,
-        Platform::YouTube => anyhow::bail!("Moderating YouTube chat isn't supported yet"),
+        Platform::YouTube => super::youtube::moderate(channel, &account, user_id, action).await,
         Platform::TikTok => anyhow::bail!("TikTok chat is read-only"),
     }
 }
 
-async fn error_text(resp: reqwest::Response) -> String {
+pub async fn error_text(resp: reqwest::Response) -> String {
     let status = resp.status();
     let v: Value = resp.json().await.unwrap_or(Value::Null);
     let msg = string(v.get("message")).unwrap_or_else(|| status.to_string());
@@ -367,7 +367,8 @@ mod tests {
         assert!(matches!(t(Some(Role::Moderator), Role::Broadcaster), ModAccess::Refused(_)));
         assert_eq!(t(Some(Role::Broadcaster), Role::Moderator), ModAccess::Allowed);
         assert_eq!(mod_access(Platform::Twitch, Some(Role::Broadcaster), true, Role::Broadcaster), ModAccess::Hidden);
-        assert_eq!(mod_access(Platform::YouTube, Some(Role::Broadcaster), false, Role::Viewer), ModAccess::Hidden);
+        assert_eq!(mod_access(Platform::YouTube, Some(Role::Broadcaster), false, Role::Viewer), ModAccess::Allowed);
+        assert_eq!(mod_access(Platform::TikTok, Some(Role::Broadcaster), false, Role::Viewer), ModAccess::Hidden);
         assert_eq!(Role::from_badges(["subscriber", "vip", "moderator"].into_iter()), Role::Moderator);
         assert_eq!(Role::from_badges(["subscriber"].into_iter()), Role::Viewer);
     }
