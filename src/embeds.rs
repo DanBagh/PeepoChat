@@ -494,6 +494,25 @@ async fn fetch_tweet(url: &str, user: &str, id: &str) -> anyhow::Result<LinkPrev
 
 /// Direct media file: HEAD for size / type. Never fails (falls back to the
 /// URL-only preview).
+/// The emote a 7TV link is about, named once its preview has loaded.
+pub fn seventv_emote(url: &str) -> Option<crate::model::Emote> {
+    let id = seventv_emote_id(&url::Url::parse(url).ok()?)?;
+    let name = preview(url)?.title.clone()?;
+    Some(crate::model::Emote {
+        name: name.into(),
+        provider: crate::model::EmoteProvider::SevenTv,
+        scope: crate::model::EmoteScope::Channel,
+        url: format!("https://cdn.7tv.app/emote/{id}/2x.webp"),
+        preview_url: format!("https://cdn.7tv.app/emote/{id}/4x.webp"),
+        width: 28.,
+        height: 28.,
+        zero_width: false,
+        animated: false,
+        owner: None,
+        id,
+    })
+}
+
 /// The emote id in a 7TV emote page link (`7tv.app/emotes/<id>`, old `/emote/<id>` too).
 fn seventv_emote_id(u: &url::Url) -> Option<String> {
     let host = u.host_str()?.trim_start_matches("www.").trim_start_matches("old.");

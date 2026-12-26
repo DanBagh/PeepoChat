@@ -14,6 +14,7 @@ use crate::model::{ConnStatus, Platform};
 use crate::ui::compact_number;
 use crate::platforms::moderation::Mode;
 use crate::ui::message::{RowCtx, render_dated};
+use crate::ui::emote_edit::EmoteEdit;
 use crate::ui::mod_panel::ModPanel;
 use crate::ui::room::Room;
 use crate::ui::theme::*;
@@ -98,6 +99,10 @@ pub struct Pane {
     header_menu: Option<(Option<usize>, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// Open moderator panel, and where its button is.
     mod_panel: Option<(Entity<ModPanel>, gpui_kit::Point<gpui_kit::Pixels>)>,
+    /// Asking for an emote's name, and where.
+    emote_edit: Option<(Entity<EmoteEdit>, gpui_kit::Point<gpui_kit::Pixels>)>,
+    /// New messages gliding in.
+    glide: Rc<std::cell::Cell<Glide>>,
     /// The menu or picker on screen in a pop-up.
     shown_popup: Option<PanePopup>,
     /// Middle-button autoscroll in progress.
@@ -136,6 +141,7 @@ enum PanePopup {
     Header(Option<usize>, gpui_kit::Point<gpui_kit::Pixels>),
     Picker,
     Moderate(gpui_kit::EntityId),
+    Emote(gpui_kit::EntityId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -242,6 +248,8 @@ impl Pane {
             picker: None,
             header_menu: None,
             mod_panel: None,
+            emote_edit: None,
+            glide: Default::default(),
             shown_popup: None,
             autoscroll: None,
             autoscroll_task: None,
@@ -268,6 +276,8 @@ impl Pane {
         self.picker = None;
         self.header_menu = None;
         self.mod_panel = None;
+        self.emote_edit = None;
+        self.glide = Default::default();
         cx.notify();
     }
 
@@ -445,7 +455,10 @@ impl Pane {
         let want = match (self.header_menu, &self.picker) {
             (Some((target, at)), _) => Some(PanePopup::Header(target, at)),
             (None, Some(_)) => Some(PanePopup::Picker),
-            (None, None) => self.mod_panel.as_ref().map(|(m, _)| PanePopup::Moderate(m.entity_id())),
+            (None, None) => match (&self.emote_edit, &self.mod_panel) {
+                (Some((e, _)), _) => Some(PanePopup::Emote(e.entity_id())),
+                (None, m) => m.as_ref().map(|(m, _)| PanePopup::Moderate(m.entity_id())),
+            },
         };
         if want == self.shown_popup {
             return;
@@ -459,6 +472,10 @@ impl Pane {
             (PanePopup::Header(_, at), _) => (at, None),
             (PanePopup::Picker, Some(pk)) => (pk.at, Some(gpui_kit::Focusable::focus_handle(pk.search.read(cx), cx))),
             (PanePopup::Picker, None) => return,
+            (PanePopup::Emote(_), _) => match &self.emote_edit {
+                Some((e, at)) => (*at, Some(e.read(cx).focus(cx))),
+                None => return,
+            },
             (PanePopup::Moderate(_), _) => match &self.mod_panel {
                 Some((m, at)) => (*at, Some(m.read(cx).focus(cx))),
                 None => return,
@@ -473,6 +490,7 @@ impl Pane {
                     this.header_menu = None;
                     this.picker = None;
                     this.mod_panel = None;
+                    this.emote_edit = None;
                     cx.notify();
                 }
             });
@@ -484,6 +502,10 @@ impl Pane {
                 match want {
                     PanePopup::Header(..) => this.render_header_menu(&room, place.anchor, cx),
                     PanePopup::Picker => this.render_emote_picker(&room, place.anchor, cx),
+                    PanePopup::Emote(_) => {
+                        let (edit, _) = this.emote_edit.as_ref()?;
+                        Some(anchored().position(place.anchor).snap_to_window_with_margin(px(8.)).child(edit.clone()).into_any_element())
+                    }
                     PanePopup::Moderate(_) => {
                         let (panel, _) = this.mod_panel.as_ref()?;
                         Some(anchored().anchor(gpui_kit::Anchor::TopRight).position(place.anchor + gpui_kit::point(px(12.), px(14.))).snap_to_window_with_margin(px(8.)).child(panel.clone()).into_any_element())
@@ -1576,7 +1598,7 @@ impl Pane {
         let menu_room = room_entity.downgrade();
         let on_menu: crate::ui::message::MenuHandler = std::rc::Rc::new(move |m, at, window, cx| crate::ui::msg_menu::open(m, at, menu_room.clone(), window, cx));
 
-        let chat_list = list(state.clone(), move |ix, _window, cx| {
+        let row: Rc<dyn Fn(usize, &mut gpui_kit::App) -> AnyElement> = Rc::new(move |ix, cx| {
             let ctx = RowCtx {
                 room: weak.clone(),
                 settings: config::config().read().settings.clone(),
@@ -1594,8 +1616,39 @@ impl Pane {
                 Some(msg) => render_dated(msg, messages.range(..ix).rev(), ix, &ctx),
                 None => div().into_any_element(),
             }
-        })
-        .size_full();
+        });
+        let chat_list = {
+            let row = row.clone();
+            list(state.clone(), move |ix, _, cx| row(ix, cx)).size_full()
+        };
+        // A new message would jump the chat up by its height. The list is made that much taller instead, past the bottom edge, and shrinks back.
+        let glide = self.glide.clone();
+        let (count, total) = (room.messages.len(), room.pushed);
+        let fresh = glide.get().fresh(total, count);
+        let smooth = config::config().read().settings.smooth_chat && following && room.is_active;
+        glide.set(Glide { seen: Some(total), ..if smooth { glide.get() } else { Glide::default() } });
+        let chat_list = if smooth && (fresh > 0 || glide.get().offset() > 0.) {
+            gpui_kit::canvas(
+                move |bounds, window, cx| {
+                    if fresh > 0 {
+                        let space = gpui_kit::size(gpui_kit::AvailableSpace::Definite(bounds.size.width), gpui_kit::AvailableSpace::MinContent);
+                        let added: f32 = (count - fresh..count).map(|ix| f32::from(row(ix, cx).layout_as_root(space, window, cx).height)).sum();
+                        glide.set(glide.get().push(added, f32::from(bounds.size.height)));
+                    }
+                    let extra = px(glide.get().offset());
+                    let mut el = chat_list.into_any_element();
+                    let size = gpui_kit::size(bounds.size.width, bounds.size.height + extra);
+                    el.prepaint_as_root(bounds.origin, size.map(gpui_kit::AvailableSpace::Definite), window, cx);
+                    window.request_animation_frame();
+                    el
+                },
+                |_, mut el, window, cx| el.paint(window, cx),
+            )
+            .size_full()
+            .into_any_element()
+        } else {
+            chat_list.into_any_element()
+        };
 
         // Hold the middle button to scroll at a speed set by how far the
         // mouse moves from where it was pressed; a quick click keeps it going.
@@ -1604,6 +1657,7 @@ impl Pane {
             .relative()
             .flex_1()
             .min_h_0()
+            .overflow_hidden()
             .bg(c(p.bg))
             .on_mouse_down(gpui_kit::MouseButton::Middle, cx.listener(|this, ev: &gpui_kit::MouseDownEvent, _, cx| {
                 cx.stop_propagation();
@@ -1947,6 +2001,11 @@ impl Render for Pane {
             if let Some(m) = room.update(cx, |r, _| r.pending_thread.take()) {
                 self.open_thread(m, window, cx);
             }
+            if let Some(change) = room.update(cx, |r, _| r.pending_emote.take()) {
+                self.emote_edit = Some((EmoteEdit::open(room.downgrade(), change, window, cx), window.mouse_position()));
+                // Shown on the next frame, once the menu that asked for it is gone.
+                cx.defer_in(window, |_, _, cx| cx.notify());
+            }
             if let Some(text) = room.update(cx, |r, _| r.pending_insert.take()) {
                 self.composer.update(cx, |input, cx| {
                     let current = input.value().to_string();
@@ -2024,6 +2083,59 @@ impl Render for Pane {
             }))
             .children(body)
             .children(overlay)
+    }
+}
+
+/// How far new messages still have to glide in.
+#[derive(Clone, Copy, Default)]
+struct Glide {
+    /// The room's message count when it was last drawn.
+    seen: Option<u64>,
+    from: f32,
+    start: Option<std::time::Instant>,
+}
+
+impl Glide {
+    const TIME: f32 = 0.18;
+
+    /// Messages to glide in now: none on the first draw, or when so many came at once that it would only blur.
+    fn fresh(&self, total: u64, count: usize) -> usize {
+        let n = self.seen.map_or(0, |s| total.saturating_sub(s)) as usize;
+        if n > 6 || n > count { 0 } else { n }
+    }
+
+    fn at(&self, secs: f32) -> f32 {
+        let left = (1. - secs / Self::TIME).clamp(0., 1.);
+        self.from * left * left * left
+    }
+
+    fn offset(&self) -> f32 {
+        self.start.map_or(0., |s| self.at(s.elapsed().as_secs_f32()))
+    }
+
+    /// Add `height` to what's left, never more than a screen.
+    fn push(self, height: f32, screen: f32) -> Glide {
+        Glide { from: (self.offset() + height).min(screen), start: Some(std::time::Instant::now()), ..self }
+    }
+}
+
+#[cfg(test)]
+mod glide_tests {
+    use super::Glide;
+
+    #[test]
+    fn glides_only_a_few_new_messages() {
+        assert_eq!(Glide::default().fresh(500, 100), 0);
+        let g = Glide { seen: Some(10), ..Default::default() };
+        assert_eq!((g.fresh(10, 9), g.fresh(12, 9), g.fresh(40, 40)), (0, 2, 0));
+    }
+
+    #[test]
+    fn ends_where_it_should() {
+        let g = Glide::default().push(40., 600.);
+        assert_eq!((g.at(0.), g.at(Glide::TIME), g.at(9.)), (40., 0., 0.));
+        assert!(g.at(0.05) < 40. && g.at(0.05) > g.at(0.1));
+        assert_eq!(Glide::default().push(900., 600.).from, 600.);
     }
 }
 

@@ -457,12 +457,8 @@ fn name_color_of(author: &Author) -> gpui_kit::Rgba {
     name_color(author.color.unwrap_or_else(|| fallback_name_color(&author.login)))
 }
 
-fn render_name(author: &Author, ix: usize, is_action: bool, ctx: &RowCtx) -> AnyElement {
-    let name = author.display_name.clone();
-    let base_color = name_color_of(author);
-    // Looked up now rather than when the message arrived: a chatter's paint
-    // usually comes in just after their first message.
-    let paint = if ctx.settings.seventv_paints { crate::emotes::paint_for(author.platform, &author.id).or_else(|| author.paint.clone()) } else { None };
+/// A name in its 7TV paint, or in `base_color` without one.
+pub fn painted(name: SharedString, base_color: gpui_kit::Rgba, paint: Option<Arc<crate::model::Paint>>) -> AnyElement {
     // Image paints take their colours from the image once it has loaded.
     let image_stops = match paint.as_ref().map(|p| &p.kind) {
         Some(crate::model::PaintKind::Image { url }) if !url.is_empty() => crate::images::colour_stops(url),
@@ -470,7 +466,7 @@ fn render_name(author: &Author, ix: usize, is_action: bool, ctx: &RowCtx) -> Any
     };
     // Nothing to draw yet (an image paint still loading): the usual colour.
     let paint = paint.filter(|p| image_stops.as_ref().is_some_and(|s| !s.is_empty()) || !p.stops.is_empty() || p.color.is_some());
-    let text: AnyElement = match &paint {
+    match &paint {
         Some(paint) => {
             // Gradient text, approximated by colouring each glyph from the gradient.
             let stops: &[(f32, gpui_kit::Rgba)] = image_stops.as_deref().map(|v| v.as_slice()).unwrap_or(&paint.stops);
@@ -503,7 +499,16 @@ fn render_name(author: &Author, ix: usize, is_action: bool, ctx: &RowCtx) -> Any
             }
         }
         _ => div().text_color(gpui_kit::Hsla::from(base_color)).child(name.clone()).into_any_element(),
-    };
+    }
+}
+
+fn render_name(author: &Author, ix: usize, is_action: bool, ctx: &RowCtx) -> AnyElement {
+    let name = author.display_name.clone();
+    let base_color = name_color_of(author);
+    // Looked up now rather than when the message arrived: a chatter's paint
+    // usually comes in just after their first message.
+    let paint = if ctx.settings.seventv_paints { crate::emotes::paint_for(author.platform, &author.id).or_else(|| author.paint.clone()) } else { None };
+    let text = painted(name, base_color, paint);
     let room = ctx.room.clone();
     let author2 = author.clone();
     div()

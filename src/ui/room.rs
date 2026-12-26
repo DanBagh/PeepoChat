@@ -12,6 +12,17 @@ use crate::config::{self, SavedRoom};
 use crate::model::{ChannelInfo, ChannelKey, ChatEvent, ChatMessage, ConnStatus, Outgoing, Platform};
 use crate::platforms::{self, Connection};
 
+/// A change to a channel's 7TV emote set.
+#[derive(Clone)]
+pub struct EmoteChange {
+    pub channel: ChannelKey,
+    pub id: String,
+    /// Its name now: in the set, or its own if it isn't there yet.
+    pub name: String,
+    pub url: String,
+    pub edit: crate::emotes::edit::Edit,
+}
+
 pub struct Room {
     pub name: String,
     pub pinned: bool,
@@ -37,6 +48,10 @@ pub struct Room {
     pub pending_insert: Option<String>,
     /// A reply line was clicked: the pane showing this room opens its thread.
     pub pending_thread: Option<Arc<ChatMessage>>,
+    /// An emote whose new name should be asked for.
+    pub pending_emote: Option<EmoteChange>,
+    /// Messages added so far, for gliding new ones in.
+    pub pushed: u64,
     /// Message jumped to from the Mentions page, highlighted for a moment.
     pub flash: Option<(Arc<ChatMessage>, crate::rt::Instant)>,
     flash_task: Option<Task<()>>,
@@ -111,6 +126,8 @@ impl Room {
             reply_to: None,
             pending_insert: None,
             pending_thread: None,
+            pending_emote: None,
+            pushed: 0,
             flash: None,
             flash_task: None,
             to_notify: None,
@@ -478,6 +495,7 @@ impl Room {
         }
         let len = self.messages.len();
         self.messages.push_back(msg);
+        self.pushed += 1;
         self.list.splice(len..len, 1);
         let mut max = config::config().read().settings.max_messages.max(100);
         // While you're scrolled up reading older messages, don't pull them out from under you.
@@ -759,6 +777,27 @@ impl Room {
             let k = key.clone();
             if let Err(err) = crate::rt::run(async move { platforms::moderation::clear_chat(&k).await }).await {
                 let _ = this.update(cx, |r, cx| r.note_in(key, format!("Couldn't clear chat: {err:#}"), cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Change an emote in a channel's 7TV set. The live update shows it in chat.
+    pub fn edit_emote(&mut self, change: EmoteChange, cx: &mut Context<Self>) {
+        let Some(state) = self.channels.iter().find(|c| c.key == change.channel).cloned() else { return };
+        let Some(set) = state.emotes.read().seventv_set_id.clone() else { return };
+        cx.spawn(async move |this, cx| {
+            let ch = change.clone();
+            let res = crate::rt::run(async move {
+                crate::emotes::edit::apply(set, ch.id, ch.name, ch.edit).await?;
+                if !config::config().read().settings.seventv_live_updates {
+                    let _ = crate::emotes::seventv::load_channel(state).await;
+                }
+                Ok(())
+            })
+            .await;
+            if let Err(err) = res {
+                let _ = this.update(cx, |r, cx| r.note_in(change.channel, format!("7TV: couldn't change {}: {err:#}", change.name), cx));
             }
         })
         .detach();

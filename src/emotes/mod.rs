@@ -7,7 +7,9 @@
 pub mod badges;
 pub mod bttv;
 pub mod cheer;
+pub mod edit;
 pub mod ffz;
+pub mod news;
 pub mod seventv;
 pub mod twitch;
 

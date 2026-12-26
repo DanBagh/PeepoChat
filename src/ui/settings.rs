@@ -30,11 +30,12 @@ pub enum Page {
     Highlights,
     Ignored,
     SevenTv,
+    News,
     About,
 }
 
 impl Page {
-    const ALL: [Page; 8] = [Page::Accounts, Page::Appearance, Page::Chat, Page::Mentions, Page::Highlights, Page::Ignored, Page::SevenTv, Page::About];
+    const ALL: [Page; 9] = [Page::Accounts, Page::Appearance, Page::Chat, Page::Mentions, Page::Highlights, Page::Ignored, Page::SevenTv, Page::News, Page::About];
 
     fn label(self) -> &'static str {
         match self {
@@ -45,6 +46,7 @@ impl Page {
             Page::Highlights => "Highlights",
             Page::Ignored => "Ignored",
             Page::SevenTv => "7TV",
+            Page::News => "Cosmetic news",
             Page::About => "About",
         }
     }
@@ -58,6 +60,7 @@ impl Page {
             Page::Highlights => "highlighter",
             Page::Ignored => "eye-off",
             Page::SevenTv => "sparkles",
+            Page::News => "newspaper",
             Page::About => "info",
         }
     }
@@ -101,6 +104,10 @@ pub struct SettingsPanel {
     /// Result of the last "Check for updates" press.
     update_note: Option<String>,
     checking: bool,
+    /// Connecting 7TV: under way, or why it failed.
+    seventv_note: Option<String>,
+    /// Reading the cosmetic news.
+    news_task: Option<Task<()>>,
     update_task: Option<Task<()>>,
 }
 
@@ -158,6 +165,8 @@ impl SettingsPanel {
             _task: None,
             update_note: None,
             checking: false,
+            seventv_note: None,
+            news_task: None,
             update_task: None,
         };
         if let Some(p) = login {
@@ -617,6 +626,7 @@ impl SettingsPanel {
                 |s, v| s.sidebar_side = v,
                 cx,
             ))
+            .child(Self::choice("sidebar-names", "Show chats as", "", vec![(false, "Icons"), (true, "Names")], config::config().read().settings.sidebar_names, |s, v| s.sidebar_names = v, cx))
             .child(
                 div()
                     .flex()
@@ -702,6 +712,7 @@ impl SettingsPanel {
             ))
             .child(Self::toggle("Seconds in times", "", s.clock_seconds, |s, v| s.clock_seconds = v, cx))
             .child(Self::toggle("Platform icons", "In merged chats", s.show_platform_icons, |s, v| s.show_platform_icons = v, cx))
+            .child(Self::toggle("Smooth chat", "New messages glide in", s.smooth_chat, |s, v| s.smooth_chat = v, cx))
             .child(Self::toggle("Animated emotes", "", s.animate_emotes, |s, v| s.animate_emotes = v, cx))
             .child(Self::toggle("Link previews", "Contacts the linked site", s.link_previews, |s, v| s.link_previews = v, cx))
             .child(Self::toggle("Inline audio player", "For .mp3, .ogg and .wav links", s.inline_audio, |s, v| s.inline_audio = v, cx))
@@ -1093,6 +1104,115 @@ impl SettingsPanel {
             .child(page_title("7TV", ""))
             .child(Self::toggle("Name paints", "Also lets others see yours", s.seventv_paints, |s, v| s.seventv_paints = v, cx))
             .child(Self::toggle("Live emote updates", "", s.seventv_live_updates, |s, v| s.seventv_live_updates = v, cx))
+            .child(section("Emote sets"))
+            .child(self.seventv_account(s.seventv_connected, cx))
+    }
+
+    /// Connecting the 7TV account that emote sets are edited with.
+    fn seventv_account(&mut self, connected: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal();
+        let editor = crate::emotes::edit::editor();
+        let title = match &editor {
+            Some(e) => e.name.clone(),
+            None if connected => "Connected".into(),
+            None => "Add, remove and rename emotes from chat".into(),
+        };
+        let about = self.seventv_note.clone().unwrap_or_else(|| {
+            if connected { "Right-click an emote or a 7TV link".into() } else { "Sign in on 7tv.app, press F12, open Application > Local storage, and copy 7tv-token. It gives full access to your 7TV account.".into() }
+        });
+        card()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(div().text_size(px(12.)).text_color(c(p.muted)).child(about))
+            .child(if connected {
+                div().flex().child(button("seventv-off", "Disconnect", false).on_click(cx.listener(|this, _, _, cx| {
+                    crate::emotes::edit::disconnect();
+                    this.seventv_note = None;
+                    cx.notify();
+                })))
+            } else {
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(button("seventv-paste", "Paste token", true).on_click(cx.listener(|this, _, _, cx| {
+                        let pasted = cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default();
+                        this.seventv_note = Some("Connecting…".into());
+                        cx.notify();
+                        cx.spawn(async move |this, cx| {
+                            let res = crate::rt::run(crate::emotes::edit::connect(pasted)).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.seventv_note = res.err().map(|e| format!("{e:#}"));
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    })))
+                    .child(button("seventv-open", "Open 7tv.app", false).on_click(|_, _, _| {
+                        let _ = open::that("https://7tv.app");
+                    }))
+            })
+    }
+
+    fn load_news(&mut self, cx: &mut Context<Self>) {
+        if self.news_task.is_some() {
+            return;
+        }
+        self.news_task = Some(cx.spawn(async move |this, cx| {
+            let _ = crate::rt::spawn(crate::emotes::news::load()).await;
+            let _ = this.update(cx, |this, cx| {
+                this.news_task = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn page_news(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::emotes::news::{self, Kind};
+        if news::stale() {
+            self.load_news(cx);
+        }
+        let p = pal();
+        let loading = self.news_task.is_some();
+        let found = news::last().unwrap_or_default();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div().flex().items_center().justify_between().child(page_title("Cosmetic news", "")).child(button("news-check", if loading { "Checking…" } else { "Check now" }, false).on_click(cx.listener(|this, _, _, cx| this.load_news(cx)))),
+            )
+            .children(found.failed.iter().map(|f| div().text_size(px(12.)).text_color(c(p.danger)).child(format!("Couldn't read {f}"))))
+            .children(found.items.iter().map(|i| {
+                let base = gpui_kit::rgba(p.text);
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(8.))
+                    .bg(c(p.elevated))
+                    .child(div().flex_none().w(px(32.)).flex().justify_center().child(match &i.image {
+                        Some(url) => crate::images::remote_image(url.clone(), crate::images::width_for(url, 28., 1.).min(32.), 28., 0.).into_any_element(),
+                        None => icon("paintbrush", 18., p.muted).into_any_element(),
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(crate::ui::message::painted(i.name.clone().into(), base, i.paint.clone())))
+                            .children(i.about.clone().map(|a| div().text_size(px(12.)).text_color(c(p.muted)).child(a))),
+                    )
+                    .child(
+                        div().flex_none().flex().flex_col().items_end().text_size(px(11.5)).text_color(c(p.muted)).child(i.kind.label()).child(i.at.format("%-d %b %Y").to_string()),
+                    )
+            }))
+            .when(!found.items.is_empty() && !found.items.iter().any(|i| i.kind == Kind::TwitchBadge), |d| d.child(note("New Twitch badges show here from now on.")))
     }
 }
 
@@ -1140,6 +1260,7 @@ impl Render for SettingsPanel {
             Page::Highlights => self.page_highlights(window, cx).into_any_element(),
             Page::Ignored => self.page_ignored(cx).into_any_element(),
             Page::SevenTv => self.page_seventv(cx).into_any_element(),
+            Page::News => self.page_news(cx).into_any_element(),
             Page::About => self.page_about(cx).into_any_element(),
         };
         let body = if editing {

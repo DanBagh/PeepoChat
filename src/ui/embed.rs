@@ -94,6 +94,11 @@ pub fn render_link(url: &SharedString, id: usize, settings: &Settings) -> AnyEle
     let mut el = chip(("link", id)).on_click(move |_, _, _| {
         crate::rt::open_url(&open_url);
     });
+    // Right-clicking a 7TV emote's link offers what right-clicking the emote does.
+    if let Some(emote) = embeds::seventv_emote(url) {
+        let emote = Arc::new(emote);
+        el = el.on_mouse_down(gpui_kit::MouseButton::Right, move |_, _, _| crate::ui::msg_menu::emotes_clicked(vec![emote.clone()]));
+    }
 
     // Leading visual: the picture itself for image links, else the site's favicon (its name shows on hover), else a kind icon.
     let favicon = preview.as_ref().and_then(|p| p.icon.clone()).filter(|i| !crate::images::failed(i));

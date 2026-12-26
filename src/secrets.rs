@@ -203,3 +203,38 @@ pub fn store(accounts: &mut [Account]) {
         }
     }
 }
+
+/// The 7TV token, for editing emote sets.
+pub fn seventv() -> Option<String> {
+    let kept = crate::config::config().read().settings.seventv_token.clone();
+    if !kept.is_empty() {
+        return Some(kept);
+    }
+    static READ: Mutex<Option<String>> = Mutex::new(None);
+    let mut cached = READ.lock();
+    let version = SEVENTV.load(std::sync::atomic::Ordering::Relaxed);
+    if cached.is_none() || version {
+        SEVENTV.store(false, std::sync::atomic::Ordering::Relaxed);
+        *cached = supported().then(|| read(&key("seventv", "token")).ok()).flatten().and_then(|j| serde_json::from_str(&j).ok());
+    }
+    cached.clone()
+}
+
+/// Set when the kept 7TV token changed and has to be read again.
+static SEVENTV: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Keep a 7TV token, or forget it.
+pub fn set_seventv(token: Option<&str>) {
+    let k = key("seventv", "token");
+    let stored = match token {
+        Some(t) => supported() && write(&k, &t).inspect_err(|e| log::warn!("could not store the 7TV token, keeping it in config.json: {e}")).is_ok(),
+        None => !supported() || delete(&k).inspect_err(|e| log::warn!("could not delete the 7TV token: {e}")).is_ok(),
+    };
+    {
+        let mut cfg = crate::config::config().write();
+        cfg.settings.seventv_connected = token.is_some();
+        cfg.settings.seventv_token = token.filter(|_| !stored).unwrap_or_default().to_string();
+    }
+    SEVENTV.store(true, std::sync::atomic::Ordering::Relaxed);
+    crate::config::save();
+}
