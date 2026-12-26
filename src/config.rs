@@ -99,6 +99,8 @@ pub struct Settings {
     pub sidebar_expanded: bool,
     /// Which edge of the window the sidebar runs along.
     pub sidebar_side: SidebarSide,
+    /// Chats are listed by name instead of picture.
+    pub sidebar_names: bool,
     /// Name of the active theme (built-in or a file in the themes folder).
     pub theme: String,
     /// Only list rooms that are live (pinned rooms always show).
@@ -117,6 +119,12 @@ pub struct Settings {
     pub streamer_mode: bool,
     /// Read Twitch chat without joining as yourself, so you aren't in the viewer list.
     pub anonymous_mode: bool,
+    /// New messages push the chat up smoothly.
+    pub smooth_chat: bool,
+    /// A 7TV token is kept, for editing emote sets.
+    pub seventv_connected: bool,
+    /// The token itself, only where there is no credential store.
+    pub seventv_token: String,
     /// Turn streamer mode on while OBS is running.
     pub streamer_mode_obs: bool,
     /// Chat zoom on top of the theme's sizes (1.0 = as the theme says).
@@ -215,6 +223,7 @@ impl Default for Settings {
             emote_scale: 1.0,
             sidebar_expanded: true,
             sidebar_side: SidebarSide::Left,
+            sidebar_names: false,
             theme: crate::ui::theme::SYSTEM_THEME.to_string(),
             live_only: false,
             sort: RoomSort::Custom,
@@ -225,6 +234,9 @@ impl Default for Settings {
             zoom: 1.0,
             streamer_mode: false,
             anonymous_mode: false,
+            smooth_chat: true,
+            seventv_connected: false,
+            seventv_token: String::new(),
             streamer_mode_obs: true,
             live_notifications: true,
             mention_notifications: true,

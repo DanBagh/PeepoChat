@@ -12,7 +12,8 @@ use gpui_kit::{
 
 use crate::model::{ChatMessage, Emote, EmoteProvider};
 use crate::platforms::users::{ModAction, short_duration};
-use crate::ui::room::Room;
+use crate::emotes::edit::Edit;
+use crate::ui::room::{EmoteChange, Room};
 use crate::ui::theme::*;
 use crate::ui::widgets::icon;
 
@@ -199,6 +200,38 @@ fn plain(msg_id: &str, id: &str, el: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
+/// Adding, removing and renaming an emote in the channel's 7TV set, where you may.
+fn edit_rows(e: &Emote, ei: usize, msg: &ChatMessage, room: &WeakEntity<Room>, close: &Rc<dyn Fn(&mut App)>, cx: &App) -> Option<Vec<AnyElement>> {
+    if e.provider != EmoteProvider::SevenTv {
+        return None;
+    }
+    let state = room.upgrade()?.read(cx).channels.iter().find(|c| c.key == msg.channel)?.clone();
+    let emotes = state.emotes.read();
+    if !crate::emotes::edit::can_edit(emotes.seventv_set_id.as_deref()?) {
+        return None;
+    }
+    let here = emotes.seventv.values().find(|x| x.id == e.id).map(|x| x.name.to_string());
+    let change = |edit: Edit| EmoteChange { channel: msg.channel.clone(), id: e.id.clone(), name: here.clone().unwrap_or_else(|| e.name.to_string()), url: e.url.clone(), edit };
+    let go = |id: &str, icon_name: &str, label: &str, danger: bool, ask: bool, change: EmoteChange| {
+        let room = room.clone();
+        row(&format!("mm-e{ei}-{id}"), icon_name, label.to_string(), danger, close.clone(), move |_, cx| {
+            let change = change.clone();
+            let _ = room.update(cx, |r, cx| {
+                if ask {
+                    r.pending_emote = Some(change);
+                    cx.notify();
+                } else {
+                    r.edit_emote(change, cx);
+                }
+            });
+        })
+    };
+    Some(match here {
+        Some(_) => vec![go("rename", "pencil", "Rename", false, true, change(Edit::Rename(String::new()))), go("remove", "trash", "Remove", true, false, change(Edit::Remove))],
+        None => vec![go("add", "plus", "Add", false, false, change(Edit::Add(None))), go("add-as", "pencil", "Add as…", false, true, change(Edit::Add(None)))],
+    })
+}
+
 /// The menu for `msg`, anchored at `at` (window coordinates).
 pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, viewport_w: Pixels, room: WeakEntity<Room>, close: Rc<dyn Fn(&mut App)>, cx: &App) -> AnyElement {
     let p = pal();
@@ -259,6 +292,9 @@ pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, viewport_w: Pixels, room
         let (o, cpy) = (format!("mm-e{ei}-open"), format!("mm-e{ei}-copy"));
         body = body.child(sub(&o, "image", "Open", opens));
         body = body.child(sub(&cpy, "copy", "Copy", copies));
+        if let Some(items) = edit_rows(e, ei, &msg, &room, &close, cx) {
+            body = body.child(sub(&format!("mm-e{ei}-7tv"), "sparkles", "7TV set", items));
+        }
         let (name, on) = (e.name.to_string(), !crate::highlights::is_emote_blurred(&e.name));
         body = body.child(item(&format!("mm-e{ei}-blur"), if on { "eye-off" } else { "eye" }, if on { "Blur" } else { "Don't blur" }.into(), false, Box::new(move |_, cx| {
             crate::highlights::set_emote_blurred(&name, on);

@@ -3,6 +3,7 @@
 
 pub mod add_channel;
 pub mod embed;
+pub mod emote_edit;
 pub mod mentions;
 pub mod message;
 pub mod mod_panel;
@@ -221,6 +222,7 @@ impl Workspace {
         });
 
         crate::rt::spawn(crate::emotes::load_globals());
+        crate::emotes::edit::start();
         crate::platforms::eventsub::restart();
 
         // Follow the OS light/dark setting when the theme is "System".
@@ -267,7 +269,7 @@ impl Workspace {
             renaming: None,
             search: None,
             menu: None,
-            sidebar_shown: if config::config().read().settings.sidebar_expanded { lay().sidebar_compact_width } else { 0. },
+            sidebar_shown: if config::config().read().settings.sidebar_expanded { bar_size() } else { 0. },
             sidebar_anim: None,
             mentions_page: None,
             mention_version: crate::mentions::version(),
@@ -1488,7 +1490,7 @@ impl Workspace {
     fn render_room_item(&self, ix: usize, focused_room: Option<&Entity<Room>>, visible: &[Entity<Room>], cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let l = lay();
-        let width = l.sidebar_compact_width;
+        let width = bar_size();
         let avatar = l.avatar_size;
         let room_entity = &self.rooms[ix];
         let room = room_entity.read(cx);
@@ -1501,6 +1503,19 @@ impl Workspace {
         let (unread, mention, name) = (room.unread, room.unread_mention, room.name.clone());
         let viewers: u64 = room.channels.iter().filter_map(|c| c.info.read().live.as_ref().and_then(|lv| lv.viewers)).sum();
 
+        let names = by_name();
+        let label = names.then(|| {
+            // Like a Chatterino tab: brighter with new messages, coloured with a mention.
+            let color = if mention { p.mention_bar } else if unread > 0 || active { p.text } else { p.muted };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .min_w_0()
+                .when(live, |d| d.child(div().flex_none().size(px(6.)).rounded_full().bg(c(p.live))))
+                .child(div().min_w_0().truncate().text_size(px(l.ui_font_size - 0.5)).text_color(c(color)).when(mention || unread > 0, |d| d.font_weight(FontWeight::SEMIBOLD)).child(name.clone()))
+                .when(room.pinned, |d| d.child(icon("pin", 9., p.faint)))
+        });
         let avatar_el = div()
             .relative()
             .flex_none()
@@ -1569,10 +1584,12 @@ impl Workspace {
             .relative()
             .flex()
             .flex_none()
-            .justify_center()
+            .when(!names || edge.horizontal(), |d| d.justify_center())
             .items_center()
             .when(!edge.horizontal(), |d| d.w(px(width - 8.)).py(px(4.)))
             .when(edge.horizontal(), |d| d.h(px(width - 8.)).px(px(4.)))
+            .when(names, |d| d.px(px(8.)))
+            .when(names && edge.horizontal(), |d| d.max_w(px(170.)))
             .rounded(px(l.radius))
             .cursor_pointer()
             .when(active, |d| d.bg(c(p.elevated_2)))
@@ -1581,9 +1598,10 @@ impl Workspace {
             // A bar on the sidebar's outer edge marks the chat in the focused split.
             .when(active, |d| {
                 let bar = div().absolute().bg(c(p.accent));
+                let inset = if names { 6. } else { 10. };
                 d.child(match edge {
-                    config::SidebarSide::Left => bar.left(px(-4.)).top(px(10.)).bottom(px(10.)).w(px(3.)).rounded_r(px(2.)),
-                    config::SidebarSide::Right => bar.right(px(-4.)).top(px(10.)).bottom(px(10.)).w(px(3.)).rounded_l(px(2.)),
+                    config::SidebarSide::Left => bar.left(px(-4.)).top(px(inset)).bottom(px(inset)).w(px(3.)).rounded_r(px(2.)),
+                    config::SidebarSide::Right => bar.right(px(-4.)).top(px(inset)).bottom(px(inset)).w(px(3.)).rounded_l(px(2.)),
                     config::SidebarSide::Top => bar.top(px(-4.)).left(px(10.)).right(px(10.)).h(px(3.)).rounded_b(px(2.)),
                     config::SidebarSide::Bottom => bar.bottom(px(-4.)).left(px(10.)).right(px(10.)).h(px(3.)).rounded_t(px(2.)),
                 })
@@ -1608,7 +1626,10 @@ impl Workspace {
                 DraggedRoom { ix, name: name.clone(), avatar: Some(avatar_url.clone()).filter(|u| !u.is_empty()) },
                 |d, _, _, cx| cx.new(|_| d.clone()),
             )
-            .child(avatar_el)
+            .map(|d| match label {
+                Some(label) => d.child(label),
+                None => d.child(avatar_el),
+            })
             .when(dragging_room, |d| d.child(drop_zones(DropTarget::Room(ix), cx)))
             .into_any_element()
     }
@@ -1616,7 +1637,7 @@ impl Workspace {
     fn render_folder(&self, id: &str, members: &[usize], focused_room: Option<&Entity<Room>>, visible: &[Entity<Room>], cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let l = lay();
-        let width = l.sidebar_compact_width;
+        let width = bar_size();
         let avatar = l.avatar_size;
         let Some(folder) = config::config().read().folders.iter().find(|f| f.id == id).cloned() else { return div().into_any_element() };
         let any_live = members.iter().any(|ix| self.rooms[*ix].read(cx).is_live());
@@ -1663,15 +1684,52 @@ impl Workspace {
                 .into_any_element()
         };
         let across = side().horizontal();
+        let names_only = by_name();
+        let tile_body = if names_only {
+            let color = if folder.expanded { p.text } else if mention { p.mention_bar } else if unread { p.text } else { p.muted };
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .min_w_0()
+                .child(icon(if folder.expanded { "folder-open" } else { "folder" }, 13., if any_live && !folder.expanded { p.live } else { p.muted }))
+                .child(div().min_w_0().truncate().text_size(px(l.ui_font_size - 0.5)).text_color(c(color)).child(folder.name.clone()))
+                .into_any_element()
+        } else {
+            div()
+                .relative()
+                .size(px(avatar))
+                .rounded(px(l.radius + 2.))
+                .bg(c(p.elevated_2))
+                .border_2()
+                .border_color(if any_live && !folder.expanded { c(p.live) } else { gpui_kit::transparent_black() })
+                .child(tile_inner)
+                .when(!folder.expanded && (unread || mention), |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(-3.))
+                            .right(px(-3.))
+                            .size(px(9.))
+                            .rounded_full()
+                            .bg(if mention { c(p.mention_bar) } else { c(p.text_dim) })
+                            .border_2()
+                            .border_color(c(p.panel)),
+                    )
+                })
+                .into_any_element()
+        };
         let tile = div()
             .id(SharedString::from(format!("folder-{}", folder.id)))
             .relative()
             .flex()
             .flex_none()
-            .justify_center()
+            .when(!names_only || across, |d| d.justify_center())
             .items_center()
             .when(!across, |d| d.w(px(width - 8.)).py(px(4.)))
             .when(across, |d| d.h(px(width - 8.)).px(px(4.)))
+            .when(names_only, |d| d.px(px(8.)))
+            .when(names_only && across, |d| d.max_w(px(170.)))
             .rounded(px(l.radius))
             .cursor_pointer()
             .hover(|s| s.bg(c(p.hover)))
@@ -1685,29 +1743,7 @@ impl Workspace {
                     this.open_menu(SideMenu::Folder(ix), at, anchor, cx)
                 }),
             )
-            .child(
-                div()
-                    .relative()
-                    .size(px(avatar))
-                    .rounded(px(l.radius + 2.))
-                    .bg(c(p.elevated_2))
-                    .border_2()
-                    .border_color(if any_live && !folder.expanded { c(p.live) } else { gpui_kit::transparent_black() })
-                    .child(tile_inner)
-                    .when(!folder.expanded && (unread || mention), |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top(px(-3.))
-                                .right(px(-3.))
-                                .size(px(9.))
-                                .rounded_full()
-                                .bg(if mention { c(p.mention_bar) } else { c(p.text_dim) })
-                                .border_2()
-                                .border_color(c(p.panel)),
-                        )
-                    }),
-            )
+            .child(tile_body)
             .on_drag(DraggedFolder { id: folder.id.clone(), name: folder.name.clone(), count: members.len() }, |d, _, _, cx| cx.new(|_| d.clone()))
             .when(dragging_room, |d| d.child(drop_zones(DropTarget::Folder(folder.id.clone()), cx)));
 
@@ -1737,7 +1773,7 @@ impl Workspace {
             let cfg = config::config().read();
             (cfg.settings.live_only, cfg.settings.sort)
         };
-        let width = l.sidebar_compact_width;
+        let width = bar_size();
         let avatar = l.avatar_size;
         let visible: Vec<Entity<Room>> = self.panes.iter().filter_map(|(pn, _)| pn.read(cx).room.clone()).collect();
         let focused_room = self.panes.get(self.focused).and_then(|(pn, _)| pn.read(cx).room.clone());
@@ -1767,7 +1803,7 @@ impl Workspace {
                 .id("add-room")
                 .group("add-room")
                 .flex_none()
-                .size(px(avatar))
+                .size(px(if by_name() { 26. } else { avatar }))
                 .mt(px(2.))
                 .rounded_full()
                 .flex()
@@ -2436,7 +2472,7 @@ impl Workspace {
     fn render_layouts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = pal();
         let l = lay();
-        let width = l.sidebar_compact_width;
+        let width = bar_size();
         let layouts = config::config().read().layouts.clone();
         let multi = self.panes.iter().filter(|(pn, _)| pn.read(cx).room.is_some()).count() > 1;
         if layouts.is_empty() && !multi {
@@ -2526,7 +2562,7 @@ impl Render for Workspace {
         let t = th();
 
         let width = f32::from(window.viewport_size().width);
-        let full_sidebar = l.sidebar_compact_width;
+        let full_sidebar = bar_size();
         let target = if config::config().read().settings.sidebar_expanded { full_sidebar } else { 0. };
         let sidebar_w = self.animate_sidebar(target, window);
         let n = self.panes.len().max(1);
@@ -2846,6 +2882,21 @@ fn toggle_sidebar(cx: &mut Context<Workspace>) {
     cx.notify();
 }
 
+/// Whether the sidebar lists chats by name instead of picture.
+fn by_name() -> bool {
+    config::config().read().settings.sidebar_names
+}
+
+/// The sidebar's width, or its height along the top or bottom.
+fn bar_size() -> f32 {
+    let compact = lay().sidebar_compact_width;
+    match (by_name(), side().horizontal()) {
+        (false, _) => compact,
+        (true, true) => compact.min(44.),
+        (true, false) => 132.,
+    }
+}
+
 /// Which edge the sidebar is on.
 pub fn side() -> config::SidebarSide {
     config::config().read().settings.sidebar_side
@@ -2855,7 +2906,7 @@ pub fn side() -> config::SidebarSide {
 fn menu_spot(pos: gpui_kit::Point<gpui_kit::Pixels>, end: bool, window: &Window) -> (gpui_kit::Point<gpui_kit::Pixels>, gpui_kit::Anchor) {
     use gpui_kit::Anchor;
     let l = lay();
-    let past = px(l.sidebar_compact_width + 6.);
+    let past = px(bar_size() + 6.);
     let view = window.viewport_size();
     let along = |v: gpui_kit::Pixels| if end { v + px(14.) } else { v - px(8.) };
     match side() {

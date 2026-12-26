@@ -18,6 +18,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The Twitch channels you follow, live ones first, when adding a chat.
 - Ignored messages can be blurred until clicked instead of hidden, and so can single emotes, from their right-click menu.
 - Anonymous mode: read Twitch chat without being in the viewer list, and still chat as yourself.
+- Adding, removing and renaming 7TV emotes from the right-click menu of an emote or a 7TV link, once your 7TV account is connected in Settings > 7TV.
+- Cosmetic news, in Settings: new 7TV paints, badges and global emotes, and new Twitch badges.
+- New messages glide in instead of jumping. Smooth chat in Settings > Chat turns it off.
+- The sidebar can list chats by name instead of icon, in Settings > Appearance.
 
 ### Changed
 
