@@ -704,7 +704,8 @@ pub fn handle_message(channel: &ChannelState, msg: &IrcMessage, my_logins: &[Str
             None => vec![],
         },
         "ROOMSTATE" => {
-            log::debug!("twitch ROOMSTATE {:?}: {:?}", channel.key, msg.tags);
+            channel.modes.write().apply_roomstate(|k| msg.tag(k));
+            crate::rt::request_redraw();
             vec![]
         }
         _ => vec![],

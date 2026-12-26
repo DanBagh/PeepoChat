@@ -368,8 +368,8 @@ impl SettingsPanel {
                             .flex()
                             .flex_col()
                             .gap_0p5()
-                            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("Sign in to Twitch again for whispers, AutoMod and blocking"))
-                            .child(div().text_size(px(12.)).text_color(c(p.muted)).child("Your sign-in is missing newer permissions.")),
+                            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("Sign in to Twitch again"))
+                            .child(div().text_size(px(12.)).text_color(c(p.muted)).child("Newer features need more permissions.")),
                     )
                     .child(button("twitch-rescope", "Sign in again", true).on_click(cx.listener(|this, _, _, cx| this.login(Platform::Twitch, cx)))),
             );

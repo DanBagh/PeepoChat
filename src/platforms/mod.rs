@@ -2,6 +2,7 @@
 pub mod blocks;
 pub mod eventsub;
 pub mod kick;
+pub mod moderation;
 pub mod tiktok;
 pub mod twitch;
 pub mod users;

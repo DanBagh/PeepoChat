@@ -34,6 +34,8 @@ pub struct ChannelState {
     pub badges: RwLock<HashMap<String, Arc<Badge>>>,
     /// What the account you chat as is here; None while unknown.
     pub my_role: RwLock<Option<crate::platforms::users::Role>>,
+    /// Slow mode, followers only and so on.
+    pub modes: RwLock<crate::platforms::moderation::ChatModes>,
 }
 
 impl std::fmt::Debug for ChannelState {
@@ -50,7 +52,15 @@ impl ChannelState {
             emotes: RwLock::new(ChannelEmotes::default()),
             badges: RwLock::new(HashMap::new()),
             my_role: RwLock::new(None),
+            modes: RwLock::new(Default::default()),
         })
+    }
+
+    /// Whether the account you chat as moderates (or owns) this channel.
+    pub fn i_moderate(&self) -> bool {
+        use crate::platforms::users::Role;
+        let Some(me) = crate::config::account(self.key.platform) else { return false };
+        me.user_id == self.key.id || matches!(*self.my_role.read(), Some(Role::Broadcaster | Role::Moderator))
     }
 
     pub fn info(&self) -> ChannelInfo {

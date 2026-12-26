@@ -11,6 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Desktop notifications for mentions, with a bell on each highlight. Clicking one opens the message.
 - An option to keep PeepoChat running after its window is closed, so notifications still come, and to start it with Windows.
 - What's new, in Settings > About.
+- Chat modes (slow, followers only and so on) show in the chat header on Twitch and Kick.
+- A moderator panel for chats you moderate: chat modes, unban requests, messages held by AutoMod, clearing chat, and nuke, which acts on everyone who just said a phrase. Kick and YouTube show only what they allow other apps to do.
+- Bans and timeouts on YouTube.
+- Commands for all of it, such as /mod, /nuke and /slow. /help lists them.
 
 ### Changed
 
