@@ -248,12 +248,15 @@ async fn session(
     let (ws, _) = tokio_tungstenite::connect_async(IRC_URL).await?;
     let (mut sink, mut stream) = ws.split();
 
-    let nick = match &account {
+    // Anonymous mode joins without an account and sends through the API instead.
+    let hidden = account.is_some() && anonymous_mode();
+    let joined = account.as_ref().filter(|_| !hidden);
+    let nick = match joined {
         Some(a) => a.login.to_lowercase(),
         None => format!("justinfan{}", 10000 + rand::random::<u32>() % 89999),
     };
     let mut hello = vec!["CAP REQ :twitch.tv/tags twitch.tv/commands".to_string()];
-    match &account {
+    match joined {
         Some(a) => hello.push(format!("PASS oauth:{}", a.access_token.trim_start_matches("oauth:"))),
         None => hello.push("PASS SCHMOOPIIE".to_string()),
     }
@@ -264,6 +267,20 @@ async fn session(
     }
 
     *channel.my_role.write() = None;
+    if let Some(a) = account.clone().filter(|_| hidden) {
+        // Chat only says what you are there when you join as yourself.
+        let channel = channel.clone();
+        crate::rt::spawn(async move {
+            match moderates(&a, &channel.key.id).await {
+                Ok(true) => {
+                    *channel.my_role.write() = Some(super::users::Role::Moderator);
+                    crate::rt::request_redraw();
+                }
+                Ok(false) => {}
+                Err(err) => log::info!("twitch: could not read the channels you moderate: {err:#}"),
+            }
+        });
+    }
     let my_logins = my_logins(crate::model::Platform::Twitch);
     let mut me = SelfState::default();
     let mut pending: VecDeque<Pending> = VecDeque::new();
@@ -356,6 +373,16 @@ async fn session(
                 }
                 let text = text.replace(['\r', '\n'], " ").trim().to_string();
                 if text.is_empty() { continue; }
+                if let Some(a) = account.clone().filter(|_| hidden) {
+                    // The sent message comes back through chat like everyone else's.
+                    let (tx, key) = (tx.clone(), key.clone());
+                    crate::rt::spawn(async move {
+                        if let Err(err) = send_by_api(&a, &key.id, &text, reply_to.as_deref()).await {
+                            emit_system(&tx, &key, format!("Message not sent: {err:#}"));
+                        }
+                    });
+                    continue;
+                }
                 let (body, action) = match text.strip_prefix("/me ") {
                     Some(rest) => (format!("\u{1}ACTION {rest}\u{1}"), true),
                     None => (text.clone(), false),
@@ -379,7 +406,69 @@ async fn session(
                     }
                 }
                 if tx.is_closed() { return Ok(SessionEnd::Stop); }
+                if account.is_some() && anonymous_mode() != hidden {
+                    return Ok(SessionEnd::Reconnect("Anonymous mode changed".into()));
+                }
             }
+        }
+    }
+}
+
+fn anonymous_mode() -> bool {
+    crate::config::config().read().settings.anonymous_mode
+}
+
+async fn send_by_api(account: &Account, channel: &str, text: &str, reply_to: Option<&str>) -> anyhow::Result<()> {
+    let account = crate::auth::ensure_fresh(account.clone()).await;
+    let mut body = serde_json::json!({ "broadcaster_id": channel, "sender_id": account.user_id, "message": text });
+    if let Some(id) = reply_to.filter(|r| !r.is_empty()) {
+        body["reply_parent_message_id"] = id.into();
+    }
+    let resp = crate::rt::http()
+        .post("https://api.twitch.tv/helix/chat/messages")
+        .bearer_auth(&account.access_token)
+        .header("Client-Id", crate::config::credentials().twitch_client_id)
+        .json(&body)
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        anyhow::bail!(super::users::error_text(resp).await);
+    }
+    match drop_reason(&resp.json().await?) {
+        Some(why) => anyhow::bail!(why),
+        None => Ok(()),
+    }
+}
+
+/// Why Twitch took a message but didn't post it (AutoMod, slow mode and so on).
+fn drop_reason(v: &serde_json::Value) -> Option<String> {
+    let m = v.pointer("/data/0")?;
+    if m.get("is_sent").and_then(|s| s.as_bool()) != Some(false) {
+        return None;
+    }
+    Some(m.pointer("/drop_reason/message").and_then(|s| s.as_str()).unwrap_or("Twitch refused it").to_string())
+}
+
+/// Whether the account is a moderator in a channel.
+async fn moderates(account: &Account, channel: &str) -> anyhow::Result<bool> {
+    let mut after = String::new();
+    loop {
+        let v: serde_json::Value = crate::rt::http()
+            .get("https://api.twitch.tv/helix/moderation/channels")
+            .query(&[("user_id", account.user_id.as_str()), ("first", "100"), ("after", after.as_str())])
+            .bearer_auth(&account.access_token)
+            .header("Client-Id", crate::config::credentials().twitch_client_id)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if v.get("data").and_then(|d| d.as_array()).is_some_and(|d| d.iter().any(|c| c.get("broadcaster_id").and_then(|i| i.as_str()) == Some(channel))) {
+            return Ok(true);
+        }
+        after = v.pointer("/pagination/cursor").and_then(|c| c.as_str()).unwrap_or_default().to_string();
+        if after.is_empty() {
+            return Ok(false);
         }
     }
 }
@@ -940,6 +1029,14 @@ pub async fn refresh_live(info: &ChannelInfo) -> anyhow::Result<Option<LiveInfo>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_why_a_message_was_dropped() {
+        let sent = serde_json::json!({"data": [{"message_id": "a", "is_sent": true}]});
+        let held = serde_json::json!({"data": [{"message_id": "", "is_sent": false, "drop_reason": {"code": "msg_rejected", "message": "Held by AutoMod"}}]});
+        assert_eq!(super::drop_reason(&sent), None);
+        assert_eq!(super::drop_reason(&held).as_deref(), Some("Held by AutoMod"));
+    }
 
     #[test]
     fn parses_privmsg_with_tags() {

@@ -15,6 +15,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A moderator panel for chats you moderate: chat modes, unban requests, messages held by AutoMod, clearing chat, and nuke, which acts on everyone who just said a phrase. Kick and YouTube show only what they allow other apps to do.
 - Bans and timeouts on YouTube.
 - Commands for all of it, such as /mod, /nuke and /slow. /help lists them.
+- The Twitch channels you follow, live ones first, when adding a chat.
+- Ignored messages can be blurred until clicked instead of hidden, and so can single emotes, from their right-click menu.
+- Anonymous mode: read Twitch chat without being in the viewer list, and still chat as yourself.
 
 ### Changed
 

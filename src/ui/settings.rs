@@ -15,7 +15,7 @@ use crate::config::{self, Settings};
 use crate::model::Platform;
 use crate::ui::theme::*;
 use crate::ui::theme_editor::{ThemeEditor, ThemeEditorEvent};
-use crate::ui::widgets::{button, icon, platform_glyph};
+use crate::ui::widgets::{pill, button, icon, platform_glyph};
 
 pub enum SettingsEvent {
     AccountsChanged,
@@ -682,6 +682,7 @@ impl SettingsPanel {
             .child(Self::toggle("Link previews", "Contacts the linked site", s.link_previews, |s, v| s.link_previews = v, cx))
             .child(Self::toggle("Inline audio player", "For .mp3, .ogg and .wav links", s.inline_audio, |s, v| s.inline_audio = v, cx))
             .child(Self::toggle("Streamer mode", "Hides link previews, stream images and notifications", s.streamer_mode, |s, v| s.streamer_mode = v, cx))
+            .child(Self::toggle("Anonymous mode", "Keeps you out of the viewer list on Twitch", s.anonymous_mode, |s, v| s.anonymous_mode = v, cx))
             .child(Self::toggle("Streamer mode while OBS runs", "", s.streamer_mode_obs, |s, v| s.streamer_mode_obs = v, cx))
             .child(section("Notifications"))
             .child(Self::toggle("Mentions", "Highlights have their own bell", s.mention_notifications, |s, v| s.mention_notifications = v, cx))
@@ -920,7 +921,7 @@ impl SettingsPanel {
     }
 
     fn page_ignored(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = cx;
+        let s = config::config().read().settings.clone();
         div()
             .flex()
             .flex_col()
@@ -953,6 +954,18 @@ impl SettingsPanel {
                     .child(div().text_size(px(12.)).text_color(c(pal().muted)).child("Chatters, separated by commas"))
                     .child(Input::new(&self.quiet_users)),
             )
+            .child(Self::toggle("Blur instead of hiding", "Click a message to see it", s.blur_ignored, |s, v| s.blur_ignored = v, cx))
+            .when(!s.blurred_emotes.is_empty(), |d| {
+                d.child(
+                    card().flex().flex_col().gap_1p5().child(div().text_size(px(13.)).child("Blurred emotes")).child(div().flex().flex_wrap().gap_1p5().children(s.blurred_emotes.iter().enumerate().map(|(i, e)| {
+                        let name = e.clone();
+                        pill(("blurred", i), format!("{e}  ×"), false).on_click(cx.listener(move |_, _, _, cx| {
+                            crate::highlights::set_emote_blurred(&name, false);
+                            cx.refresh_windows();
+                        }))
+                    }))),
+                )
+            })
             .child(note("Applies to new messages."))
     }
 
