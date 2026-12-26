@@ -121,6 +121,12 @@ pub struct Settings {
     pub zoom: f32,
     /// A Windows notification when a channel goes live.
     pub live_notifications: bool,
+    /// A notification when someone says your name or one of your mention words. Highlights have their own switch.
+    pub mention_notifications: bool,
+    /// Closing the window keeps the app running, so notifications still come.
+    pub run_in_background: bool,
+    /// The version whose changes were last shown.
+    pub seen_version: String,
     /// Chatters whose messages are hidden.
     pub ignored_users: Vec<String>,
     /// Messages containing any of these are hidden (case-insensitive).
@@ -214,6 +220,9 @@ impl Default for Settings {
             streamer_mode: false,
             streamer_mode_obs: true,
             live_notifications: true,
+            mention_notifications: true,
+            run_in_background: false,
+            seen_version: String::new(),
             ignored_users: Vec::new(),
             ignored_phrases: Vec::new(),
             quiet_users: Vec::new(),

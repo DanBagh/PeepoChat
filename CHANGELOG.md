@@ -1,0 +1,100 @@
+# Changelog
+
+All notable changes to PeepoChat are listed here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Desktop notifications for mentions, with a bell on each highlight. Clicking one opens the message.
+- An option to keep PeepoChat running after its window is closed, so notifications still come, and to start it with Windows.
+- What's new, in Settings > About.
+
+### Changed
+
+- Notifications on Windows are named PeepoChat instead of PowerShell.
+
+## [0.1.0-preview.5] - 2026-12-25
+
+### Added
+
+- The day is shown where it changes in user cards, chats and search.
+- The main window reopens where you left it, at the same size.
+
+### Fixed
+
+- User cards open at their own size on any monitor.
+
+## [0.1.0-preview.4] - 2026-12-24
+
+### Added
+
+- Click an emote in a message to add it to yours.
+- Message text on the Mentions page can be selected and copied, and a button goes to the message.
+- User cards have Twitch's own card for the channel, and actions that follow your role.
+
+### Changed
+
+- Autocomplete works like Chatterino's.
+- User cards open in a smaller window.
+- Less text around the app.
+
+### Fixed
+
+- Updating a Mac app that macOS runs from a read-only copy.
+- Twitch channels no longer show as live after the stream ends.
+
+## [0.1.0-preview.3] - 2026-12-19
+
+### Added
+
+- The sidebar's side and the spacing can be set in the theme editor.
+
+### Changed
+
+- One hover card for the whole chat header, and a one-line card for offline chats.
+
+### Fixed
+
+- A sidebar at the top or bottom can be shown and hidden from the title bar.
+- Link cards without a picture or description stay narrow.
+
+## [0.1.0-preview.2] - 2026-12-19
+
+### Added
+
+- The sidebar can go on any edge of the window.
+- 12- or 24-hour times, following the system by default.
+- Emoji by name in the message box, with `:name`.
+- Cheermotes and their amounts in Twitch cheers.
+- Up and down bring back sent messages in the message box.
+- Highlights and mention words can be limited to some chats.
+
+### Changed
+
+- Menus, the emote picker and the add-channel dialog can extend past the window.
+- Link chips are shorter and show the site's icon.
+- The newest mentions are at the bottom, like a chat.
+- macOS asks for the keychain password once, and keeps your answer after an update.
+
+### Fixed
+
+- Scrolling to the top of a chat no longer crashes the app.
+- Several chats opening together no longer sign you out.
+- Live Twitch and Kick messages show when they were sent.
+- The add-channel dialog and submenus fit narrow windows.
+
+## [0.1.0-preview.1] - 2026-12-16
+
+### Added
+
+- First preview of PeepoChat: Twitch, Kick, YouTube and TikTok chats in one app for Windows, macOS and Linux.
+
+[Unreleased]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.5...HEAD
+[0.1.0-preview.5]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.4...v0.1.0-preview.5
+[0.1.0-preview.4]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.3...v0.1.0-preview.4
+[0.1.0-preview.3]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.2...v0.1.0-preview.3
+[0.1.0-preview.2]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.1...v0.1.0-preview.2
+[0.1.0-preview.1]: https://github.com/DanBagh/PeepoChat/releases/tag/v0.1.0-preview.1

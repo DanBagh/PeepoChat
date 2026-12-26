@@ -24,6 +24,8 @@ pub struct HighlightRule {
     pub color: Option<String>,
     /// Also counts as a mention (Mentions page, sidebar badge).
     pub mention: bool,
+    /// Shows a desktop notification while the app isn't in front.
+    pub notify: bool,
     pub enabled: bool,
     /// Only in these chats (channel names); empty means every chat.
     pub channels: Vec<String>,
@@ -31,7 +33,7 @@ pub struct HighlightRule {
 
 impl Default for HighlightRule {
     fn default() -> Self {
-        Self { pattern: String::new(), user: false, regex: false, case_sensitive: false, color: Some(COLORS[1].into()), mention: false, enabled: true, channels: Vec::new() }
+        Self { pattern: String::new(), user: false, regex: false, case_sensitive: false, color: Some(COLORS[1].into()), mention: false, notify: false, enabled: true, channels: Vec::new() }
     }
 }
 
@@ -40,6 +42,7 @@ pub struct Hit {
     /// RGBA; None means the mention colours.
     pub color: Option<u32>,
     pub mention: bool,
+    pub notify: bool,
 }
 
 struct Compiled {
@@ -98,7 +101,7 @@ fn with<R>(f: impl FnOnce(&Compiled) -> R) -> R {
         .filter_map(|r| {
             let color = r.color.as_deref().and_then(crate::ui::theme::hex::parse);
             let channels = r.channels.iter().map(|c| c.trim().trim_start_matches('#').to_lowercase()).filter(|c| !c.is_empty()).collect();
-            compile_rule(r).map(|re| Rule { re, user: r.user, hit: Hit { color, mention: r.mention }, channels })
+            compile_rule(r).map(|re| Rule { re, user: r.user, hit: Hit { color, mention: r.mention, notify: r.notify }, channels })
         })
         .collect();
     let names = |list: &[String]| -> Vec<String> { list.iter().map(|u| u.trim().trim_start_matches('@').to_lowercase()).filter(|u| !u.is_empty()).collect() };

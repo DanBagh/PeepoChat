@@ -49,6 +49,8 @@ pub struct Release {
     pub page: String,
     /// Archive for this platform, if the release has one.
     pub asset: Option<String>,
+    /// What changed, as groups of lines.
+    pub notes: Vec<(String, Vec<String>)>,
 }
 
 fn state() -> &'static RwLock<State> {
@@ -110,6 +112,7 @@ pub async fn check() -> anyhow::Result<State> {
             version: v.to_string(),
             preview: r.prerelease,
             page: r.html_url,
+            notes: crate::changelog::notes(r.body.as_deref().unwrap_or_default()),
             asset: r.assets.into_iter().find(|a| a.name == asset_name()).map(|a| a.browser_download_url),
         }),
         _ => State::UpToDate,
@@ -260,6 +263,8 @@ fn extract(archive: &[u8]) -> anyhow::Result<Vec<u8>> {
 struct GhRelease {
     tag_name: String,
     html_url: String,
+    #[serde(default)]
+    body: Option<String>,
     #[serde(default)]
     draft: bool,
     #[serde(default)]
