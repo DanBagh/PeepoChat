@@ -64,6 +64,7 @@ jobs:
         shell: bash
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            grep -qF "## [${GITHUB_REF_NAME#v}]" CHANGELOG.md || { echo "CHANGELOG.md has no section for ${GITHUB_REF_NAME#v}"; exit 1; }
             echo "PEEPOCHAT_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
           else
             # A test build counts as the release it was built after (`+dev.N` doesn't change the version's order),
@@ -173,6 +174,14 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
+      # The app shows these notes for an update, so they are this version's section of CHANGELOG.md.
+      - name: Release notes from the changelog
+        run: |
+          awk -v v="${GITHUB_REF_NAME#v}" 'index($0, "## [" v "]") == 1 { on = 1; next } /^## \[/ || /^\[[^]]+\]: / { on = 0 } on' CHANGELOG.md > notes.md
+          grep -q '^- ' notes.md || { echo "CHANGELOG.md has no section for ${GITHUB_REF_NAME#v}"; exit 1; }
+
       - uses: actions/download-artifact@v4
         with:
           path: assets
@@ -183,6 +192,6 @@ jobs:
           name: PeepoChat ${{ github.ref_name }}
           prerelease: ${{ contains(github.ref_name, '-preview') }}
           make_latest: ${{ !contains(github.ref_name, '-preview') }}
-          generate_release_notes: true
+          body_path: notes.md
           files: assets/*
 

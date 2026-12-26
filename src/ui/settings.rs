@@ -683,7 +683,27 @@ impl SettingsPanel {
             .child(Self::toggle("Inline audio player", "For .mp3, .ogg and .wav links", s.inline_audio, |s, v| s.inline_audio = v, cx))
             .child(Self::toggle("Streamer mode", "Hides link previews, stream images and notifications", s.streamer_mode, |s, v| s.streamer_mode = v, cx))
             .child(Self::toggle("Streamer mode while OBS runs", "", s.streamer_mode_obs, |s, v| s.streamer_mode_obs = v, cx))
-            .child(Self::toggle("Live notifications", "When one of your channels goes live", s.live_notifications, |s, v| s.live_notifications = v, cx))
+            .child(section("Notifications"))
+            .child(Self::toggle("Mentions", "Highlights have their own bell", s.mention_notifications, |s, v| s.mention_notifications = v, cx))
+            .child(Self::toggle("Channels going live", "", s.live_notifications, |s, v| s.live_notifications = v, cx))
+            .when(crate::background::supported(), |d| d.child(Self::toggle("Keep running when closed", "So notifications still come", s.run_in_background, |s, v| {
+                s.run_in_background = v;
+                #[cfg(windows)]
+                if !v {
+                    crate::background::set_start_with_system(false);
+                }
+            }, cx)))
+            .children(self.start_with_windows(s.run_in_background, cx))
+    }
+
+    #[cfg(windows)]
+    fn start_with_windows(&self, shown: bool, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        shown.then(|| Self::toggle("Start with Windows", "Hidden, in the tray", crate::background::starts_with_system(), |_, v| crate::background::set_start_with_system(v), cx))
+    }
+
+    #[cfg(not(windows))]
+    fn start_with_windows(&self, _: bool, _: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        None
     }
 
     fn page_mentions(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -859,6 +879,7 @@ impl SettingsPanel {
                             .child(chip(("hl-re", ix), "Regex", "regex", r.regex, "Treat the pattern as a regular expression").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.regex = !r.regex, cx)))
                             .child(chip(("hl-case", ix), "Match case", "case-sensitive", r.case_sensitive, "Only match the same upper and lower case").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.case_sensitive = !r.case_sensitive, cx)))
                             .child(chip(("hl-mention", ix), "Mention", "at-sign", r.mention, "Count as a mention").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.mention = !r.mention, cx)))
+                            .child(chip(("hl-notify", ix), "", if r.notify { "bell" } else { "bell-off" }, r.notify, "Desktop notification").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.notify = !r.notify, cx)))
                             .child(div().flex_1())
                             .child(colors),
                     )
@@ -937,6 +958,7 @@ impl SettingsPanel {
 
     fn page_about(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::update::{self, State};
+        crate::changelog::mark_seen();
         let p = pal();
         let s = config::config().read().settings.clone();
         let status: String = match update::current_state() {
@@ -1005,6 +1027,18 @@ impl SettingsPanel {
                     })
                     .child("All releases on GitHub"),
             )
+            .children(match update::current_state() {
+                State::Available(r) | State::Installing(r) | State::Ready(r) | State::Failed(r, _) if !r.notes.is_empty() => {
+                    Some(changes(&format!("Coming in {}", r.version), None, &r.notes, true))
+                }
+                _ => None,
+            })
+            .child(section("What's new"))
+            .children(crate::changelog::all().iter().map(|s| {
+                let here = s.version == update::current();
+                let title = if s.version == "Unreleased" { "Not released yet".to_string() } else { s.version.clone() };
+                changes(&title, s.date, &s.groups, here)
+            }))
     }
 
     fn page_seventv(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1086,6 +1120,42 @@ impl Render for SettingsPanel {
             .child(titlebar)
             .child(div().flex_1().min_h_0().flex().child(nav).child(body))
     }
+}
+
+/// One version's changes, under Added, Changed and Fixed icons.
+fn changes(title: &str, date: Option<chrono::NaiveDate>, groups: &[(String, Vec<String>)], marked: bool) -> gpui_kit::Div {
+    let p = pal();
+    card()
+        .mt_2()
+        .flex()
+        .flex_col()
+        .gap_1p5()
+        .when(marked, |d| d.border_color(c(p.accent)))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_baseline()
+                .gap_2()
+                .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
+                .children(date.map(|d| div().text_size(px(11.5)).text_color(c(p.muted)).child(d.format("%-d %B %Y").to_string()))),
+        )
+        .children(groups.iter().flat_map(|(kind, items)| {
+            let (name, color) = match kind.as_str() {
+                "Added" => ("plus", p.accent),
+                "Fixed" => ("wrench", p.muted),
+                "Removed" => ("minus", p.danger),
+                "Security" => ("shield", p.danger),
+                _ => ("refresh-cw", p.muted),
+            };
+            items.iter().map(move |item| {
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(div().flex_none().pt(px(3.)).child(icon(name, 12., color)))
+                    .child(div().flex_1().min_w_0().text_size(px(12.5)).text_color(c(p.text_dim)).child(item.clone()))
+            })
+        }))
 }
 
 fn card() -> gpui_kit::Div {

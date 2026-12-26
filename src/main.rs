@@ -3,6 +3,8 @@
 mod assets;
 mod audio;
 mod auth;
+mod background;
+mod changelog;
 mod channel;
 mod clock;
 mod config;
@@ -29,6 +31,10 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("peepochat=info")).init();
     let _ = rt::runtime();
     let _ = config::config();
+    #[cfg(windows)]
+    if background::show_running() {
+        return;
+    }
     // Move tokens an older config.json still holds into the credential store.
     if config::config().read().accounts.list.iter().any(|a| !a.access_token.is_empty()) && secrets::supported() {
         config::save();
@@ -53,17 +59,22 @@ fn main() {
                 ..gpui_kit::component::TitleBar::title_bar_options()
             }),
             app_owns_titlebar_drag: true,
+            show: !background::started_hidden(),
+            focus: !background::started_hidden(),
             window_min_size: Some(size(px(ui::place::MIN_WIDTH), px(ui::place::MIN_HEIGHT))),
             ..Default::default()
         };
         gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| ui::Workspace::new(window, cx)))
             .detach_and_log_err(cx);
         update::start();
+        changelog::start();
         cx.on_app_quit(|_| async {
             config::save();
             ui::place::save();
         })
         .detach();
-        cx.activate(true);
+        if !background::started_hidden() {
+            cx.activate(true);
+        }
     });
 }

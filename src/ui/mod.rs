@@ -154,7 +154,7 @@ impl Workspace {
         // Shared animation clock: redraw only the views whose animated emotes
         // reached their next frame, at most 40 times a second, plus live reload
         // of the active theme file.
-        let ticker = cx.spawn(async move |this, cx| {
+        let ticker = cx.spawn_in(window, async move |this, cx| {
             let mut tick: u32 = 0;
             let mut last_frame = Instant::now();
             loop {
@@ -180,6 +180,23 @@ impl Workspace {
                     if res.is_err() {
                         break;
                     }
+                }
+                let clicked = crate::notify::clicked();
+                let show = crate::background::take_show();
+                if show || !clicked.is_empty() {
+                    let res = this.update_in(cx, |this, window, cx| {
+                        crate::background::show(window, cx);
+                        for target in clicked {
+                            this.open_target(target, cx);
+                        }
+                    });
+                    if res.is_err() {
+                        break;
+                    }
+                }
+                if crate::background::take_quit() {
+                    let _ = this.update(cx, |_, cx| cx.quit());
+                    break;
                 }
                 if tick % 100 == 0 {
                     place::save();
@@ -216,6 +233,15 @@ impl Workspace {
                 cx.refresh_windows();
             }
         });
+
+        window.on_window_should_close(cx, crate::background::may_close);
+        if crate::background::started_hidden() {
+            window.defer(cx, |window, cx| {
+                if !crate::background::hide(window, cx) {
+                    window.activate_window();
+                }
+            });
+        }
 
         place::remember(window, cx);
         let (saved, saved_panes, saved_weights) = {
@@ -419,10 +445,11 @@ impl Workspace {
                         let me = config::account(Platform::Twitch);
                         (author(me.as_ref().map(|a| a.user_id.clone()).unwrap_or_default(), me.as_ref().map(|a| a.login.clone()).unwrap_or_default(), me.map(|a| a.display_name).unwrap_or_default()), format!("Whisper to {shown}"))
                     };
+                    let chat = key.clone();
                     let msg = message(key, String::new(), who, text.clone(), header, 0xA970FFFF, incoming);
                     room.update(cx, |r, cx| r.push_local(msg, cx));
-                    if incoming && !WINDOW_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) && !crate::streamer::active() {
-                        crate::notify::whisper(&shown, &text);
+                    if incoming && !in_front(cx) && !crate::streamer::active() {
+                        crate::notify::whisper(&shown, &text, chat);
                     }
                 }
                 Event::AutomodHold { broadcaster_id, message_id, user_id, user_login, user_name, text, reason } => {
@@ -1082,6 +1109,18 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Show what a clicked notification was about.
+    fn open_target(&mut self, target: crate::notify::Target, cx: &mut Context<Self>) {
+        match target {
+            crate::notify::Target::Mention(m) => self.jump_to_mention(&m, cx),
+            crate::notify::Target::Chat(key) => {
+                if let Some(ix) = self.rooms.iter().position(|r| r.read(cx).channels.iter().any(|c| c.key == key)) {
+                    self.show_room(ix, cx);
+                }
+            }
+        }
+    }
+
     /// Open the settings window on `page` (or bring it forward), starting a
     /// sign-in on `login` if given.
     fn open_settings(&mut self, page: SettingsPage, login: Option<Platform>, cx: &mut Context<Self>) {
@@ -1228,6 +1267,21 @@ impl Workspace {
         use crate::update::State;
         let p = pal();
         let state = crate::update::current_state();
+        if state == State::UpToDate && crate::changelog::unseen() {
+            return Some(
+                icon_button("tb-whats-new", "gift", 15.)
+                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .tooltip(|_, cx| TooltipView::build(TooltipContent::Text(format!("What's new in {}", crate::update::current()).into()), cx))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_settings(SettingsPage::About, None, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
         let (label, tip, icon_name): (String, String, &str) = match &state {
             State::UpToDate => return None,
             State::Available(r) => (
@@ -2465,7 +2519,6 @@ fn toggle_live_only(cx: &mut Context<Workspace>) {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        WINDOW_ACTIVE.store(window.is_window_active(), std::sync::atomic::Ordering::Relaxed);
         crate::images::set_animations_enabled(config::config().read().settings.animate_emotes);
         let p = pal();
         let l = lay();
@@ -2929,4 +2982,8 @@ fn blur_on_click(ev: &gpui_kit::MouseDownEvent, window: &mut Window, cx: &mut Ap
 }
 
 /// Whether the main window has focus (whisper notifications only show when it doesn't).
-static WINDOW_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+/// Whether the user is in one of the app's windows.
+pub fn in_front(cx: &mut App) -> bool {
+    // A window that can't be asked is busy handling input, so it is in front.
+    !crate::background::hidden() && cx.active_window().is_some_and(|w| w.update(cx, |_, window, _| window.is_window_active()).unwrap_or(true))
+}

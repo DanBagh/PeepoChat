@@ -40,6 +40,9 @@ pub struct Room {
     /// Message jumped to from the Mentions page, highlighted for a moment.
     pub flash: Option<(Arc<ChatMessage>, std::time::Instant)>,
     flash_task: Option<Task<()>>,
+    /// A mention waiting to be shown as a desktop notification, and when the last one was.
+    to_notify: Option<crate::mentions::Mention>,
+    notified: Option<std::time::Instant>,
     /// Channels on other platforms that probably belong to the same streamer,
     /// offered in the sidebar's right-click menu.
     pub suggestions: Vec<crate::sister::SisterCandidate>,
@@ -110,6 +113,8 @@ impl Room {
             pending_thread: None,
             flash: None,
             flash_task: None,
+            to_notify: None,
+            notified: None,
             suggestions: Vec::new(),
             detecting: false,
             detect_task: None,
@@ -383,7 +388,7 @@ impl Room {
                     let title = lv.title.clone();
                     self.note(format!("{} went live on {}{}", fresh.display_name, fresh.platform.label(), if title.is_empty() { String::new() } else { format!(": {title}") }), cx);
                     if config::config().read().settings.live_notifications && !crate::streamer::active() {
-                        crate::notify::went_live(&fresh.display_name, fresh.platform.label(), &title);
+                        crate::notify::went_live(&fresh.display_name, fresh.platform.label(), &title, key.clone());
                     }
                 }
             }
@@ -433,6 +438,14 @@ impl Room {
                 ChatEvent::ChannelUpdated(info) => self.apply_channel_update(info, cx),
             }
         }
+        // One per batch, and a few seconds apart, so a burst of mentions doesn't bury the screen.
+        if let Some(m) = self.to_notify.take() {
+            let due = self.notified.is_none_or(|t| t.elapsed() > Duration::from_secs(4));
+            if due && !super::in_front(cx) && !crate::streamer::active() {
+                self.notified = Some(std::time::Instant::now());
+                crate::notify::mention(m);
+            }
+        }
         cx.notify();
     }
 
@@ -441,11 +454,19 @@ impl Room {
             return;
         }
         // A highlight rule can make a message count as a mention too.
-        let mention = (msg.mentions_me && !crate::highlights::is_quiet(&msg)) || (msg.author.is_some() && crate::highlights::check(&msg).is_some_and(|h| h.mention));
-        if mention && !msg.historical {
+        let named = msg.mentions_me && !crate::highlights::is_quiet(&msg);
+        let hit = msg.author.as_ref().and_then(|_| crate::highlights::check(&msg));
+        let mention = named || hit.is_some_and(|h| h.mention);
+        let notify = (named && config::config().read().settings.mention_notifications) || hit.is_some_and(|h| h.notify);
+        if (mention || notify) && !msg.historical {
             let name = self.channels.iter().find(|c| c.key == msg.channel).map(|c| c.info().display_name.clone()).unwrap_or_else(|| self.name.clone());
             if let Some(m) = crate::mentions::Mention::from_message(&msg, &name) {
-                crate::mentions::record(m);
+                if notify && !m.whisper {
+                    self.to_notify = Some(m.clone());
+                }
+                if mention {
+                    crate::mentions::record(m);
+                }
             }
         }
         if !self.is_active && msg.author.is_some() {
