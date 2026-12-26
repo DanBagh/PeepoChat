@@ -1,6 +1,7 @@
 //! Chat platform backends: connection, lookup and sending.
 pub mod blocks;
 pub mod eventsub;
+pub mod followed;
 pub mod kick;
 pub mod moderation;
 pub mod tiktok;

@@ -115,6 +115,8 @@ pub struct Settings {
     pub highlights: Vec<crate::highlights::HighlightRule>,
     /// Streamer mode: no link previews, stream preview images or desktop notifications.
     pub streamer_mode: bool,
+    /// Read Twitch chat without joining as yourself, so you aren't in the viewer list.
+    pub anonymous_mode: bool,
     /// Turn streamer mode on while OBS is running.
     pub streamer_mode_obs: bool,
     /// Chat zoom on top of the theme's sizes (1.0 = as the theme says).
@@ -131,6 +133,10 @@ pub struct Settings {
     pub ignored_users: Vec<String>,
     /// Messages containing any of these are hidden (case-insensitive).
     pub ignored_phrases: Vec<String>,
+    /// Cover ignored messages instead of dropping them; a click shows one.
+    pub blur_ignored: bool,
+    /// Emotes covered until clicked, by name.
+    pub blurred_emotes: Vec<String>,
     /// Chatters whose messages are never highlighted or counted as mentions.
     pub quiet_users: Vec<String>,
     /// Offer preview releases as updates, not only stable ones.
@@ -218,6 +224,7 @@ impl Default for Settings {
             highlights: Vec::new(),
             zoom: 1.0,
             streamer_mode: false,
+            anonymous_mode: false,
             streamer_mode_obs: true,
             live_notifications: true,
             mention_notifications: true,
@@ -225,6 +232,8 @@ impl Default for Settings {
             seen_version: String::new(),
             ignored_users: Vec::new(),
             ignored_phrases: Vec::new(),
+            blur_ignored: false,
+            blurred_emotes: Vec::new(),
             quiet_users: Vec::new(),
             preview_updates: false,
         }

@@ -51,6 +51,8 @@ struct Compiled {
     ignored_users: Vec<String>,
     ignored_phrases: Vec<String>,
     quiet_users: Vec<String>,
+    blur: bool,
+    blurred_emotes: Vec<String>,
 }
 
 struct Rule {
@@ -110,6 +112,8 @@ fn with<R>(f: impl FnOnce(&Compiled) -> R) -> R {
         rules,
         ignored_users: names(&s.ignored_users),
         quiet_users: names(&s.quiet_users),
+        blur: s.blur_ignored,
+        blurred_emotes: s.blurred_emotes.clone(),
         ignored_phrases: s.ignored_phrases.iter().map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).collect(),
     };
     let r = f(&compiled);
@@ -184,12 +188,42 @@ pub fn split_channels(s: &str) -> Vec<String> {
     s.split([',', ' ']).map(|c| c.trim().trim_start_matches(['#', '@']).to_string()).filter(|c| !c.is_empty()).collect()
 }
 
-/// Whether a message is from an ignored user or contains an ignored phrase.
-pub fn ignored(msg: &ChatMessage) -> bool {
+/// Whether a message never reaches the chat: it's from someone you blocked, or it's ignored and ignored messages aren't kept covered.
+pub fn dropped(msg: &ChatMessage) -> bool {
     let Some(a) = msg.author.as_ref() else { return false };
     if a.platform == crate::model::Platform::Twitch && crate::platforms::blocks::is_blocked(&a.id) {
         return true;
     }
+    !with(|c| c.blur) && ignored(msg)
+}
+
+/// Whether a message is shown covered.
+pub fn blurred(msg: &ChatMessage) -> bool {
+    with(|c| c.blur) && ignored(msg)
+}
+
+/// Whether an emote is shown covered.
+pub fn is_emote_blurred(name: &str) -> bool {
+    with(|c| c.blurred_emotes.iter().any(|e| e == name))
+}
+
+/// Cover an emote everywhere, or stop covering it.
+pub fn set_emote_blurred(name: &str, on: bool) {
+    {
+        let mut cfg = crate::config::config().write();
+        let list = &mut cfg.settings.blurred_emotes;
+        list.retain(|e| e != name);
+        if on {
+            list.push(name.to_string());
+        }
+    }
+    crate::config::save();
+    changed();
+}
+
+/// Whether a message is from an ignored user or contains an ignored phrase.
+pub fn ignored(msg: &ChatMessage) -> bool {
+    let Some(a) = msg.author.as_ref() else { return false };
     with(|c| {
         if c.ignored_users.is_empty() && c.ignored_phrases.is_empty() {
             return false;

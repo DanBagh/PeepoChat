@@ -259,6 +259,11 @@ pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, viewport_w: Pixels, room
         let (o, cpy) = (format!("mm-e{ei}-open"), format!("mm-e{ei}-copy"));
         body = body.child(sub(&o, "image", "Open", opens));
         body = body.child(sub(&cpy, "copy", "Copy", copies));
+        let (name, on) = (e.name.to_string(), !crate::highlights::is_emote_blurred(&e.name));
+        body = body.child(item(&format!("mm-e{ei}-blur"), if on { "eye-off" } else { "eye" }, if on { "Blur" } else { "Don't blur" }.into(), false, Box::new(move |_, cx| {
+            crate::highlights::set_emote_blurred(&name, on);
+            cx.refresh_windows();
+        })));
         body = body.child(div().my_1().h(px(1.)).bg(c(p.border_soft)));
     }
 

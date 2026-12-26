@@ -9,6 +9,7 @@ use gpui_kit::{
 
 use crate::model::{ChannelInfo, Platform};
 use crate::platforms;
+use crate::platforms::followed::{self, Followed};
 use crate::sister::{SisterCandidate, SisterSource};
 use crate::ui::room::Room;
 use crate::ui::theme::*;
@@ -35,6 +36,9 @@ pub struct AddChannel {
     phase: Phase,
     merge_into: Option<WeakEntity<Room>>,
     merge_name: Option<String>,
+    /// Channels you follow on Twitch; Err says why there are none.
+    followed: Option<Result<Vec<Followed>, String>>,
+    _follows: Task<()>,
     _sub: Subscription,
     _task: Option<Task<()>>,
 }
@@ -55,16 +59,95 @@ impl AddChannel {
                     Phase::Found { .. } => this.confirm(cx),
                     _ => this.search(cx),
                 }
+            } else if matches!((ev, &this.phase), (InputEvent::Change, Phase::Idle | Phase::Error(_))) {
+                // What's typed narrows down the followed channels.
+                this.phase = Phase::Idle;
+                cx.notify();
             }
         });
         input.focus_handle(cx).focus(window, cx);
         let merge_name = merge_into.as_ref().and_then(|w| w.upgrade()).map(|r| r.read(cx).name.clone());
-        Self { input, platform: None, phase: Phase::Idle, merge_into, merge_name, _sub: sub, _task: None }
+        let follows = cx.spawn(async move |this, cx| {
+            let list = crate::rt::run(followed::load()).await;
+            let _ = this.update(cx, |this, cx| {
+                this.followed = Some(list.map_err(|e| format!("{e:#}")));
+                cx.notify();
+            });
+        });
+        Self { input, platform: None, phase: Phase::Idle, merge_into, merge_name, followed: followed::cached().map(Ok), _follows: follows, _sub: sub, _task: None }
     }
 
     pub fn prefill_and_search(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| input.set_value(query.to_string(), window, cx));
         self.search(cx);
+    }
+
+    /// Channels you follow whose name has what's typed in it, live ones first.
+    fn render_followed(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        let p = pal();
+        if self.platform.is_some_and(|p| p != Platform::Twitch) || crate::config::account(Platform::Twitch).is_none() {
+            return None;
+        }
+        let list = match self.followed.as_ref()? {
+            Ok(list) => list,
+            Err(err) => return Some(div().text_size(px(12.)).text_color(c(p.muted)).child(err.clone()).into_any_element()),
+        };
+        let typed = self.input.read(cx).value().trim().to_lowercase();
+        let shown: Vec<Followed> = list.iter().filter(|f| f.login.contains(&typed) || f.name.to_lowercase().contains(&typed)).cloned().collect();
+        if shown.is_empty() {
+            return None;
+        }
+        let n = shown.len();
+        let weak = cx.entity().downgrade();
+        let rows = gpui_kit::uniform_list("followed", n, move |range, _, _| {
+            range
+                .map(|i| {
+                    let f = &shown[i];
+                    let (weak, login) = (weak.clone(), f.login.clone());
+                    div()
+                        .id(("followed-row", i))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .h(px(34.))
+                        .px_2()
+                        .rounded(px(7.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(c(pal().hover)))
+                        .on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.platform = Some(Platform::Twitch);
+                                this.prefill_and_search(&login, window, cx);
+                            });
+                        })
+                        .child(crate::images::remote_image(f.avatar.clone().unwrap_or_default(), 24., 24., 12.))
+                        .child(div().flex_none().max_w(px(150.)).truncate().text_size(px(13.)).text_color(c(if f.live.is_some() { pal().text } else { pal().muted })).child(f.name.clone()))
+                        .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(c(pal().muted)).children(f.live.as_ref().map(|l| l.1.clone())))
+                        .children(f.live.as_ref().map(|l| {
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_size(px(12.))
+                                .text_color(c(pal().live))
+                                .child(div().size(px(6.)).rounded_full().bg(c(pal().live)))
+                                .child(crate::ui::compact_number(l.0))
+                        }))
+                })
+                .collect::<Vec<_>>()
+        })
+        .h(px((n as f32 * 34.).min(238.)))
+        .w_full();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c(p.text_dim)).child("Following"))
+                .child(rows)
+                .into_any_element(),
+        )
     }
 
     fn search(&mut self, cx: &mut Context<Self>) {
@@ -186,6 +269,7 @@ impl Render for AddChannel {
         let mut body = div().flex().flex_col().gap_3();
         match &self.phase {
             Phase::Idle => {
+                body = body.children(self.render_followed(cx));
                 body = body.child(div().text_size(px(12.5)).text_color(c(pal().muted)).child(
                     "Their channels on other platforms are found for you.",
                 ));

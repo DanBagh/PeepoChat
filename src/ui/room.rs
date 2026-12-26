@@ -314,7 +314,7 @@ impl Room {
     fn prepend(&mut self, mut older: Vec<Arc<ChatMessage>>, cx: &mut Context<Self>) {
         let front = self.messages.front().map(|m| m.received_at);
         let seen: std::collections::HashSet<&str> = self.messages.iter().filter(|m| !m.id.is_empty()).map(|m| m.id.as_str()).collect();
-        older.retain(|m| front.is_none_or(|f| m.received_at <= f) && (m.id.is_empty() || !seen.contains(m.id.as_str())) && !crate::highlights::ignored(m));
+        older.retain(|m| front.is_none_or(|f| m.received_at <= f) && (m.id.is_empty() || !seen.contains(m.id.as_str())) && !crate::highlights::dropped(m));
         older.sort_by_key(|m| m.received_at);
         let n = older.len();
         if n == 0 {
@@ -450,12 +450,13 @@ impl Room {
     }
 
     fn push(&mut self, msg: Arc<ChatMessage>) {
-        if crate::highlights::ignored(&msg) {
+        if crate::highlights::dropped(&msg) {
             return;
         }
         // A highlight rule can make a message count as a mention too.
-        let named = msg.mentions_me && !crate::highlights::is_quiet(&msg);
-        let hit = msg.author.as_ref().and_then(|_| crate::highlights::check(&msg));
+        let covered = crate::highlights::blurred(&msg);
+        let named = msg.mentions_me && !covered && !crate::highlights::is_quiet(&msg);
+        let hit = msg.author.as_ref().filter(|_| !covered).and_then(|_| crate::highlights::check(&msg));
         let mention = named || hit.is_some_and(|h| h.mention);
         let notify = (named && config::config().read().settings.mention_notifications) || hit.is_some_and(|h| h.notify);
         if (mention || notify) && !msg.historical {
@@ -494,7 +495,7 @@ impl Room {
     /// Merge loaded history into the timeline, skipping messages already shown.
     fn insert_history(&mut self, history: Vec<Arc<ChatMessage>>, cx: &mut Context<Self>) {
         let seen: std::collections::HashSet<&str> = self.messages.iter().filter(|m| !m.id.is_empty()).map(|m| m.id.as_str()).collect();
-        let fresh: Vec<Arc<ChatMessage>> = history.into_iter().filter(|m| (m.id.is_empty() || !seen.contains(m.id.as_str())) && !crate::highlights::ignored(m)).collect();
+        let fresh: Vec<Arc<ChatMessage>> = history.into_iter().filter(|m| (m.id.is_empty() || !seen.contains(m.id.as_str())) && !crate::highlights::dropped(m)).collect();
         if fresh.is_empty() {
             return;
         }

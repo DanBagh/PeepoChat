@@ -35,6 +35,47 @@ pub struct RowCtx {
 
 pub type MenuHandler = std::rc::Rc<dyn Fn(Arc<ChatMessage>, gpui_kit::Point<gpui_kit::Pixels>, &mut gpui_kit::Window, &mut gpui_kit::App)>;
 
+thread_local! {
+    /// Covered messages and emotes that were clicked open, by message and place in it.
+    static SHOWN: std::cell::RefCell<std::collections::HashSet<String>> = std::cell::RefCell::new(Default::default());
+}
+
+fn cover_key(msg: &ChatMessage, part: usize) -> String {
+    let id = if msg.id.is_empty() { msg.received_at.timestamp_micros().to_string() } else { msg.id.clone() };
+    format!("{id}#{part}")
+}
+
+/// The part number that stands for a whole message.
+const WHOLE: usize = usize::MAX;
+
+fn is_shown(msg: &ChatMessage, part: usize) -> bool {
+    SHOWN.with(|s| s.borrow().contains(&cover_key(msg, part)))
+}
+
+/// Stands in for something covered until it's clicked.
+fn cover(id: (&'static str, usize), key: String, w: f32, h: f32) -> AnyElement {
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(w))
+        .max_w_full()
+        .h(px(h))
+        .rounded(px(5.))
+        .bg(c(pal().elevated_2))
+        .cursor_pointer()
+        .hover(|s| s.bg(c(pal().border)))
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            SHOWN.with(|s| s.borrow_mut().insert(key.clone()));
+            window.refresh();
+        })
+        .child(icon("eye-off", 13., pal().faint))
+        .into_any_element()
+}
+
 pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyElement {
     let l = &ctx.layout;
     let fs = l.chat_font_size;
@@ -106,7 +147,12 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
         Some(s) => s.whole(text.to_string(), el),
         None => el,
     };
-    for (si, seg) in msg.segments.iter().enumerate() {
+    let covered = crate::highlights::blurred(msg) && !is_shown(msg, WHOLE);
+    if covered {
+        let w = (msg.plain_text.chars().count() as f32 * fs * 0.5).clamp(40., 220.);
+        row = row.child(cover(("cover", ix), cover_key(msg, WHOLE), w, fs * 1.4));
+    }
+    for (si, seg) in msg.segments.iter().enumerate().filter(|_| !covered) {
         match seg {
             Segment::Text(t) => {
                 for word in t.split(' ').filter(|w| !w.is_empty()) {
@@ -115,6 +161,15 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                         None => div().text_color(text_color).child(SharedString::from(word.to_string())),
                     });
                 }
+            }
+            Segment::Emote { base, overlays } if base.iter().chain(overlays).any(|e| crate::highlights::is_emote_blurred(&e.name)) && !is_shown(msg, si) => {
+                let all: Vec<_> = base.iter().chain(overlays).cloned().collect();
+                row = row.child(
+                    div()
+                        .flex_none()
+                        .on_mouse_down(MouseButton::Right, move |_, _, _| crate::ui::msg_menu::emotes_clicked(all.clone()))
+                        .child(cover(("cover-emote", ix * 1000 + si), cover_key(msg, si), emote_h * 1.2, emote_h)),
+                );
             }
             Segment::Emote { base, overlays } => {
                 let names: Vec<&str> = base.iter().chain(overlays.iter()).map(|e| e.name.as_ref()).collect();
