@@ -10,6 +10,8 @@ pub mod mod_panel;
 pub mod msg_menu;
 pub mod pane;
 pub mod place;
+#[cfg(windows)]
+pub mod pointer;
 pub mod popup;
 pub mod room;
 pub mod scrollbar;
@@ -2957,6 +2959,8 @@ impl Render for Workspace {
 
         #[cfg(target_family = "wasm")]
         let root = root.children(self.render_card_overlay(window, cx)).children(self.render_settings_overlay(window, cx));
+        #[cfg(windows)]
+        let root = root.child(pointer::watch());
         root.children(popup::layer(window))
     }
 }
@@ -3183,7 +3187,7 @@ impl Render for Popout {
                     .child(gpui_kit::img("logo.png").size(px(16.)).flex_none())
                     .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c(p.muted)).child(self.title.clone())),
             );
-        div()
+        let root = div()
             .size_full()
             .flex()
             .flex_col()
@@ -3193,8 +3197,10 @@ impl Render for Popout {
             .font_family(SharedString::from(t.fonts.ui.clone()))
             .capture_any_mouse_down(blur_on_click)
             .child(titlebar)
-            .child(div().flex().flex_1().min_h_0().child(self.pane.clone()))
-            .children(popup::layer(window))
+            .child(div().flex().flex_1().min_h_0().child(self.pane.clone()));
+        #[cfg(windows)]
+        let root = root.child(pointer::watch());
+        root.children(popup::layer(window))
     }
 }
 
