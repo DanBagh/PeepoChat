@@ -239,6 +239,7 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
     let mut col = div().flex().flex_col().gap(px(1.)).w_full();
     if let Some(reply) = &msg.reply {
         let (room, m, after) = (ctx.room.clone(), msg.clone(), ctx.on_reply.clone());
+        let to_me = msg.mentions_me && crate::platforms::replies_to_me(&crate::platforms::my_logins(msg.channel.platform), &[reply.author.as_ref()]);
         col = col.child(
             div()
                 .id(("reply-head", ix))
@@ -261,8 +262,8 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                 .pl(px(18.))
                 .text_size(px(fs * 0.82))
                 .text_color(c(pal().muted))
-                .child(icon("reply", fs * 0.85, pal().faint))
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(pal().text_dim)).child(format!("@{}", reply.author)))
+                .child(icon("reply", fs * 0.85, if to_me { pal().mention_bar } else { pal().faint }))
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(if to_me { pal().mention_bar } else { pal().text_dim })).child(format!("@{}", reply.author)))
                 .child(div().truncate().max_w(px(520.)).child(reply.text.clone())),
         );
     }
@@ -335,17 +336,18 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
         })
         .child(col);
 
+    let about_me = msg.mentions_me && ctx.tint_mentions && !crate::highlights::is_quiet(msg);
     outer = match &msg.kind {
-        MessageKind::FirstMessage => outer.bg(c(pal().first_msg_bg)).border_color(c(pal().first_msg_bar)),
+        MessageKind::FirstMessage if !about_me => outer.bg(c(pal().first_msg_bg)).border_color(c(pal().first_msg_bar)),
         MessageKind::Event { accent } => {
             let mut bg = *accent;
             bg.a = 0.10;
             outer.bg(gpui_kit::Hsla::from(bg)).border_color(gpui_kit::Hsla::from(*accent)).py(px(5.))
         }
         _ if ctx.flash.as_ref().is_some_and(|f| Arc::ptr_eq(f, msg)) => outer.bg(c(pal().accent_soft)).border_color(c(pal().accent)),
-        _ if msg.mentions_me && ctx.tint_mentions && !crate::highlights::is_quiet(msg) => outer.bg(c(pal().mention_bg)).border_color(c(pal().mention_bar)),
+        _ if about_me => outer.bg(c(pal().mention_bg)).border_color(c(pal().mention_bar)),
         _ if let Some(hit) = crate::highlights::check(msg) => match hit.color {
-            Some(rgba) => outer.bg(c((rgba & 0xFFFFFF00) | 0x2E)).border_color(c(rgba)),
+            Some(rgba) => outer.bg(c((rgba & 0xFFFFFF00) | 0x4D)).border_color(c(rgba)),
             None => outer.bg(c(pal().mention_bg)).border_color(c(pal().mention_bar)),
         },
         _ if l.alternate_rows && ix % 2 == 1 => outer.bg(c(pal().row_alt)),

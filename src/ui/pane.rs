@@ -1627,6 +1627,9 @@ impl Pane {
         let room_for_list = room_entity.clone();
         let following = state.is_following_tail();
         let empty = room.messages.is_empty();
+        // Where messages about you are, marked on the scrollbar.
+        let last = room.messages.len().saturating_sub(1).max(1) as f32;
+        let marks: Vec<f32> = room.messages.iter().enumerate().filter(|(_, m)| m.mentions_me && !crate::highlights::is_quiet(m)).map(|(i, _)| i as f32 / last).collect();
         let chat_font: SharedString = th().fonts.chat.clone().into();
         let menu_room = room_entity.downgrade();
         let on_menu: crate::ui::message::MenuHandler = std::rc::Rc::new(move |m, at, window, cx| crate::ui::msg_menu::open(m, at, menu_room.clone(), window, cx));
@@ -1758,7 +1761,7 @@ impl Pane {
             );
         }
 
-        container = container.child(crate::ui::scrollbar::list_scrollbar(format!("chat-{}", cx.entity_id()), &state));
+        container = container.child(crate::ui::scrollbar::marked_scrollbar(format!("chat-{}", cx.entity_id()), &state, marks));
         if let Some(a) = &self.autoscroll {
             container = container.child(deferred(anchored().position(a.anchor - gpui_kit::point(px(11.), px(11.))).child(
                 div().size(px(22.)).rounded_full().bg(c(p.elevated)).border_1().border_color(c(p.border)).flex().items_center().justify_center().child(icon("chevrons-up-down", 13., p.text_dim)),
