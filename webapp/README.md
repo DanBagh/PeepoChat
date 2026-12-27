@@ -88,7 +88,7 @@ The desktop code is shared. Only what a browser can't do is split, with `cfg(tar
 | Kick API, link previews, images without CORS (`rt::kick_url`, `rt::page_url`, `rt::image_url`) | straight to the site, with a browser user agent | through the Worker's `/api/*` routes (see Deploy). No user agent is set: Firefox would turn that into a CORS preflight |
 | Audio (`src/web/audio.rs`) | rodio, after downloading the file | an `<audio>` element streaming it (Vocaroo through `/api/media`) |
 | Custom themes (`ui::theme::files`) | JSON files in the themes folder, reloaded when edited | `localStorage` entries (`peepochat/themes/<name>.json`); share them with Copy / Paste theme |
-| Notifications, OBS detection, updater | OS | off, and their settings hidden (a page reload is the update) |
+| Notifications, OBS detection, updater | OS | off, and their settings hidden (a page reload is the update); mentions and live channels play a sound (`src/sounds.rs`) |
 | YouTube, TikTok | yes | not offered: their pages send no CORS headers |
 | User cards (`ui::usercard`) | a window of their own | a panel over the chat next to the name; closes on a click outside unless pinned |
 | Links | `open` | `window.open` in a new tab |

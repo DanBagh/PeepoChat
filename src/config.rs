@@ -63,6 +63,9 @@ pub struct SavedRoom {
     /// Sidebar folder this chat is in (`Folder::id`).
     #[serde(default)]
     pub folder: Option<String>,
+    /// Notify when one of its channels goes live.
+    #[serde(default = "yes")]
+    pub live_alert: bool,
 }
 
 /// A Discord-style folder of chats in the sidebar.
@@ -129,10 +132,19 @@ pub struct Settings {
     pub streamer_mode_obs: bool,
     /// Chat zoom on top of the theme's sizes (1.0 = as the theme says).
     pub zoom: f32,
-    /// A Windows notification when a channel goes live.
+    /// A notification when a channel goes live, for the chats that have `live_alert` on.
     pub live_notifications: bool,
     /// A notification when someone says your name or one of your mention words. Highlights have their own switch.
     pub mention_notifications: bool,
+    pub mention_sound: crate::sounds::Sound,
+    /// The file `Sound::File` plays.
+    pub mention_sound_file: String,
+    pub live_sound: crate::sounds::Sound,
+    pub live_sound_file: String,
+    /// Percent, for the sounds the app plays itself.
+    pub sound_volume: u8,
+    /// Mentions make their sound while the app is in front too.
+    pub sound_in_front: bool,
     /// Closing the window keeps the app running, so notifications still come.
     pub run_in_background: bool,
     /// The version whose changes were last shown.
@@ -240,6 +252,12 @@ impl Default for Settings {
             streamer_mode_obs: true,
             live_notifications: true,
             mention_notifications: true,
+            mention_sound: Default::default(),
+            mention_sound_file: String::new(),
+            live_sound: Default::default(),
+            live_sound_file: String::new(),
+            sound_volume: 50,
+            sound_in_front: false,
             run_in_background: false,
             seen_version: String::new(),
             ignored_users: Vec::new(),

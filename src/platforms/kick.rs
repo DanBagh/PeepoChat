@@ -411,6 +411,7 @@ pub fn chat_message(channel: &ChannelState, data: &Value, my_logins: &[String]) 
         })
     });
     let is_me = my_logins.iter().any(|m| m.eq_ignore_ascii_case(&author.login));
+    let to_me = reply.as_ref().is_some_and(|r| super::replies_to_me(my_logins, &[r.author.as_ref()]));
     let tok = tokenize(&text, &natives, channel, Platform::Kick, &author.id, my_logins);
     Some(ChatMessage {
         id: as_string(data.get("id")).unwrap_or_default(),
@@ -422,7 +423,7 @@ pub fn chat_message(channel: &ChannelState, data: &Value, my_logins: &[String]) 
         kind: MessageKind::Chat,
         reply,
         system_text: None,
-        mentions_me: tok.mentions_me && !is_me,
+        mentions_me: (tok.mentions_me || to_me) && !is_me,
         plain_text: text,
         deleted: AtomicBool::new(false),
         historical: false,
@@ -902,6 +903,12 @@ mod tests {
         assert_eq!(a.badges[0].url, "builtin:kick/moderator");
         assert_eq!(a.badges[1].url, "b");
         assert_eq!(m.reply.as_ref().unwrap().parent_id.as_deref(), Some("parent"));
+
+        // A reply counts as a mention without the name in it.
+        let mut to_bob = data.clone();
+        to_bob["content"] = json!("hello");
+        assert!(chat_message(&ch, &to_bob, &["bob".into()]).unwrap().mentions_me);
+        assert!(!chat_message(&ch, &to_bob, &["me".into()]).unwrap().mentions_me);
 
         let evs = handle_event(&ch, "App\\Events\\MessageDeletedEvent", &json!({"message": {"id": "abc"}}), &[]);
         assert!(matches!(&evs[0], ChatEvent::DeleteMessage { message_id, .. } if message_id == "abc"));

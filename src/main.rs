@@ -30,6 +30,7 @@ mod rt;
 #[cfg_attr(target_family = "wasm", path = "web/secrets.rs")]
 mod secrets;
 mod sister;
+mod sounds;
 mod store;
 mod streamer;
 mod tokenize;

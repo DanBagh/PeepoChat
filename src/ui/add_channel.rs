@@ -19,7 +19,7 @@ pub enum AddChannelEvent {
     Cancel,
     /// `others` are the detected channels left unticked (offered later), or
     /// `None` if detection had not finished and should continue in the background.
-    Open { channels: Vec<ChannelInfo>, others: Option<Vec<SisterCandidate>>, merge_into: Option<WeakEntity<Room>> },
+    Open { channels: Vec<ChannelInfo>, others: Option<Vec<SisterCandidate>>, merge_into: Option<WeakEntity<Room>>, live_alert: bool },
 }
 
 enum Phase {
@@ -36,6 +36,8 @@ pub struct AddChannel {
     phase: Phase,
     merge_into: Option<WeakEntity<Room>>,
     merge_name: Option<String>,
+    /// Notify when the channel goes live.
+    live_alert: bool,
     /// Channels you follow on Twitch; Err says why there are none.
     followed: Option<Result<Vec<Followed>, String>>,
     _follows: Task<()>,
@@ -74,7 +76,7 @@ impl AddChannel {
                 cx.notify();
             });
         });
-        Self { input, platform: None, phase: Phase::Idle, merge_into, merge_name, followed: followed::cached().map(Ok), _follows: follows, _sub: sub, _task: None }
+        Self { input, platform: None, phase: Phase::Idle, merge_into, merge_name, live_alert: true, followed: followed::cached().map(Ok), _follows: follows, _sub: sub, _task: None }
     }
 
     pub fn prefill_and_search(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -199,7 +201,7 @@ impl AddChannel {
             let mut channels = vec![main.clone()];
             channels.extend(sisters.iter().filter(|(_, on)| *on).map(|(c, _)| c.info.clone()));
             let others = (!detecting).then(|| sisters.iter().filter(|(_, on)| !*on).map(|(c, _)| c.clone()).collect());
-            cx.emit(AddChannelEvent::Open { channels, others, merge_into: self.merge_into.clone() });
+            cx.emit(AddChannelEvent::Open { channels, others, merge_into: self.merge_into.clone(), live_alert: self.live_alert });
         }
     }
 
@@ -240,6 +242,20 @@ impl AddChannel {
                     ),
             )
     }
+}
+
+fn tick_box(on: bool) -> gpui_kit::Div {
+    div()
+        .size(px(18.))
+        .flex_none()
+        .rounded(px(5.))
+        .border_1()
+        .border_color(if on { c(pal().accent) } else { c(pal().muted) })
+        .bg(if on { c(pal().accent) } else { c(0x00000000) })
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(on, |d| d.child(icon("check", 12., pal().on_accent)))
 }
 
 impl Render for AddChannel {
@@ -314,23 +330,27 @@ impl Render for AddChannel {
                                     }
                                     cx.notify();
                                 }))
-                                .child(
-                                    div()
-                                        .size(px(18.))
-                                        .flex_none()
-                                        .rounded(px(5.))
-                                        .border_1()
-                                        .border_color(if on { c(pal().accent) } else { c(pal().muted) })
-                                        .bg(if on { c(pal().accent) } else { c(0x00000000) })
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .when(on, |d| d.child(icon("check", 12., pal().on_accent))),
-                                )
+                                .child(tick_box(on))
                                 .child(div().flex_1().min_w_0().child(Self::channel_card(&cand.info)))
                                 .child(div().flex_none().text_size(px(11.)).text_color(c(color)).child(label)),
                         );
                     }
+                }
+                if self.merge_into.is_none() && crate::config::config().read().settings.live_notifications {
+                    body = body.child(
+                        div()
+                            .id("add-live-alert")
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.live_alert = !this.live_alert;
+                                cx.notify();
+                            }))
+                            .child(tick_box(self.live_alert))
+                            .child(div().text_size(px(13.)).text_color(c(pal().text)).child("Notify when live")),
+                    );
                 }
             }
         }
