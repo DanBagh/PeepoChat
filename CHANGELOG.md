@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0-preview.8] - 2026-12-27
+
 ### Changed
 
 - Emotes that contain what you're typing show in a strip above the message box, without needing a `:`. Left and right move through it, Enter picks, and Tab shows which one it put in.
@@ -139,7 +141,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - First preview of PeepoChat: Twitch, Kick, YouTube and TikTok chats in one app for Windows, macOS and Linux.
 
-[Unreleased]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.7...HEAD
+[Unreleased]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.8...HEAD
+[0.1.0-preview.8]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.7...v0.1.0-preview.8
 [0.1.0-preview.7]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.6...v0.1.0-preview.7
 [0.1.0-preview.6]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.5...v0.1.0-preview.6
 [0.1.0-preview.5]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.4...v0.1.0-preview.5
