@@ -24,6 +24,7 @@ use crate::platforms::users::{ModAccess, ModAction, Role, UserProfile, short_dur
 use crate::ui::compact_number;
 use crate::ui::message::{RowCtx, render_dated};
 use crate::ui::room::Room;
+use crate::ui::select::{self, SelectList};
 use crate::ui::theme::*;
 use crate::ui::widgets::{self, TooltipContent, TooltipView, icon, icon_button, platform_glyph};
 
@@ -719,7 +720,7 @@ impl UserCard {
         col.into_any_element()
     }
 
-    fn render_messages(&self, _cx: &mut Context<Self>) -> AnyElement {
+    fn render_messages(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let messages: Rc<Vec<Arc<ChatMessage>>> = Rc::new(self.messages.clone());
         let status: SharedString = if self.loading {
@@ -733,6 +734,8 @@ impl UserCard {
         let menu_room = self.room.clone();
         let on_menu: Rc<dyn Fn(Arc<ChatMessage>, Point<Pixels>, &mut Window, &mut App)> = Rc::new(move |m, at, window, cx| crate::ui::msg_menu::open(m, at, menu_room.clone(), window, cx));
         let chat_font: SharedString = th().fonts.chat.clone().into();
+        let all = messages.clone();
+        let select = SelectList::new(format!("card-{}", cx.entity_id()), messages.iter(), Rc::new(move |a, b, _| select::between(all.iter(), a, b)));
         let rows = list(self.list.clone(), move |ix, _, _| {
             if ix == 0 {
                 return div().py_2().flex().justify_center().text_size(px(11.5)).text_color(c(pal().faint)).child(status.clone()).into_any_element();
@@ -746,11 +749,11 @@ impl UserCard {
                 on_menu: Some(on_menu.clone()),
                 flash: None,
                 tint_mentions: true,
-                select: None,
+                select: messages.get(ix - 1).map(|m| select.row(m, ix - 1)),
                 on_reply: None,
             };
             match messages.get(ix - 1) {
-                Some(m) => render_dated(m, messages[..ix - 1].iter().rev(), ix, &ctx),
+                Some(m) => render_dated(m, messages[..ix - 1].iter().rev(), ix, &ctx, |cx| cx.refresh_windows()),
                 None => div().into_any_element(),
             }
         })
@@ -845,5 +848,6 @@ impl Render for UserCard {
             .child(titlebar)
             .child(self.render_header(cx))
             .child(self.render_messages(cx))
+            .child(select::watch())
     }
 }

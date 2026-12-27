@@ -2959,6 +2959,7 @@ impl Render for Workspace {
 
         #[cfg(target_family = "wasm")]
         let root = root.children(self.render_card_overlay(window, cx)).children(self.render_settings_overlay(window, cx));
+        let root = root.child(select::watch());
         #[cfg(windows)]
         let root = root.child(pointer::watch());
         root.children(popup::layer(window))
@@ -3198,6 +3199,7 @@ impl Render for Popout {
             .capture_any_mouse_down(blur_on_click)
             .child(titlebar)
             .child(div().flex().flex_1().min_h_0().child(self.pane.clone()));
+        let root = root.child(select::watch());
         #[cfg(windows)]
         let root = root.child(pointer::watch());
         root.children(popup::layer(window))

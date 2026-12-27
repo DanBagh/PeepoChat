@@ -82,6 +82,16 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
     let emote_h = l.emote_height * ctx.settings.emote_scale;
     let deleted = msg.is_deleted();
 
+    let words = |text: &SharedString| match &ctx.select {
+        Some(s) => s.word(text),
+        None => text.clone().into_any_element(),
+    };
+    // Events with no message of their own (gifts, plain subs): one line, not
+    // a summary above an empty "name:" row.
+    let empty_event = msg.segments.is_empty() && msg.system_text.is_some() && msg.author.is_some();
+    // First, as text is selected in the order it's drawn here.
+    let summary = msg.system_text.as_ref().filter(|_| !empty_event).map(|sys| div().font_weight(FontWeight::SEMIBOLD).text_color(c(pal().text)).child(words(sys)));
+
     // --- inline content row ------------------------------------------------
     let mut row = div()
         .flex()
@@ -110,9 +120,6 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
         row = row.child(platform_glyph(msg.channel.platform, fs * 0.95));
     }
 
-    // Events with no message of their own (gifts, plain subs): one line, not
-    // a summary above an empty "name:" row.
-    let empty_event = msg.segments.is_empty() && msg.system_text.is_some() && msg.author.is_some();
     let names_author = empty_event
         && msg.author.as_ref().zip(msg.system_text.as_ref()).is_some_and(|(a, t)| {
             let t = t.to_lowercase();
@@ -129,11 +136,16 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
         }
         name_color = name_color_of(author).into();
         if !names_author {
-            row = row.child(render_name(author, ix, msg.kind == MessageKind::Action, ctx));
+            let action = msg.kind == MessageKind::Action;
+            let name = render_name(author, ix, action, ctx);
+            row = row.child(match &ctx.select {
+                Some(s) => div().flex_none().child(s.name(format!("{}{}", author.display_name, if action { "" } else { ":" }), name)).into_any_element(),
+                None => name,
+            });
         }
         if empty_event {
             if let Some(sys) = &msg.system_text {
-                row = row.child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(pal().text)).child(sys.clone()));
+                row = row.child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(pal().text)).child(words(sys)));
             }
         } else if msg.kind != MessageKind::Action && l.colon_after_name {
             row = row.child(div().ml(px(-4.)).text_color(c(pal().text_dim)).child(":"));
@@ -179,22 +191,28 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                 let names: Vec<&str> = base.iter().chain(overlays.iter()).map(|e| e.name.as_ref()).collect();
                 let names = names.join(" ");
                 let stack = render_emote_stack(base.as_ref(), overlays, emote_h, ("emote", ix * 1000 + si));
-                // A click adds it to your message. Not where text is selected: that page has no message box.
-                row = row.child(match &ctx.select {
-                    Some(s) => s.whole(names, stack),
+                // A click adds it to your message, except on the Mentions page, which has no message box.
+                let stack = match &ctx.on_reply {
+                    Some(_) => stack,
                     None => {
-                        let room = ctx.room.clone();
+                        let (room, names) = (ctx.room.clone(), names.clone());
                         div()
                             .id(("emote-add", ix * 1000 + si))
                             .flex_none()
                             .cursor_pointer()
                             .on_click(move |_, _, cx| {
                                 cx.stop_propagation();
-                                let _ = room.update(cx, |r, cx| r.add_to_message(&names, cx));
+                                if !crate::ui::select::dragged() {
+                                    let _ = room.update(cx, |r, cx| r.add_to_message(&names, cx));
+                                }
                             })
                             .child(stack)
                             .into_any_element()
                     }
+                };
+                row = row.child(match &ctx.select {
+                    Some(s) if ctx.on_reply.is_none() => div().flex_none().child(s.button(&names, stack)).into_any_element(),
+                    _ => whole(&names, stack),
                 });
             }
             Segment::Mention(name) => {
@@ -206,6 +224,9 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                         .cursor_pointer()
                         .hover(|s| s.underline())
                         .on_click(move |ev, window, cx| {
+                            if crate::ui::select::dragged() {
+                                return;
+                            }
                             let Some(author) = room.upgrade().map(|r| r.read(cx).find_author(&name2, platform)) else { return };
                             crate::ui::usercard::open_user_card(room.clone(), author, window, ev.position(), cx);
                         })
@@ -271,9 +292,7 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                 .child(div().truncate().max_w(px(520.)).child(reply.text.clone())),
         );
     }
-    if let Some(sys) = msg.system_text.as_ref().filter(|_| !empty_event) {
-        col = col.child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(pal().text)).child(sys.clone()));
-    }
+    col = col.children(summary);
     let has_body = msg.author.is_some() || !msg.segments.is_empty();
     if has_body {
         col = col.child(row);
@@ -382,6 +401,8 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                 .shadow_md()
                 .opacity(0.)
                 .group_hover("msg", |s| s.opacity(1.))
+                // Not a click on the text below.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .id(("reply", ix))
@@ -434,9 +455,12 @@ fn render_badge(badge: &Arc<crate::model::Badge>, ix: usize, bi: usize) -> AnyEl
         .into_any_element()
 }
 
-/// A message in a list, with a line naming the day above it when that changed since the message before. `before` gives the earlier messages, nearest first.
-pub fn render_dated<'a>(msg: &Arc<ChatMessage>, before: impl Iterator<Item = &'a Arc<ChatMessage>>, ix: usize, ctx: &RowCtx) -> AnyElement {
-    let row = render_message(msg, ix, ctx);
+/// A message in a list, with a line naming the day above it when that changed since the message before. `before` gives the earlier messages, nearest first. Its text can be selected if `ctx` says so; `redraw` runs when the selection changed.
+pub fn render_dated<'a>(msg: &Arc<ChatMessage>, before: impl Iterator<Item = &'a Arc<ChatMessage>>, ix: usize, ctx: &RowCtx, redraw: impl Fn(&mut gpui_kit::App) + 'static) -> AnyElement {
+    let mut row = render_message(msg, ix, ctx);
+    if let Some(sel) = &ctx.select {
+        row = sel.clone().wrap(row, redraw);
+    }
     // PeepoChat's own notes carry the time they were added, not a place in the chat.
     if msg.kind == MessageKind::System {
         return row;
@@ -529,6 +553,9 @@ fn render_name(author: &Author, ix: usize, is_action: bool, ctx: &RowCtx) -> Any
         .cursor_pointer()
         .hover(|s| s.underline())
         .on_click(move |ev, window, cx| {
+            if crate::ui::select::dragged() {
+                return;
+            }
             crate::ui::usercard::open_user_card(room.clone(), author2.clone(), window, ev.position(), cx);
         })
         .child(text)

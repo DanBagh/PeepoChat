@@ -17,6 +17,7 @@ use crate::ui::message::{RowCtx, render_dated};
 use crate::ui::emote_edit::EmoteEdit;
 use crate::ui::mod_panel::ModPanel;
 use crate::ui::room::Room;
+use crate::ui::select::{self, SelectList};
 use crate::ui::theme::*;
 use crate::ui::widgets::{self, RichTip, TipIcon, TipRow, TooltipContent, TooltipView, icon, icon_button, platform_glyph};
 
@@ -107,6 +108,8 @@ pub struct Pane {
     shown_popup: Option<PanePopup>,
     /// Middle-button autoscroll in progress.
     autoscroll: Option<AutoScroll>,
+    /// New messages wait below while text is being selected.
+    held: bool,
     autoscroll_task: Option<gpui_kit::Task<()>>,
     /// Search box of the empty-split chat picker.
     pick_search: Entity<InputState>,
@@ -264,6 +267,7 @@ impl Pane {
             glide: Default::default(),
             shown_popup: None,
             autoscroll: None,
+            held: false,
             autoscroll_task: None,
             pick_search,
             gutter: 0.,
@@ -310,10 +314,7 @@ impl Pane {
                     if let Some(room) = &this.room {
                         let list = &room.read(cx).list;
                         if speed < 0. && list.is_following_tail() {
-                            // While following new messages the list's position is "past the last message", not the real top of the view, so scroll_by from there lands below the bottom, gets clamped, and the list re-attaches. Start from the real bottom instead, and leave it by more than the 1px it re-attaches within.
-                            let bottom = list.max_offset_for_scrollbar().y;
-                            list.pause_following_tail();
-                            list.set_offset_from_scrollbar(gpui_kit::point(px(0.), -(bottom - px((-speed).max(2.)))));
+                            leave_bottom(list, -speed);
                         } else {
                             list.scroll_by(px(speed));
                         }
@@ -327,6 +328,32 @@ impl Pane {
             }
         }));
         cx.notify();
+    }
+
+    /// The selection changed: keep the chat still while the mouse is down, so the text doesn't move away.
+    fn selecting(&mut self, cx: &mut Context<Self>) {
+        if select::dragging()
+            && let Some(room) = &self.room
+        {
+            let list = &room.read(cx).list;
+            if list.is_following_tail() {
+                leave_bottom(list, 0.);
+                self.held = true;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Done selecting: back to the newest messages, if that's where it was.
+    fn release_chat(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.held)
+            && let Some(room) = &self.room
+        {
+            let list = &room.read(cx).list;
+            list.scroll_to_end();
+            list.set_follow_mode(gpui_kit::FollowMode::Tail);
+            cx.notify();
+        }
     }
 
     /// Middle button released: a quick click keeps scrolling, a hold stops.
@@ -1663,7 +1690,7 @@ impl Pane {
                     .on_click(move |_, window, cx| {
                         let _ = me.update(cx, |this, cx| this.jump_to(m2.clone(), window, cx));
                     })
-                    .child(render_dated(&msg, results[..ix].iter().rev(), ix, &ctx))
+                    .child(render_dated(&msg, results[..ix].iter().rev(), ix, &ctx, |_| {}))
                     .into_any_element()
             })
             .size_full()
@@ -1689,6 +1716,13 @@ impl Pane {
         let menu_room = room_entity.downgrade();
         let on_menu: crate::ui::message::MenuHandler = std::rc::Rc::new(move |m, at, window, cx| crate::ui::msg_menu::open(m, at, menu_room.clone(), window, cx));
 
+        let select_room = room_entity.downgrade();
+        let select = SelectList::new(
+            format!("chat-{}-{}", cx.entity_id(), room_entity.entity_id()),
+            room.messages.iter(),
+            Rc::new(move |a, b, cx| select_room.upgrade().and_then(|r| select::between(r.read(cx).messages.iter(), a, b))),
+        );
+        let pane = cx.entity().downgrade();
         let row: Rc<dyn Fn(usize, &mut gpui_kit::App) -> AnyElement> = Rc::new(move |ix, cx| {
             let ctx = RowCtx {
                 room: weak.clone(),
@@ -1699,12 +1733,15 @@ impl Pane {
                 on_menu: Some(on_menu.clone()),
                 flash: room_for_list.read(cx).flash.as_ref().map(|(m, _)| m.clone()),
                 tint_mentions: true,
-                select: None,
+                select: room_for_list.read(cx).messages.get(ix).map(|m| select.row(m, ix)),
                 on_reply: None,
             };
             let messages = &room_for_list.read(cx).messages;
+            let pane = pane.clone();
             match messages.get(ix) {
-                Some(msg) => render_dated(msg, messages.range(..ix).rev(), ix, &ctx),
+                Some(msg) => render_dated(msg, messages.range(..ix).rev(), ix, &ctx, move |cx| {
+                    let _ = pane.update(cx, |p, cx| p.selecting(cx));
+                }),
                 None => div().into_any_element(),
             }
         });
@@ -1758,6 +1795,10 @@ impl Pane {
                     this.start_autoscroll(ev.position, cx);
                 }
             }))
+            .on_mouse_up(gpui_kit::MouseButton::Left, cx.listener(|this, _, _, cx| this.release_chat(cx)))
+            .on_mouse_up_out(gpui_kit::MouseButton::Left, cx.listener(|this, _, _, cx| this.release_chat(cx)))
+            // Scrolling away while selecting stays there.
+            .on_scroll(cx.listener(|this, _, _, _| this.held = false))
             .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(|this, _, _, cx| {
                 if this.autoscroll.is_some() {
                     this.stop_autoscroll(cx);
@@ -1788,7 +1829,7 @@ impl Pane {
             );
         }
 
-        if !following && !empty {
+        if !following && !empty && !self.held {
             let state2 = state.clone();
             container = container.child(
                 div().absolute().bottom(px(10.)).left_0().right_0().flex().justify_center().child(
@@ -2176,6 +2217,15 @@ impl Render for Pane {
             .children(body)
             .children(overlay)
     }
+}
+
+/// Stop following new messages and go up from the newest by `by` pixels, or as little as possible.
+///
+/// While following, the list's position is "past the last message", not the real top of the view, so scroll_by from there lands below the bottom, gets clamped, and the list re-attaches. This starts from the real bottom instead, and leaves it by more than the 1px it re-attaches within.
+fn leave_bottom(list: &gpui_kit::ListState, by: f32) {
+    let bottom = list.max_offset_for_scrollbar().y;
+    list.pause_following_tail();
+    list.set_offset_from_scrollbar(gpui_kit::point(px(0.), -(bottom - px(by.max(2.)))));
 }
 
 /// How far new messages still have to glide in.

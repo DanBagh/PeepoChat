@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Text in chats and user cards can be selected with the mouse, across as many messages as you like, and copied with Ctrl+C or from the right-click menu. Double-click selects a word, triple-click a message. The chat holds still while you select.
+
 ### Fixed
 
 - The reply and copy buttons, and anything else lit up under the mouse, no longer stay after the mouse leaves the window on Windows.

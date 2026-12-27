@@ -94,6 +94,7 @@ fn run(app: gpui_kit::Application) {
         web_fonts(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         ui::theme::init();
+        ui::select::init(cx);
         clock::detect();
         ui::theme::sync_kit(cx);
         images::init(cx.svg_renderer());

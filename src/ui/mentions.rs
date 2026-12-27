@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render, SharedString,
+    AnyElement, Context, EventEmitter, FocusHandle, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListState, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, WeakEntity, Window, div, list, prelude::*, px,
 };
 
@@ -354,28 +354,11 @@ impl Render for MentionsPage {
         let filters = self.render_filters(cx);
         div()
             .track_focus(&self.focus)
-            // Any click drops the selection; one on a message then starts a new one.
             .capture_any_mouse_down(cx.listener(|this, ev: &gpui_kit::MouseDownEvent, window, cx| {
                 if ev.button == gpui_kit::MouseButton::Left {
-                    if select::clear() {
-                        cx.notify();
-                    }
                     this.focus.focus(window, cx);
                 }
             }))
-            .on_action(|_: &gpui_kit::component::input::Copy, _, cx| match select::text() {
-                Some(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
-                None => cx.propagate(),
-            })
-            // The browser build has no Cmd+C of its own on a Mac.
-            .on_key_down(|ev, _, cx| {
-                if ev.keystroke.key == "c" && ev.keystroke.modifiers.secondary(cx) {
-                    if let Some(text) = select::text() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
-                        cx.stop_propagation();
-                    }
-                }
-            })
             .flex().flex_col().flex_1().min_w_0().h_full().bg(c(p.bg)).child(header).children(filters).child(body)
     }
 }

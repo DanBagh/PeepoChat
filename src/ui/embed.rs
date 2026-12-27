@@ -92,7 +92,9 @@ pub fn render_link(url: &SharedString, id: usize, settings: &Settings) -> AnyEle
     };
 
     let mut el = chip(("link", id)).on_click(move |_, _, _| {
-        crate::rt::open_url(&open_url);
+        if !crate::ui::select::dragged() {
+            crate::rt::open_url(&open_url);
+        }
     });
     // Right-clicking a 7TV emote's link offers what right-clicking the emote does.
     if let Some(emote) = embeds::seventv_emote(url) {
