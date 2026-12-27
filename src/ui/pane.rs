@@ -114,6 +114,8 @@ pub struct Pane {
     pub gutter: f32,
     /// The same on the right, when the sidebar is on the right.
     pub gutter_right: f32,
+    /// The same, before the chat's name when the sidebar is on top.
+    pub gutter_top: f32,
     /// Ctrl+F search in this chat.
     search: Option<ChatSearch>,
     _subs: Vec<Subscription>,
@@ -266,6 +268,7 @@ impl Pane {
             pick_search,
             gutter: 0.,
             gutter_right: 0.,
+            gutter_top: 0.,
             search: None,
             _subs: vec![sub, pick_sub, keys_sub],
         };
@@ -1285,6 +1288,7 @@ impl Pane {
             .gap_2()
             .h(px(l.header_height))
             .px_3()
+            .when(self.gutter_top > 0., |d| d.pl(px(self.gutter_top + 6.)))
             .border_b_1()
             .border_color(c(p.border_soft))
             .when(self.multi && self.focused, |d| d.border_b_2().border_color(c(p.accent)))

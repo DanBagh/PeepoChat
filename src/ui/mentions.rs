@@ -234,6 +234,8 @@ impl MentionsPage {
     }
 }
 
+pub const HEADER: f32 = 40.;
+
 impl Render for MentionsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh(false);
@@ -248,8 +250,10 @@ impl Render for MentionsPage {
             .flex_none()
             .items_center()
             .gap_2()
-            .h(px(40.))
+            .h(px(HEADER))
             .px_3()
+            // The sidebar button sits here when the sidebar is on top.
+            .when(crate::ui::side() == crate::config::SidebarSide::Top, |d| d.pl(px(32.)))
             .border_b_1()
             .border_color(c(p.border_soft))
             .child(icon("at-sign", 16., p.accent))

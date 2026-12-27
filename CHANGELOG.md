@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - Emotes that contain what you're typing show in a strip above the message box, without needing a `:`. Left and right move through it, Enter picks, and Tab shows which one it put in.
+- With the sidebar on top or bottom, the button to hide it sits beside the chat like on the other sides: before the first chat's name, or next to the message box.
 
 ### Fixed
 

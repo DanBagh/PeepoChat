@@ -60,7 +60,7 @@ impl Render for NoPreview {
     }
 }
 
-/// Size of the sidebar toggle at the bottom left.
+/// Size of the button that shows and hides the sidebar.
 const SIDEBAR_BUTTON: f32 = 32.;
 /// The sidebar button is as tall as the message box but narrow.
 const SIDEBAR_BUTTON_W: f32 = 20.;
@@ -1365,19 +1365,7 @@ impl Workspace {
                     }),
             )
             .child(
-                div().flex().items_center().gap_1().pr_1().children(self.render_web_links()).children(self.render_update_button(cx)).children(side().horizontal().then(|| {
-                    let open = config::config().read().settings.sidebar_expanded;
-                    let name = match (side(), open) {
-                        (config::SidebarSide::Top, true) => "panel-top-close",
-                        (config::SidebarSide::Top, false) => "panel-top-open",
-                        (_, true) => "panel-bottom-close",
-                        (_, false) => "panel-bottom-open",
-                    };
-                    icon_button("tb-sidebar", name, 15.)
-                        .on_mouse_down(MouseButton::Left, stop)
-                        .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(if open { "Hide your chats bar".into() } else { "Show your chats bar".into() }), cx))
-                        .on_click(cx.listener(|_, _, _, cx| toggle_sidebar(cx)))
-                })).child(
+                div().flex().items_center().gap_1().pr_1().children(self.render_web_links()).children(self.render_update_button(cx)).child(
                     icon_button("tb-split", "columns-2", 15.)
                         .on_mouse_down(MouseButton::Left, stop)
                         .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Add a split".into()), cx))
@@ -1517,34 +1505,32 @@ impl Workspace {
         self.sidebar_shown
     }
 
-    /// The button that slides the sidebar in and out. It sits at the bottom
-    /// left, beside the first message box, and stays there when the sidebar is hidden.
+    /// The button that slides the sidebar in and out. It sits beside the message box nearest the sidebar, or before the first chat's name when the sidebar is on top, and stays there when the sidebar is hidden.
     fn render_sidebar_handle(&self, shown: f32, full: f32, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let open = config::config().read().settings.sidebar_expanded;
         let progress = if full > 0. { (shown / full).clamp(0., 1.) } else { 0. };
         let edge = side();
-        // A bar along the top or bottom is shown and hidden from the title bar instead.
-        if edge.horizontal() {
-            return div().into_any_element();
-        }
         // The arrow points the way the sidebar goes: toward its edge to hide it, away to show it.
         let pi = std::f32::consts::PI;
         let turn = match edge {
             config::SidebarSide::Left => pi * (1. - progress),
             config::SidebarSide::Right => pi * progress,
-            _ => pi * (1. - progress),
+            config::SidebarSide::Top => pi * (1.5 - progress),
+            config::SidebarSide::Bottom => pi * (0.5 - progress),
         };
-        // Beside the message box at the bottom corner nearest the sidebar, at the same height.
+        let header = if self.mentions_page.is_some() { mentions::HEADER } else { lay().header_height };
+        let height = if edge == config::SidebarSide::Top { SIDEBAR_BUTTON.min(header - 4.) } else { SIDEBAR_BUTTON };
         let handle = div().id("sidebar-handle").absolute();
         let handle = match edge {
             config::SidebarSide::Left => handle.left(px(shown + 6.)).bottom(px(5.)),
             config::SidebarSide::Right => handle.right(px(shown + 6.)).bottom(px(5.)),
-            _ => handle.left(px(shown + 6.)).bottom(px(5.)),
+            config::SidebarSide::Top => handle.left(px(6.)).top(px(shown + (header - height) / 2.)),
+            config::SidebarSide::Bottom => handle.left(px(6.)).bottom(px(shown + 5.)),
         };
         handle
             .w(px(SIDEBAR_BUTTON_W))
-            .h(px(SIDEBAR_BUTTON))
+            .h(px(height))
             .flex()
             .items_center()
             .justify_center()
@@ -2775,14 +2761,17 @@ impl Render for Workspace {
                 pn.closable = n > 1;
                 pn.multi = n > 1;
                 pn.choices = choices;
-                // The message box nearest the sidebar button leaves room for it: the last split's when the sidebar is on the right.
+                // What's beside the sidebar button leaves room for it: the last split's message box when the sidebar is on the right, the first split's header when it's on top, else the first split's message box.
                 let button = SIDEBAR_BUTTON_W + 6.;
                 let right = edge == config::SidebarSide::Right;
-                let gutter = if i == 0 && !right && !edge.horizontal() { button } else { 0. };
+                let top = edge == config::SidebarSide::Top;
+                let gutter = if i == 0 && !right && !top { button } else { 0. };
+                let gutter_top = if i == 0 && top { button } else { 0. };
                 let gutter_right = if i + 1 == n && right { button } else { 0. };
-                let changed = changed || pn.gutter != gutter || pn.gutter_right != gutter_right;
+                let changed = changed || pn.gutter != gutter || pn.gutter_right != gutter_right || pn.gutter_top != gutter_top;
                 pn.gutter = gutter;
                 pn.gutter_right = gutter_right;
+                pn.gutter_top = gutter_top;
                 if changed {
                     cx.notify();
                 }

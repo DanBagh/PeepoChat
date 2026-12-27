@@ -61,7 +61,7 @@ fn next() -> Option<Vec<Who>> {
 async fn run() {
     let mut wait = 1;
     loop {
-        tokio::time::sleep(Duration::from_secs(wait)).await;
+        crate::rt::sleep(Duration::from_secs(wait)).await;
         let Some(people) = next() else { return };
         match fetch(&people).await {
             Ok(()) => {
