@@ -27,6 +27,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Notifications on Windows are named PeepoChat instead of PowerShell.
 
+### Fixed
+
+- Messages sent with a conversation open are replies to it.
+- Replying to a message from another platform, or on YouTube, mentions its author.
+
 ## [0.1.0-preview.5] - 2026-12-25
 
 ### Added

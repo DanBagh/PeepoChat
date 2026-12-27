@@ -318,10 +318,7 @@ pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, viewport_w: Pixels, room
             let (target, room) = (msg.clone(), room.clone());
             body = body.child(item("mm-reply", "reply", "Reply to message".into(), false, Box::new(move |_, cx| {
                 let target = target.clone();
-                let _ = room.update(cx, |r, cx| {
-                    r.reply_to = Some(target);
-                    cx.notify();
-                });
+                let _ = room.update(cx, |r, cx| r.start_reply(target, cx));
             })));
         }
         body = body.child(sep());
