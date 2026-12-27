@@ -262,6 +262,9 @@ impl Pane {
     }
 
     pub fn set_room(&mut self, room: Option<Entity<Room>>, cx: &mut Context<Self>) {
+        if self.room != room {
+            self.leave_thread(cx);
+        }
         self.room_sub = room.as_ref().map(|r| cx.observe(r, |_, _, cx| cx.notify()));
         if let Some(r) = &room {
             r.update(cx, |r, _| {
@@ -625,7 +628,13 @@ impl Pane {
         self.history.push(text.clone());
         if !self.run_command(&text, window, cx) {
             let text = replace_shortcodes(&text);
-            room.update(cx, |room, cx| room.send(text, cx));
+            let in_thread = self.search.as_ref().is_some_and(|s| s.thread.is_some());
+            room.update(cx, |room, cx| {
+                // With a conversation open, every message goes to it.
+                let target = room.reply_to.clone().filter(|_| in_thread);
+                room.send(text, cx);
+                room.reply_to = target;
+            });
         }
         if !keep {
             self.composer.update(cx, |input, cx| input.set_value("", window, cx));
@@ -1421,6 +1430,9 @@ impl Pane {
             });
             self.search = Some(ChatSearch { input, results: Rc::new(Vec::new()), list: ListState::new(0, ListAlignment::Bottom, px(400.)), seen: usize::MAX, thread: None, _sub: sub });
         }
+        if self.search.as_ref().is_some_and(|s| s.thread.is_some()) {
+            self.drop_reply(cx);
+        }
         if let Some(s) = &mut self.search {
             if s.thread.take().is_some() {
                 s.seen = usize::MAX;
@@ -1442,12 +1454,33 @@ impl Pane {
         cx.notify();
     }
 
-    /// Show the conversation `msg` is part of in place of the chat.
+    fn drop_reply(&mut self, cx: &mut Context<Self>) {
+        if let Some(room) = &self.room {
+            room.update(cx, |r, cx| {
+                r.reply_to = None;
+                cx.notify();
+            });
+        }
+    }
+
+    /// Close the conversation, if one is open, and stop answering it.
+    fn leave_thread(&mut self, cx: &mut Context<Self>) {
+        if self.search.as_ref().is_some_and(|s| s.thread.is_some()) {
+            self.drop_reply(cx);
+            self.search = None;
+        }
+    }
+
+    /// Show the conversation `msg` is part of in place of the chat, and answer it with what's typed.
     fn open_thread(&mut self, msg: std::sync::Arc<crate::model::ChatMessage>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room) = self.room.clone() else { return };
-        let (root, _) = room.read(cx).thread(&msg);
+        let (root, all) = room.read(cx).thread(&msg);
         let with = msg.reply.as_ref().map(|r| r.author.to_string()).or_else(|| msg.author.as_ref().map(|a| a.display_name.to_string())).unwrap_or_default();
+        // Our own message has no real id until the platform confirms it: answer the one before.
+        let real = |m: &crate::model::ChatMessage| crate::ui::room::can_reply(m, m.channel.platform);
+        let target = if real(&msg) { msg.clone() } else { all.iter().rev().find(|m| real(m)).cloned().unwrap_or_else(|| msg.clone()) };
         self.open_search(window, cx);
+        room.update(cx, |r, cx| r.start_reply(target, cx));
         if let Some(s) = &mut self.search {
             s.thread = Some((root, format!("Conversation with @{with}").into()));
             s.seen = usize::MAX;
@@ -1457,12 +1490,14 @@ impl Pane {
     }
 
     pub fn close_search(&mut self, cx: &mut Context<Self>) {
+        self.leave_thread(cx);
         self.search = None;
         cx.notify();
     }
 
     /// Close the search and show `msg` in the chat, highlighted.
     fn jump_to(&mut self, msg: std::sync::Arc<crate::model::ChatMessage>, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_thread(cx);
         self.search = None;
         if let Some(room) = &self.room {
             room.update(cx, |r, cx| {
@@ -1781,7 +1816,7 @@ impl Pane {
         let mut col = div().flex().flex_none().flex_col().gap_1p5().px_2().pl(px(8. + self.gutter)).pr(px(8. + self.gutter_right)).py_2().bg(c(p.bg)).border_t_1().border_color(c(p.border_soft));
         if let Some(r) = reply {
             let who = r.author.as_ref().map(|a| a.display_name.to_string()).unwrap_or_default();
-            let cross_platform = send.is_some_and(|pl| pl != r.channel.platform);
+            let as_mention = send.is_some_and(|pl| !crate::ui::room::can_reply(&r, pl));
             col = col.child(
                 div()
                     .flex()
@@ -1795,7 +1830,7 @@ impl Pane {
                     .child(icon("reply", 13., p.accent))
                     .child(div().flex_none().text_color(c(p.text_dim)).child(format!("@{who}")))
                     .child(div().flex_1().truncate().text_color(c(p.muted)).child(r.plain_text.clone()))
-                    .when(cross_platform, |d| {
+                    .when(as_mention, |d| {
                         d.child(
                             div()
                                 .id("xplat")
@@ -1880,20 +1915,20 @@ impl Pane {
                     div()
                         .flex_1()
                         .min_w_0()
-                        // Esc: drop the completion or reply first, then leave the message box.
+                        // Esc: drop the completion, conversation or reply first, then leave the message box.
                         .capture_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
                             if ev.keystroke.key != "escape" || ev.keystroke.modifiers.modified() {
                                 return;
                             }
                             cx.stop_propagation();
                             if this.suggest.take().is_some() {
+                            } else if this.search.as_ref().is_some_and(|s| s.thread.is_some()) {
+                                this.close_search(cx);
                             } else if let Some(room) = this.room.clone().filter(|r| r.read(cx).reply_to.is_some()) {
                                 room.update(cx, |r, cx| {
                                     r.reply_to = None;
                                     cx.notify();
                                 });
-                            } else if this.search.as_ref().is_some_and(|s| s.thread.is_some()) {
-                                this.close_search(cx);
                             } else {
                                 window.blur(cx);
                             }

@@ -374,19 +374,22 @@ impl Room {
         cx.notify();
     }
 
+    /// Answer `msg` with the next message, from its own platform when signed in there.
+    pub fn start_reply(&mut self, msg: Arc<ChatMessage>, cx: &mut Context<Self>) {
+        let on = msg.channel.platform;
+        if self.send_platforms().contains(&on) && config::account(on).is_some() {
+            self.send_platform = Some(on);
+        }
+        self.reply_to = Some(msg);
+        cx.notify();
+    }
+
     pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
         let Some(platform) = self.send_platform else { return };
         let Some(channel) = self.channels.iter().find(|c| c.key.platform == platform) else { return };
-        let parent = self.reply_to.take().filter(|m| m.channel.platform == platform && !m.id.is_empty());
-        let reply_to = parent.as_ref().map(|m| m.id.clone());
-        let reply = parent.as_ref().map(|m| crate::model::ReplyRef {
-            author: m.author.as_ref().map(|a| a.display_name.clone()).unwrap_or_default(),
-            text: m.plain_text.clone().into(),
-            parent_id: Some(m.id.clone()),
-            thread_id: m.reply.as_ref().and_then(|r| r.thread_id.clone()).or_else(|| Some(m.id.clone())),
-        });
+        let out = say(text, self.reply_to.take().as_deref(), platform);
         if let Some(conn) = self.connections.get(&channel.key) {
-            let _ = conn.outgoing.send(Outgoing::Say { text, reply_to, reply });
+            let _ = conn.outgoing.send(out);
             if config::config().read().settings.seventv_paints {
                 crate::emotes::seventv::send_presence(channel.key.clone());
             }
@@ -896,4 +899,57 @@ struct OlderHistory {
     done: std::collections::HashSet<ChannelKey>,
     /// The "start of the loaded chat" note was added.
     noted: bool,
+}
+
+/// Whether a message can be answered with a real reply from `platform`; otherwise its author is mentioned instead.
+pub fn can_reply(msg: &ChatMessage, platform: Platform) -> bool {
+    // Our own messages have a made-up id until the platform confirms them.
+    matches!(platform, Platform::Twitch | Platform::Kick) && msg.channel.platform == platform && !msg.id.is_empty() && !msg.id.starts_with("local-")
+}
+
+/// What to send for `text`, typed as an answer to `target`.
+fn say(text: String, target: Option<&ChatMessage>, platform: Platform) -> Outgoing {
+    let Some(m) = target else { return Outgoing::Say { text, reply_to: None, reply: None } };
+    let who = m.author.as_ref().map(|a| a.display_name.clone()).unwrap_or_default();
+    if !can_reply(m, platform) {
+        let mention = format!("@{who}");
+        let plain = who.is_empty() || text.starts_with('/') || text.to_lowercase().starts_with(&mention.to_lowercase());
+        return Outgoing::Say { text: if plain { text } else { format!("{mention} {text}") }, reply_to: None, reply: None };
+    }
+    let reply = crate::model::ReplyRef {
+        author: who,
+        text: m.plain_text.clone().into(),
+        parent_id: Some(m.id.clone()),
+        thread_id: m.reply.as_ref().and_then(|r| r.thread_id.clone()).or_else(|| Some(m.id.clone())),
+    };
+    Outgoing::Say { text, reply_to: Some(m.id.clone()), reply: Some(reply) }
+}
+
+#[cfg(test)]
+mod reply_tests {
+    use super::*;
+
+    fn message(platform: Platform, id: &str) -> ChatMessage {
+        let key = crate::model::ChannelKey { platform, id: "1".into() };
+        let author = crate::model::Author { platform, id: "2".into(), login: "bob".into(), display_name: "Bob".into(), color: None, badges: Vec::new(), paint: None };
+        let reply = crate::model::ReplyRef { author: "Ann".into(), text: "hi".into(), parent_id: Some("p".into()), thread_id: Some("root".into()) };
+        ChatMessage { id: id.into(), author: Some(author), reply: Some(reply), ..ChatMessage::system(key, "hello") }
+    }
+
+    #[test]
+    fn answers_in_the_thread() {
+        let Outgoing::Say { text, reply_to, reply } = say("yo".into(), Some(&message(Platform::Twitch, "m1")), Platform::Twitch) else { panic!() };
+        assert_eq!((text.as_str(), reply_to.as_deref(), reply.unwrap().thread_id.as_deref()), ("yo", Some("m1"), Some("root")));
+    }
+
+    #[test]
+    fn mentions_where_it_cannot_reply() {
+        let sent = |text: &str, m: &ChatMessage, p| match say(text.into(), Some(m), p) {
+            Outgoing::Say { text, reply_to: None, reply: None } => text,
+            _ => panic!("sent as a reply"),
+        };
+        assert_eq!(sent("yo", &message(Platform::Kick, "m1"), Platform::Twitch), "@Bob yo");
+        assert_eq!(sent("yo", &message(Platform::YouTube, "m1"), Platform::YouTube), "@Bob yo");
+        assert_eq!(sent("@bob yo", &message(Platform::Twitch, "local-5"), Platform::Twitch), "@bob yo");
+    }
 }

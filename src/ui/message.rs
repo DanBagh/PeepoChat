@@ -387,8 +387,7 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                         .on_click(move |_, _, cx| {
                             let target = reply_target.clone();
                             let _ = room.update(cx, |room, cx| {
-                                room.reply_to = Some(target);
-                                cx.notify();
+                                room.start_reply(target, cx);
                             });
                             if let Some(after) = &after_reply {
                                 after(cx);
