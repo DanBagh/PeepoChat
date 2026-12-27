@@ -224,11 +224,17 @@ impl Pane {
                     }
                     return;
                 }
-                // While the list shows, the arrow keys move through it; otherwise through sent messages.
-                let used = if this.list_shown() { this.suggest_key(key, window, cx) } else { this.history_key(key, window, cx) };
-                // Moving the cursor onto or off a `:word` opens or closes the list.
-                if matches!(key, "left" | "right" | "home" | "end") {
-                    cx.defer_in(window, |this, _, cx| this.update_suggest(cx));
+                // Left and right move through the suggestions, up and down through sent messages.
+                let used = (this.list_shown() && this.suggest_key(key, window, cx)) || this.history_key(key, window, cx);
+                // Moving the cursor onto or off a `:word` opens or closes the suggestions.
+                if !used && matches!(key, "left" | "right" | "home" | "end") {
+                    cx.defer_in(window, |this, _, cx| {
+                        this.update_suggest(cx);
+                        // Moving through plain words isn't typing them.
+                        if this.suggest.as_ref().is_some_and(|s| !s.asked) {
+                            this.suggest = None;
+                        }
+                    });
                 }
                 if used {
                     cx.stop_propagation();
@@ -819,10 +825,10 @@ impl Pane {
     }
 
     fn list_shown(&self) -> bool {
-        self.suggest.as_ref().is_some_and(|s| s.filled.is_none())
+        self.suggest.as_ref().is_some_and(|s| s.shown)
     }
 
-    /// What the word at the cursor could become. `tab` when Tab asked for it: then plain words count too, as emotes, names and commands starting with them.
+    /// What the word at the cursor could become. Plain words suggest emotes as you type; `tab` when Tab asked for it: then names and commands count on their own too.
     fn find_suggest(&self, tab: bool, cx: &Context<Self>) -> Option<Suggest> {
         let input = self.composer.read(cx);
         let value = input.value().to_string();
@@ -849,15 +855,16 @@ impl Pane {
                 .collect()
         };
         let emotes = |overlays: bool| crate::emotes::completions(&r.channels, overlays).into_iter().map(|e| (e.name.to_string(), SuggestItem::Emote(e)));
-        // Short `:D`-like words are more often a face than a search, so there Enter sends unless you moved through the list.
-        let mut enter_picks = true;
+        let asked = word.starts_with([':', '@']);
+        // Short `:D`-like words are more often a face than a search, so there Enter sends unless you moved through the suggestions. The same goes for plain words.
+        let mut active = asked;
         let mut items: Vec<SuggestItem> = match word.chars().next() {
             Some('@') => users(&word[1..], true),
             Some(':') if !word.contains("://") => {
                 // `:~name` looks through overlay (zero-width) emotes only.
                 let overlays = word.starts_with(":~");
                 let typed = word[1 + overlays as usize..].trim_end_matches(':');
-                enter_picks = overlays || typed.chars().count() >= 2;
+                active = overlays || typed.chars().count() >= 2;
                 let mut all: Vec<_> = emotes(overlays).collect();
                 // Not for a lone `:`, where one-letter emoji would fill the top.
                 if !overlays && !typed.is_empty() {
@@ -865,24 +872,31 @@ impl Pane {
                 }
                 // An emoji can have several names that fit; its best one is enough.
                 let mut seen = std::collections::HashSet::new();
-                crate::emotes::best_first(all, typed, false).into_iter().filter(|i| !matches!(i, SuggestItem::Emoji(e, _) if !seen.insert(*e))).collect()
+                let (best, rest) = crate::emotes::best_and_rest(all, typed, false);
+                best.into_iter().chain(rest).filter(|i| !matches!(i, SuggestItem::Emoji(e, _) if !seen.insert(*e))).collect()
             }
-            Some(_) if tab && word.chars().count() >= 2 && !word.contains("://") => {
-                let mut found = crate::emotes::best_first(emotes(false).collect(), word, true);
+            Some(_) if word.chars().count() >= 2 && !word.contains("://") => {
+                let (mut found, rest) = crate::emotes::best_and_rest(emotes(false).collect(), word, true);
+                // Nothing to suggest for ordinary words, or once the word is the only match.
+                let known = matches!((found.as_slice(), rest.is_empty()), ([SuggestItem::Emote(e)], true) if e.name == word);
+                if !tab && (known || found.is_empty() && rest.is_empty()) {
+                    return None;
+                }
                 found.extend(users(word, false));
                 if start == 0 {
                     let q = word.to_lowercase();
                     found.extend(COMMANDS.iter().map(|(n, help)| (n.split(' ').next().unwrap_or_default(), *help)).filter(|(n, _)| n.starts_with(&q)).map(|(n, help)| SuggestItem::Command(n, help)));
                 }
+                found.extend(rest);
                 found
             }
             _ => Vec::new(),
         };
         items.truncate(SUGGEST_MAX);
-        (!items.is_empty()).then(|| Suggest { start, end, items: items.into(), sel: 0, enter_picks, filled: None, scroll: Default::default() })
+        (!items.is_empty()).then(|| Suggest { start, end, items: items.into(), sel: 0, asked, active, shown: true, filled: None, scroll: Default::default() })
     }
 
-    /// Tab: pick from the list if it shows, else put in the first match, then the next one each time, and the one before with Shift+Tab. Returns true if the key was used.
+    /// Tab: put in the marked or first match, then the next one each time, and the one before with Shift+Tab. The suggestions stay up to show where you are. Returns true if the key was used.
     fn complete(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let (value, caret) = {
             let input = self.composer.read(cx);
@@ -911,7 +925,7 @@ impl Pane {
         true
     }
 
-    /// Put a match in place of the word being typed and close the list. Tab still goes on to the next match.
+    /// Put a match in place of the word being typed. The suggestions stay up unless it was the only one.
     fn fill_suggest(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sg) = self.suggest.as_mut() else { return };
         let Some(item) = sg.items.get(ix) else { return };
@@ -929,6 +943,9 @@ impl Pane {
         sg.end = before.len();
         sg.sel = ix;
         sg.filled = Some(next.clone());
+        sg.active = true;
+        sg.shown = sg.items.len() > 1;
+        sg.scroll.scroll_to_item(ix);
         let at_end = after.is_empty();
         self.composer.update(cx, |input, cx| {
             if at_end {
@@ -964,38 +981,69 @@ impl Pane {
         true
     }
 
+    /// Put in a match and close the suggestions. Tab still goes on from it.
+    fn pick_suggest(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.fill_suggest(ix, window, cx);
+        if let Some(sg) = self.suggest.as_mut() {
+            sg.shown = false;
+        }
+    }
+
     /// Arrow keys, Enter and Esc while suggestions are showing. Returns true if the key was used.
     fn suggest_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let at_end = {
+            let input = self.composer.read(cx);
+            input.cursor() >= input.value().len()
+        };
         let Some(sg) = self.suggest.as_mut() else { return false };
         let n = sg.items.len();
-        match key {
-            "up" => {
-                sg.sel = (sg.sel + n - 1) % n;
-                sg.enter_picks = true;
-                sg.scroll.scroll_to_item(sg.sel, gpui_kit::ScrollStrategy::Nearest);
+        let filled = sg.filled.is_some();
+        let to = match key {
+            // From a plain word, right steps into the suggestions once the cursor has nowhere to go.
+            "right" if !sg.active => {
+                if !at_end {
+                    return false;
+                }
+                0
             }
-            "down" => {
-                sg.sel = (sg.sel + 1) % n;
-                sg.enter_picks = true;
-                sg.scroll.scroll_to_item(sg.sel, gpui_kit::ScrollStrategy::Nearest);
+            "right" => (sg.sel + 1) % n,
+            "left" if sg.active && sg.sel > 0 => sg.sel - 1,
+            // Left from the first one steps back out.
+            "left" if sg.active && !sg.asked && !filled => {
+                sg.active = false;
+                cx.notify();
+                return true;
             }
-            "enter" if !sg.enter_picks => {
+            "down" if sg.active && !filled => (sg.sel + 1) % n,
+            "up" if sg.active && !filled => (sg.sel + n - 1) % n,
+            "enter" if sg.active && !filled => {
+                let ix = sg.sel;
+                self.pick_suggest(ix, window, cx);
+                return true;
+            }
+            "enter" => {
                 self.suggest = None;
                 return false;
             }
-            "enter" => {
-                let ix = sg.sel;
-                self.fill_suggest(ix, window, cx);
+            "escape" => {
+                self.suggest = None;
+                cx.notify();
                 return true;
             }
-            "escape" => self.suggest = None,
             _ => return false,
+        };
+        if filled {
+            self.fill_suggest(to, window, cx);
+        } else {
+            sg.sel = to;
+            sg.active = true;
+            sg.scroll.scroll_to_item(to);
+            cx.notify();
         }
-        cx.notify();
         true
     }
 
-    /// The suggestion list, or a preview of the draft with its emotes drawn when it has any, shown just above the message box.
+    /// The strip of suggestions, or a preview of the draft with its emotes drawn when it has any, shown just above the message box.
     fn render_suggest(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = pal();
         let l = lay();
@@ -1012,61 +1060,56 @@ impl Pane {
                 .shadow_lg()
                 .p(px(4.))
         };
-        if let Some(sg) = self.suggest.as_ref().filter(|s| s.filled.is_none()) {
-            let (items, sel, weak) = (sg.items.clone(), sg.sel, cx.entity().downgrade());
-            let list = gpui_kit::uniform_list("suggest-list", items.len(), move |range, _, _| {
-                let (p, l) = (pal(), lay());
-                range
-                    .map(|i| {
-                        let weak = weak.clone();
-                        let row = div()
-                            .id(("suggest", i))
-                            .w_full()
+        if let Some(sg) = self.suggest.as_ref().filter(|s| s.shown) {
+            let cells = sg.items.iter().enumerate().map(|(i, item)| {
+                let cell = div()
+                    .id(("suggest", i))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .h(px(36.))
+                    .min_w(px(36.))
+                    .px(px(4.))
+                    .rounded(px(l.radius - 3.))
+                    .cursor_pointer()
+                    // Marked when Enter picks it, fainter when only Tab would.
+                    .when(i == sg.sel, |d| d.bg(c(if sg.active { p.accent_soft } else { p.hover })))
+                    .hover(|s| s.bg(c(p.hover)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.pick_suggest(i, window, cx)));
+                match item {
+                    SuggestItem::Emote(e) => {
+                        let scale = (28. / e.height.max(1.)).min(84. / e.width.max(1.));
+                        cell.child(crate::images::lazy_image(e.url.clone(), (e.width * scale).max(8.), e.height * scale))
+                    }
+                    SuggestItem::Emoji(e, _) => cell.text_size(px(22.)).child(*e),
+                    SuggestItem::Command(name, _) => cell.font_weight(FontWeight::SEMIBOLD).text_color(c(p.text)).whitespace_nowrap().child(*name),
+                    SuggestItem::User(name, color, _) => cell.font_weight(FontWeight::SEMIBOLD).text_color(gpui_kit::Hsla::from(*color)).whitespace_nowrap().child(name.clone()),
+                }
+            });
+            let (name, note): (SharedString, SharedString) = match sg.items.get(sg.sel)? {
+                SuggestItem::Emote(e) => (e.name.clone(), e.provider.label().into()),
+                SuggestItem::Emoji(_, code) => (format!(":{code}:").into(), "Emoji".into()),
+                SuggestItem::Command(name, help) => ((*name).into(), (*help).into()),
+                SuggestItem::User(name, ..) => (name.clone(), "".into()),
+            };
+            return Some(
+                panel()
+                    .w_full()
+                    .max_w(px(520.))
+                    .flex()
+                    .flex_col()
+                    .child(div().id("suggest-strip").flex().gap(px(2.)).overflow_x_scroll().track_scroll(&sg.scroll).children(cells))
+                    .child(
+                        div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .h(px(SUGGEST_ROW))
                             .px(px(6.))
-                            .rounded(px(l.radius - 3.))
-                            .cursor_pointer()
-                            .when(i == sel, |d| d.bg(c(p.accent_soft)))
-                            .hover(|s| s.bg(c(p.hover)))
-                            .on_click(move |_, window, cx| {
-                                let _ = weak.update(cx, |this, cx| this.fill_suggest(i, window, cx));
-                            });
-                        match &items[i] {
-                            SuggestItem::Emote(e) => {
-                                let scale = 24. / e.height.max(1.);
-                                let w = (e.width * scale).clamp(12., 72.);
-                                row.child(div().w(px(36.)).flex_none().flex().justify_center().child(crate::images::remote_image(e.url.clone(), w.min(36.), 24., 0.)))
-                                    .child(div().flex_1().min_w_0().truncate().text_color(c(p.text)).child(e.name.clone()))
-                                    .child(div().flex_none().text_size(px(11.)).text_color(c(p.faint)).child(e.provider.label()))
-                            }
-                            SuggestItem::Emoji(e, code) => row
-                                .child(div().w(px(36.)).flex_none().flex().justify_center().text_size(px(18.)).child(*e))
-                                .child(div().flex_1().min_w_0().truncate().text_color(c(p.text)).child(format!(":{code}:")))
-                                .child(div().flex_none().text_size(px(11.)).text_color(c(p.faint)).child("Emoji")),
-                            SuggestItem::Command(name, help) => row
-                                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(c(p.text)).child(*name))
-                                .child(div().flex_1().min_w_0().truncate().text_size(px(11.)).text_color(c(p.faint)).child(*help)),
-                            SuggestItem::User(name, color, _) => row
-                                .child(div().w(px(36.)).flex_none().flex().justify_center().child(icon("at-sign", 14., p.muted)))
-                                .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(gpui_kit::Hsla::from(*color)).child(name.clone())),
-                        }
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .track_scroll(&sg.scroll)
-            .h(px((sg.items.len() as f32 * SUGGEST_ROW).min(240.)))
-            .w_full();
-            return Some(
-                panel()
-                    .w(px(300.))
-                    .max_w_full()
-                    .flex()
-                    .flex_col()
-                    .child(list)
-                    .child(div().px(px(6.)).pt(px(3.)).text_size(px(10.5)).text_color(c(p.faint)).child("↑↓ · Tab"))
+                            .pt(px(3.))
+                            .child(div().min_w_0().truncate().text_size(px(12.)).text_color(c(p.text)).child(name))
+                            .child(div().min_w_0().truncate().text_size(px(11.)).text_color(c(p.faint)).child(note)),
+                    )
                     .into_any_element(),
             );
         }
@@ -2267,16 +2310,19 @@ struct Suggest {
     end: usize,
     items: std::rc::Rc<Vec<SuggestItem>>,
     sel: usize,
+    /// Opened by typing `:` or `@` rather than by a plain word.
+    asked: bool,
     /// Whether Enter picks the selection. If not, it sends the message.
-    enter_picks: bool,
-    /// The whole draft once a match was put in, which closes the list. While it stays like that, Tab and Shift+Tab swap in the others.
+    active: bool,
+    /// Out of sight after a pick, though Tab still goes on from it.
+    shown: bool,
+    /// The whole draft once a match was put in. While it stays like that, Tab and the arrow keys swap in the others.
     filled: Option<String>,
-    scroll: gpui_kit::UniformListScrollHandle,
+    scroll: gpui_kit::ScrollHandle,
 }
 
 /// Most emotes, emoji or chatters to list at once.
 const SUGGEST_MAX: usize = 200;
-const SUGGEST_ROW: f32 = 30.;
 
 /// The start and end of the word before the cursor.
 fn word_at(value: &str, caret: usize) -> (usize, usize) {
