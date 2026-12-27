@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0-preview.9] - 2026-12-27
+
 ### Added
 
 - Text in chats and user cards can be selected with the mouse, across as many messages as you like, and copied with Ctrl+C or from the right-click menu. Double-click selects a word, triple-click a message. The chat holds still while you select.
@@ -150,7 +152,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - First preview of PeepoChat: Twitch, Kick, YouTube and TikTok chats in one app for Windows, macOS and Linux.
 
-[Unreleased]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.8...HEAD
+[Unreleased]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.9...HEAD
+[0.1.0-preview.9]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.8...v0.1.0-preview.9
 [0.1.0-preview.8]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.7...v0.1.0-preview.8
 [0.1.0-preview.7]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.6...v0.1.0-preview.7
 [0.1.0-preview.6]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.5...v0.1.0-preview.6
