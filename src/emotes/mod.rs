@@ -166,42 +166,54 @@ fn typeable(channels: &[Arc<ChannelState>]) -> Vec<Arc<Emote>> {
     out
 }
 
-/// How well an emote's name fits what was typed, lowest first: names starting with it before names containing it, shorter names first. Case doesn't matter for matching, but typing a capital puts names spelled that way ahead, and otherwise it only settles ties.
-fn fit(name: &str, typed: &str) -> Option<(bool, bool, usize, bool, String)> {
-    let (n, q) = (name.to_lowercase(), typed.to_lowercase());
-    if !n.contains(&q) {
-        return None;
-    }
-    let other_case = !name.contains(typed);
-    let capitals = typed.chars().any(char::is_uppercase);
-    Some((!n.starts_with(&q), capitals && other_case, n.chars().count(), other_case, n))
+/// Every emote you can type here, by name. `overlays` keeps only zero-width ones.
+pub fn completions(channels: &[Arc<ChannelState>], overlays: bool) -> Vec<Arc<Emote>> {
+    typeable(channels).into_iter().filter(|e| e.zero_width || !overlays).collect()
 }
 
-/// Emotes matching what you've typed so far, best first (see [`fit`]). `overlays` keeps only zero-width emotes, and lists them all when nothing was typed.
-pub fn suggest(channels: &[Arc<ChannelState>], typed: &str, limit: usize, overlays: bool) -> Vec<Arc<Emote>> {
-    if typed.is_empty() && !overlays {
-        return Vec::new();
-    }
-    let mut hits: Vec<_> = typeable(channels).into_iter().filter(|e| e.zero_width || !overlays).filter_map(|e| Some((fit(&e.name, typed)?, e))).collect();
-    hits.sort_by(|a, b| a.0.cmp(&b.0));
-    hits.into_iter().take(limit).map(|h| h.1).collect()
+/// The names that fit what was typed, best first, in the order of Chatterino's smart completion. `from_start` leaves out names that only contain it.
+///
+/// Shorter names come first, then those with capitals where you typed them. A capital asks for that spelling; if nothing is spelled that way, case stops mattering and names with more capitals go ahead.
+pub fn best_first<T>(items: Vec<(String, T)>, typed: &str, from_start: bool) -> Vec<T> {
+    let lower = typed.to_lowercase();
+    let fits = |name: &str, typed: &str| if from_start { name.starts_with(typed) } else { name.contains(typed) };
+    let capitals = typed.chars().any(char::is_uppercase);
+    let spelled = capitals && items.iter().any(|(n, _)| fits(n, typed));
+    let length = typed.chars().count();
+    let cost = |name: &str| {
+        let case = if capitals && !spelled {
+            name.chars().filter(|ch| !ch.is_uppercase()).count()
+        } else {
+            name.chars().zip(typed.chars()).filter(|(a, b)| a.is_uppercase() != b.is_uppercase()).count()
+        } as i64;
+        (if case == 0 { -10 } else { case }) + 100 * name.chars().count().saturating_sub(length) as i64
+    };
+    let mut hits: Vec<(i64, String, T)> = items
+        .into_iter()
+        .filter_map(|(name, item)| {
+            let low = name.to_lowercase();
+            (if spelled { fits(&name, typed) } else { fits(&low, &lower) }).then(|| (cost(&name), low, item))
+        })
+        .collect();
+    hits.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    hits.into_iter().map(|h| h.2).collect()
 }
 
 #[cfg(test)]
-mod fit_tests {
-    fn order(typed: &str, names: &[&'static str]) -> Vec<&'static str> {
-        let mut v: Vec<_> = names.iter().filter_map(|n| Some((super::fit(n, typed)?, *n))).collect();
-        v.sort();
-        v.into_iter().map(|x| x.1).collect()
+mod completion_tests {
+    fn order(typed: &str, from_start: bool, names: &[&'static str]) -> Vec<&'static str> {
+        super::best_first(names.iter().map(|n| (n.to_string(), *n)).collect(), typed, from_start)
     }
 
     #[test]
-    fn best_emote_first() {
-        assert_eq!(order("kap", &["KappaPride", "MiniKap", "Kappa", "LUL"]), ["Kappa", "KappaPride", "MiniKap"]);
-        // A capital asks for that spelling, even when it's longer.
-        assert_eq!(order("PAJ", &["pajaW", "PAJAWWW"]), ["PAJAWWW", "pajaW"]);
-        // Same length: the one spelled as typed.
-        assert_eq!(order("pajaw", &["PAJAW", "pajaw"]), ["pajaw", "PAJAW"]);
+    fn best_name_first() {
+        assert_eq!(order("kap", false, &["KappaPride", "MiniKap", "Kappa", "LUL"]), ["Kappa", "MiniKap", "KappaPride"]);
+        assert_eq!(order("kap", true, &["KappaPride", "MiniKap", "Kappa"]), ["Kappa", "KappaPride"]);
+        // The cases Chatterino's own source lists.
+        assert_eq!(order("pajaw", false, &["PAJAW", "pajaW"]), ["pajaW", "PAJAW"]);
+        assert_eq!(order("PA", false, &["pajaW", "PAJAW"]), ["PAJAW"]);
+        assert_eq!(order("Pajaw", false, &["pajaW", "PAJAW"]), ["PAJAW", "pajaW"]);
+        assert!(order("NOTHING", false, &["pajaW"]).is_empty());
     }
 }
 
