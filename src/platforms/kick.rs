@@ -367,6 +367,7 @@ fn author_from(channel: &ChannelState, sender: &Value) -> Option<Author> {
             badges.push(builtin_badge(kind, text));
         }
     }
+    crate::emotes::looks::ask(Platform::Kick, &id);
     if let Some(b) = crate::emotes::seventv_badge_for(Platform::Kick, &id) {
         badges.push(b);
     }

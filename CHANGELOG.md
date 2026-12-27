@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Messages that arrive while a channel is still loading get their emotes and badges once those are ready.
 - Twitch emotes show in your own messages, and completion knows them without opening the emote picker first.
+- 7TV name paints and badges show for everyone who has one, not only people whose 7TV extension checked in while you were watching.
 
 ## [0.1.0-preview.7] - 2026-12-27
 

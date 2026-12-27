@@ -550,6 +550,7 @@ fn build_author(
             }
         }
     }
+    crate::emotes::looks::ask(Platform::Twitch, user_id);
     if let Some(b) = crate::emotes::seventv_badge_for(Platform::Twitch, user_id) {
         out_badges.push(b);
     }

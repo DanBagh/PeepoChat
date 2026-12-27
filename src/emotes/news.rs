@@ -71,7 +71,7 @@ fn ulid_time(id: &str) -> Option<DateTime<Local>> {
     Local.timestamp_millis_opt(ms).single()
 }
 
-async fn cosmetics(query: String) -> anyhow::Result<Value> {
+pub(super) async fn cosmetics(query: String) -> anyhow::Result<Value> {
     let v: Value = crate::rt::http().post("https://7tv.io/v3/gql").json(&json!({ "query": query })).send().await?.error_for_status()?.json().await?;
     v.pointer("/data/cosmetics").cloned().ok_or_else(|| anyhow::anyhow!("no cosmetics"))
 }
@@ -86,19 +86,11 @@ fn newest(v: &Value, key: &str) -> Vec<String> {
 async fn seventv() -> anyhow::Result<Vec<Item>> {
     let all = cosmetics("{cosmetics(list:[]){paints{id} badges{id}}}".into()).await?;
     let ids: Vec<String> = newest(&all, "paints").into_iter().chain(newest(&all, "badges")).collect();
-    let layer = "function angle shape image_url repeat stops{at color}";
-    let v = cosmetics(format!(
-        "{{cosmetics(list:{}){{paints{{id name color {layer} shadows{{x_offset y_offset radius color}} gradients{{{layer}}}}} badges{{id name tooltip host{{url files{{name format}}}}}}}}}}",
-        serde_json::to_string(&ids)?
-    ))
-    .await?;
-    let list = |k: &str| v.get(k).and_then(Value::as_array).cloned().unwrap_or_default();
-    let paints = list("paints").into_iter().filter_map(|p| {
-        let paint = super::seventv::parse_paint(&p)?;
+    let (paints, badges) = super::looks::by_id(ids).await?;
+    let paints = paints.into_iter().filter_map(|paint| {
         Some(Item { kind: Kind::Paint, name: paint.name.to_string(), about: None, image: None, at: ulid_time(&paint.id)?, paint: Some(Arc::new(paint)) })
     });
-    let badges = list("badges").into_iter().filter_map(|b| {
-        let badge = super::seventv::parse_badge(&b)?;
+    let badges = badges.into_iter().filter_map(|badge| {
         Some(Item { kind: Kind::Badge, name: badge.title.to_string(), about: None, image: Some(badge.preview_url.clone()), paint: None, at: ulid_time(&badge.id)? })
     });
     Ok(paints.chain(badges).collect())

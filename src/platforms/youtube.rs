@@ -791,6 +791,7 @@ fn make_author(id: String, name: String, roles: Roles) -> Author {
     if roles.verified {
         badges.push(builtin_badge("verified", "Verified"));
     }
+    crate::emotes::looks::ask(Platform::YouTube, &id);
     if let Some(b) = crate::emotes::seventv_badge_for(Platform::YouTube, &id) {
         badges.push(b);
     }
