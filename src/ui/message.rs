@@ -123,6 +123,10 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
         for (bi, badge) in author.badges.iter().enumerate() {
             row = row.child(render_badge(badge, ix, bi));
         }
+        // Like paints, a 7TV badge often comes in after the message.
+        if let Some(badge) = crate::emotes::seventv_badge_for(author.platform, &author.id).filter(|b| !author.badges.iter().any(|a| a.url == b.url)) {
+            row = row.child(render_badge(&badge, ix, author.badges.len()));
+        }
         name_color = name_color_of(author).into();
         if !names_author {
             row = row.child(render_name(author, ix, msg.kind == MessageKind::Action, ctx));
