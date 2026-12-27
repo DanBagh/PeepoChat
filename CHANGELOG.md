@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- The reply and copy buttons, and anything else lit up under the mouse, no longer stay after the mouse leaves the window on Windows.
+
 ## [0.1.0-preview.8] - 2026-12-27
 
 ### Changed
