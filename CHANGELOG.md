@@ -6,6 +6,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Sounds for mentions and for channels going live: the system's, one of three built in, your own file, or none, with a volume. In Settings > Chat.
+- Choose which chats tell you when they go live, when adding one or from its right-click menu.
+- Marks on the chat scrollbar where someone mentioned or replied to you.
+
+### Changed
+
+- Completion works like Chatterino's. The list opens on `:` and `@`, the arrow keys move through it, and Enter or Tab picks. Tab after a plain word fills in the best match, and pressing it again goes to the next.
+- Messages that mention or reply to you stand out more.
+
+### Fixed
+
+- Replies to you count as mentions, so they are highlighted and notify you.
+- The up arrow no longer swaps your message for an old one while an emote list is open.
+
 ## [0.1.0-preview.6] - 2026-12-27
 
 ### Added
