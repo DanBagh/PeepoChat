@@ -19,6 +19,7 @@ mod platforms;
 mod rt;
 mod secrets;
 mod sister;
+mod sounds;
 mod streamer;
 mod tokenize;
 mod ui;

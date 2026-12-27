@@ -2,8 +2,10 @@
 
 use parking_lot::Mutex;
 
+use crate::config;
 use crate::mentions::Mention;
 use crate::model::ChannelKey;
+use crate::sounds::{self, Alert, Sound};
 
 /// What clicking a notification shows.
 #[derive(Clone, Debug)]
@@ -21,25 +23,31 @@ pub fn clicked() -> Vec<Target> {
     std::mem::take(&mut *CLICKED.lock())
 }
 
-/// Someone mentioned you (or a highlight with its bell on matched).
-pub fn mention(m: Mention) {
-    show(format!("{} in {}", m.author_name, m.channel_name), m.text.clone(), Some(Target::Mention(Box::new(m))));
+/// Someone mentioned you (or a highlight with its bell on matched). While the app is in front there is at most a sound.
+pub fn mention(m: Mention, in_front: bool) {
+    if !in_front {
+        show(format!("{} in {}", m.author_name, m.channel_name), m.text.clone(), Some(Target::Mention(Box::new(m))), Alert::Mention);
+    } else if config::config().read().settings.sound_in_front {
+        sounds::play(Alert::Mention);
+    }
 }
 
 /// A whisper arrived while the app wasn't in front. `chat` is where it was shown.
 pub fn whisper(from: &str, text: &str, chat: ChannelKey) {
-    show(format!("Whisper from {from}"), text.to_string(), Some(Target::Chat(chat)));
+    show(format!("Whisper from {from}"), text.to_string(), Some(Target::Chat(chat)), Alert::Mention);
 }
 
 /// Tell the user a channel went live.
 pub fn went_live(name: &str, platform: &str, title: &str, chat: ChannelKey) {
-    show(format!("{name} is live on {platform}"), title.to_string(), Some(Target::Chat(chat)));
+    show(format!("{name} is live on {platform}"), title.to_string(), Some(Target::Chat(chat)), Alert::Live);
 }
 
 /// Shown from a background thread so a slow notification service never stalls the UI.
-fn show(title: String, body: String, target: Option<Target>) {
+fn show(title: String, body: String, target: Option<Target>, alert: Alert) {
+    sounds::play(alert);
+    let silent = alert.sound(&config::config().read().settings) != Sound::System;
     std::thread::spawn(move || {
-        if let Err(err) = send(&title, &body, target) {
+        if let Err(err) = send(&title, &body, target, silent) {
             log::warn!("notification failed: {err}");
         }
     });
@@ -67,17 +75,18 @@ fn app_id() -> &'static str {
 }
 
 #[cfg(windows)]
-fn send(title: &str, body: &str, target: Option<Target>) -> anyhow::Result<()> {
+fn send(title: &str, body: &str, target: Option<Target>, silent: bool) -> anyhow::Result<()> {
     // Straight to Windows rather than through notify-rust, which stops listening once the pop-up slides away; this one can still be clicked in the notification centre.
-    let toast = tauri_winrt_notification::Toast::new(app_id()).title(title).text1(body).on_activated(move |_| {
+    let toast = tauri_winrt_notification::Toast::new(app_id()).title(title).text1(body).sound((!silent).then_some(tauri_winrt_notification::Sound::Default)).on_activated(move |_| {
         CLICKED.lock().extend(target.clone());
         Ok(())
     });
     toast.show().map_err(|err| anyhow::anyhow!("{err:?}"))
 }
 
+/// The app plays the sound itself here, so the notification has none.
 #[cfg(not(windows))]
-fn send(title: &str, body: &str, target: Option<Target>) -> anyhow::Result<()> {
+fn send(title: &str, body: &str, target: Option<Target>, _: bool) -> anyhow::Result<()> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     /// Each unanswered notification holds a thread, so only so many are listened to at once.
     const MAX_WAITING: usize = 8;
@@ -104,6 +113,6 @@ mod tests {
     #[test]
     #[ignore]
     fn notify_shows() {
-        super::send("PeepoChat test is live on Twitch", "Notification check", None).expect("notification");
+        super::send("PeepoChat test is live on Twitch", "Notification check", None, false).expect("notification");
     }
 }

@@ -28,6 +28,8 @@ pub struct Room {
     pub pinned: bool,
     /// Sidebar folder id, if the chat is in one.
     pub folder: Option<String>,
+    /// Notify when one of its channels goes live.
+    pub live_alert: bool,
     pub channels: Vec<Arc<ChannelState>>,
     pub status: HashMap<ChannelKey, ConnStatus>,
     pub messages: VecDeque<Arc<ChatMessage>>,
@@ -113,6 +115,7 @@ impl Room {
             name: saved.name,
             pinned: saved.pinned,
             folder: saved.folder,
+            live_alert: saved.live_alert,
             channels: Vec::new(),
             status: HashMap::new(),
             messages: VecDeque::new(),
@@ -164,7 +167,7 @@ impl Room {
     }
 
     pub fn to_saved(&self) -> SavedRoom {
-        SavedRoom { name: self.name.clone(), channels: self.channels.iter().map(|c| c.info()).collect(), pinned: self.pinned, folder: self.folder.clone() }
+        SavedRoom { name: self.name.clone(), channels: self.channels.iter().map(|c| c.info()).collect(), pinned: self.pinned, folder: self.folder.clone(), live_alert: self.live_alert }
     }
 
     pub fn platforms(&self) -> Vec<Platform> {
@@ -407,7 +410,7 @@ impl Room {
                 if let Some(lv) = &fresh.live {
                     let title = lv.title.clone();
                     self.note(format!("{} went live on {}{}", fresh.display_name, fresh.platform.label(), if title.is_empty() { String::new() } else { format!(": {title}") }), cx);
-                    if config::config().read().settings.live_notifications && !crate::streamer::active() {
+                    if config::config().read().settings.live_notifications && self.live_alert && !crate::streamer::active() {
                         crate::notify::went_live(&fresh.display_name, fresh.platform.label(), &title, key.clone());
                     }
                 }
@@ -461,9 +464,9 @@ impl Room {
         // One per batch, and a few seconds apart, so a burst of mentions doesn't bury the screen.
         if let Some(m) = self.to_notify.take() {
             let due = self.notified.is_none_or(|t| t.elapsed() > Duration::from_secs(4));
-            if due && !super::in_front(cx) && !crate::streamer::active() {
+            if due && !crate::streamer::active() {
                 self.notified = Some(std::time::Instant::now());
-                crate::notify::mention(m);
+                crate::notify::mention(m, super::in_front(cx));
             }
         }
         cx.notify();

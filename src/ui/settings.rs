@@ -13,6 +13,7 @@ use gpui_kit::{
 use crate::auth::{self, DeviceCodePrompt};
 use crate::config::{self, Settings};
 use crate::model::Platform;
+use crate::sounds::{Alert, Sound};
 use crate::ui::theme::*;
 use crate::ui::theme_editor::{ThemeEditor, ThemeEditorEvent};
 use crate::ui::widgets::{pill, button, icon, platform_glyph};
@@ -87,6 +88,8 @@ pub struct SettingsPanel {
     account_words: HashMap<(Platform, String), Entity<InputState>>,
     /// Result of the last theme action, shown under the theme list.
     theme_note: Option<(bool, String)>,
+    /// A file that couldn't be used as a sound.
+    sound_error: Option<(Alert, &'static str)>,
     /// Custom theme whose delete button was pressed once (press again to delete).
     confirm_delete: Option<String>,
     editor: Option<(Entity<ThemeEditor>, Subscription)>,
@@ -152,6 +155,7 @@ impl SettingsPanel {
             mention_words,
             account_words: HashMap::new(),
             theme_note: None,
+            sound_error: None,
             confirm_delete: None,
             editor: None,
             login_state: None,
@@ -671,6 +675,7 @@ impl SettingsPanel {
 
     fn page_chat(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let s = config::config().read().settings.clone();
+        let own_sound = (s.mention_notifications && Alert::Mention.sound(&s).ours()) || (s.live_notifications && Alert::Live.sound(&s).ours());
         div()
             .flex()
             .flex_col()
@@ -697,7 +702,11 @@ impl SettingsPanel {
             .child(Self::toggle("Streamer mode while OBS runs", "", s.streamer_mode_obs, |s, v| s.streamer_mode_obs = v, cx))
             .child(section("Notifications"))
             .child(Self::toggle("Mentions", "Highlights have their own bell", s.mention_notifications, |s, v| s.mention_notifications = v, cx))
-            .child(Self::toggle("Channels going live", "", s.live_notifications, |s, v| s.live_notifications = v, cx))
+            .when(s.mention_notifications, |d| d.child(self.sound_row(Alert::Mention, cx)))
+            .child(Self::toggle("Channels going live", "Right-click a chat to leave it out", s.live_notifications, |s, v| s.live_notifications = v, cx))
+            .when(s.live_notifications, |d| d.child(self.sound_row(Alert::Live, cx)))
+            .when(own_sound, |d| d.child(Self::choice("sound-volume", "Sound volume", "", vec![(25, "25%"), (50, "50%"), (75, "75%"), (100, "100%")], s.sound_volume, |s, v| s.sound_volume = v, cx)))
+            .when(s.mention_notifications && Alert::Mention.sound(&s).ours(), |d| d.child(Self::toggle("Mention sound while in PeepoChat", "", s.sound_in_front, |s, v| s.sound_in_front = v, cx)))
             .when(crate::background::supported(), |d| d.child(Self::toggle("Keep running when closed", "So notifications still come", s.run_in_background, |s, v| {
                 s.run_in_background = v;
                 #[cfg(windows)]
@@ -706,6 +715,73 @@ impl SettingsPanel {
                 }
             }, cx)))
             .children(self.start_with_windows(s.run_in_background, cx))
+    }
+
+    /// Which sound an alert makes. Choosing one plays it.
+    fn sound_row(&self, alert: Alert, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal();
+        let (current, file) = {
+            let cfg = config::config().read();
+            (alert.sound(&cfg.settings), alert.file(&cfg.settings).to_string())
+        };
+        let id = if alert == Alert::Mention { "mention-sound" } else { "live-sound" };
+        let error = self.sound_error.filter(|(a, _)| *a == alert).map(|(_, e)| e);
+        let pills = Sound::ALL.iter().enumerate().map(|(i, &(sound, name))| {
+            let name = match std::path::Path::new(&file).file_name() {
+                Some(f) if sound == Sound::File && current == Sound::File => f.to_string_lossy().into_owned(),
+                _ => name.to_string(),
+            };
+            crate::ui::widgets::pill((id, i), name, sound == current).on_click(cx.listener(move |this, _, _, cx| {
+                this.sound_error = None;
+                if sound == Sound::File { this.pick_sound(alert, cx) } else { Self::set_sound(alert, sound, None, cx) }
+            }))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .px_3()
+            .pb_2()
+            .child(div().flex().flex_wrap().items_center().gap_1p5().child(icon("volume-2", 14., p.muted)).children(pills))
+            .children(error.map(|e| div().text_size(px(11.5)).text_color(c(p.danger)).child(e)))
+    }
+
+    fn set_sound(alert: Alert, sound: Sound, file: Option<String>, cx: &mut Context<Self>) {
+        {
+            let s = &mut config::config().write().settings;
+            let (kept, path) = match alert {
+                Alert::Mention => (&mut s.mention_sound, &mut s.mention_sound_file),
+                Alert::Live => (&mut s.live_sound, &mut s.live_sound_file),
+            };
+            *kept = sound;
+            if let Some(file) = file {
+                *path = file;
+            }
+        }
+        config::save();
+        crate::sounds::play(alert);
+        cx.refresh_windows();
+    }
+
+    fn pick_sound(&mut self, alert: Alert, cx: &mut Context<Self>) {
+        let picked = cx.prompt_for_paths(gpui_kit::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else { return };
+            let Some(file) = paths.first().map(|p| p.to_string_lossy().into_owned()) else { return };
+            let path = file.clone();
+            let ok = cx.background_executor().spawn(async move { crate::sounds::check(&path) }).await;
+            let _ = this.update(cx, |this, cx| {
+                match ok {
+                    Ok(()) => Self::set_sound(alert, Sound::File, Some(file), cx),
+                    Err(err) => {
+                        log::info!("sound {file}: {err:#}");
+                        this.sound_error = Some((alert, "Can't play that file"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     #[cfg(windows)]

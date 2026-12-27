@@ -694,6 +694,7 @@ pub fn handle_message(channel: &ChannelState, msg: &IrcMessage, my_logins: &[Str
 
             remember_emotes(channel, &natives);
             let is_me = my_logins.iter().any(|m| m.eq_ignore_ascii_case(&author.login));
+            let to_me = super::replies_to_me(my_logins, &[msg.tag("reply-parent-user-login").unwrap_or("")]);
             let mut tok = tokenize(&text, &natives, channel, Platform::Twitch, &author.id, my_logins);
             if msg.tag("bits").is_some() {
                 let room = msg.tag("source-room-id").or(msg.tag("room-id")).unwrap_or(&channel.key.id);
@@ -708,7 +709,7 @@ pub fn handle_message(channel: &ChannelState, msg: &IrcMessage, my_logins: &[Str
                 kind,
                 reply,
                 system_text,
-                mentions_me: tok.mentions_me && !is_me,
+                mentions_me: (tok.mentions_me || to_me) && !is_me,
                 plain_text: text,
                 deleted: AtomicBool::new(false),
                 historical: false,
@@ -1084,6 +1085,14 @@ mod tests {
         assert_eq!(e[0].emote.name.as_ref(), "Kappa");
         // Out of range entries are ignored.
         assert!(parse_emotes_tag("25:10-14", "short").is_empty());
+    }
+
+    #[test]
+    fn a_reply_to_you_is_a_mention() {
+        let me = ["foo_bar".to_string()];
+        assert!(super::super::replies_to_me(&me, &["Foo_Bar"]));
+        assert!(super::super::replies_to_me(&me, &["foo-bar"]));
+        assert!(!super::super::replies_to_me(&me, &["foo"]) && !super::super::replies_to_me(&me, &[""]));
     }
 
     #[test]

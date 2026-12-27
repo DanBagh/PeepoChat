@@ -87,6 +87,13 @@ pub(crate) fn my_logins(platform: crate::model::Platform) -> Vec<String> {
     out
 }
 
+/// Whether a message replies to one of yours. `names` are what the platform calls the one replied to.
+pub(crate) fn replies_to_me(my_logins: &[String], names: &[&str]) -> bool {
+    // Kick's links write `_` as `-`.
+    let plain = |n: &str| n.to_lowercase().replace('_', "-");
+    names.iter().any(|n| !n.is_empty() && my_logins.iter().any(|m| plain(m) == plain(n)))
+}
+
 /// Reconnect delay: 1s, 2s, 4s … capped at 60s, plus a little jitter.
 pub(crate) fn backoff(attempt: u32) -> std::time::Duration {
     let base = 1u64 << attempt.min(6);

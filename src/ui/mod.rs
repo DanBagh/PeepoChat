@@ -85,6 +85,7 @@ fn sidebar_fingerprint(r: &Room) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     r.name.hash(&mut h);
     r.pinned.hash(&mut h);
+    r.live_alert.hash(&mut h);
     r.folder.hash(&mut h);
     (r.unread > 0).hash(&mut h);
     r.unread_mention.hash(&mut h);
@@ -1034,12 +1035,22 @@ impl Workspace {
         }
     }
 
+    fn toggle_live_alert(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let Some(room) = self.rooms.get(ix) {
+            room.update(cx, |r, cx| {
+                r.live_alert = !r.live_alert;
+                cx.notify();
+            });
+            self.persist(cx);
+        }
+    }
+
     fn open_add_dialog(&mut self, merge_into: Option<WeakEntity<Room>>, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = cx.new(|cx| AddChannel::new(merge_into, window, cx));
         let sub = cx.subscribe_in(&dialog, window, |this, _, ev: &AddChannelEvent, _window, cx| {
             match ev {
                 AddChannelEvent::Cancel => {}
-                AddChannelEvent::Open { channels, others, merge_into } => this.add_channels(channels.clone(), others.clone(), merge_into.clone(), cx),
+                AddChannelEvent::Open { channels, others, merge_into, live_alert } => this.add_channels(channels.clone(), others.clone(), merge_into.clone(), *live_alert, cx),
             }
             this.add_dialog = None;
             cx.notify();
@@ -1053,6 +1064,7 @@ impl Workspace {
         channels: Vec<ChannelInfo>,
         others: Option<Vec<crate::sister::SisterCandidate>>,
         merge_into: Option<WeakEntity<Room>>,
+        live_alert: bool,
         cx: &mut Context<Self>,
     ) {
         if channels.is_empty() {
@@ -1067,7 +1079,7 @@ impl Workspace {
         } else {
             let name = channels[0].display_name.clone();
             let room = cx.new(|cx| {
-                let mut r = Room::new(SavedRoom { name, channels, pinned: false, folder: None }, cx);
+                let mut r = Room::new(SavedRoom { name, channels, pinned: false, folder: None, live_alert }, cx);
                 // Offer the channels left unticked, or keep searching if the dialog closed early.
                 match others {
                     Some(found) => r.set_suggestions(found),
@@ -2208,6 +2220,18 @@ impl Workspace {
                             this.toggle_pin(ix, cx);
                         })),
                 );
+                if config::config().read().settings.live_notifications {
+                    let on = room.live_alert;
+                    body = body.child(
+                        row("rm-live".into())
+                            .child(icon(if on { "bell-off" } else { "bell" }, 14., p.muted))
+                            .child(if on { "Don't notify when live" } else { "Notify when live" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                close(this);
+                                this.toggle_live_alert(ix, cx);
+                            })),
+                    );
+                }
 
                 // The room's channels: open the stream, or take one out of the merge.
                 body = body.child(sep()).child(heading("CHANNELS".into()));
