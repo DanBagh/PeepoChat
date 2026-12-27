@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0-preview.7] - 2026-12-27
+
 ### Added
 
 - Sounds for mentions and for channels going live: the system's, one of three built in, your own file, or none, with a volume. In Settings > Chat.
@@ -127,7 +129,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - First preview of PeepoChat: Twitch, Kick, YouTube and TikTok chats in one app for Windows, macOS and Linux.
 
-[Unreleased]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.6...HEAD
+[Unreleased]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.7...HEAD
+[0.1.0-preview.7]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.6...v0.1.0-preview.7
 [0.1.0-preview.6]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.5...v0.1.0-preview.6
 [0.1.0-preview.5]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.4...v0.1.0-preview.5
 [0.1.0-preview.4]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.3...v0.1.0-preview.4
