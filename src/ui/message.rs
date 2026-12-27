@@ -515,6 +515,8 @@ fn render_name(author: &Author, ix: usize, is_action: bool, ctx: &RowCtx) -> Any
     div()
         .id(("name", ix))
         .flex_none()
+        // The box is exactly as wide as the name, so rounding could push its last letter onto a new line.
+        .whitespace_nowrap()
         .font_weight(match (ctx.layout.bold_names, is_action) {
             (false, _) => FontWeight::NORMAL,
             (true, true) => FontWeight::BOLD,

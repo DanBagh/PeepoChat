@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Replies to you count as mentions, so they are highlighted and notify you.
+- Short names no longer break onto two lines.
 - The up arrow no longer swaps your message for an old one while an emote list is open.
 
 ## [0.1.0-preview.6] - 2026-12-27
