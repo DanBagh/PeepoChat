@@ -1,13 +1,14 @@
 //! The Twitch channels the account you chat as follows, live ones first. Kick has no way for other apps to ask.
 
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use parking_lot::Mutex;
 use serde_json::Value;
 
 use crate::config::Account;
 use crate::model::Platform;
+use crate::rt::Instant;
 
 const HELIX: &str = "https://api.twitch.tv/helix";
 /// Pages of 100 channels read at most.

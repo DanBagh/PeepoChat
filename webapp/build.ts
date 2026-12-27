@@ -17,6 +17,11 @@ const targetDir = process.env.CARGO_TARGET_DIR ?? join(root, "target");
 const profile = release ? "web" : "debug";
 
 $.cwd(root);
+if (release) {
+  // A deployed build carries the version of the newest section of the changelog, like a tagged desktop build.
+  const version = (await readFile(join(root, "CHANGELOG.md"), "utf8")).match(/^## \[(\d[^\]]*)\]/m)?.[1];
+  if (version) process.env.PEEPOCHAT_VERSION ??= version;
+}
 await $`cargo build --target wasm32-unknown-unknown ${release ? ["--profile", "web"] : []} --target-dir ${targetDir}`;
 
 const wasm = join(targetDir, "wasm32-unknown-unknown", profile, "peepochat.wasm");

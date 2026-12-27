@@ -1137,11 +1137,15 @@ impl SettingsPanel {
                     .flex()
                     .gap_2()
                     .child(button("seventv-paste", "Paste token", true).on_click(cx.listener(|this, _, _, cx| {
-                        let pasted = cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default();
+                        // Asked for now: a browser only hands it over during the click.
+                        let read = cx.read_from_clipboard_async();
                         this.seventv_note = Some("Connecting…".into());
                         cx.notify();
                         cx.spawn(async move |this, cx| {
-                            let res = crate::rt::run(crate::emotes::edit::connect(pasted)).await;
+                            let res = match read.await {
+                                Ok(item) => crate::rt::run(crate::emotes::edit::connect(item.and_then(|i| i.text()).unwrap_or_default())).await,
+                                Err(e) => Err(anyhow::anyhow!("Couldn't read the clipboard: {e}")),
+                            };
                             let _ = this.update(cx, |this, cx| {
                                 this.seventv_note = res.err().map(|e| format!("{e:#}"));
                                 cx.notify();
@@ -1150,7 +1154,7 @@ impl SettingsPanel {
                         .detach();
                     })))
                     .child(button("seventv-open", "Open 7tv.app", false).on_click(|_, _, _| {
-                        let _ = open::that("https://7tv.app");
+                        crate::rt::open_url("https://7tv.app");
                     }))
             })
     }

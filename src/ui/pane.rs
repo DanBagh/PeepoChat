@@ -2127,7 +2127,7 @@ struct Glide {
     /// The room's message count when it was last drawn.
     seen: Option<u64>,
     from: f32,
-    start: Option<std::time::Instant>,
+    start: Option<crate::rt::Instant>,
 }
 
 impl Glide {
@@ -2150,7 +2150,7 @@ impl Glide {
 
     /// Add `height` to what's left, never more than a screen.
     fn push(self, height: f32, screen: f32) -> Glide {
-        Glide { from: (self.offset() + height).min(screen), start: Some(std::time::Instant::now()), ..self }
+        Glide { from: (self.offset() + height).min(screen), start: Some(crate::rt::Instant::now()), ..self }
     }
 }
 

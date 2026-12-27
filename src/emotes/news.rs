@@ -4,13 +4,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::{DateTime, Local, TimeZone};
 use parking_lot::RwLock;
 use serde_json::{Value, json};
 
 use crate::model::Paint;
+use crate::rt::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -137,12 +138,12 @@ async fn twitch_badges() -> anyhow::Result<Vec<Item>> {
     let v: Value = crate::rt::http().get("https://api.ivr.fi/v2/twitch/badges/global").send().await?.error_for_status()?.json().await?;
     let sets = v.as_array().filter(|a| !a.is_empty()).ok_or_else(|| anyhow::anyhow!("no badges"))?;
     let id = |s: &Value| s.get("set_id").and_then(Value::as_str).map(str::to_string);
-    let path = crate::config::config_dir().join("twitch-badges.json");
-    let mut seen: Seen = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    const KEPT: &str = "twitch-badges.json";
+    let mut seen: Seen = crate::store::read(KEPT).and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default();
     let known: HashSet<String> = seen.keys().cloned().collect();
     remember(&mut seen, sets.iter().filter_map(id), Local::now());
     if seen.len() != known.len() {
-        std::fs::write(&path, serde_json::to_vec(&seen)?)?;
+        crate::store::write(KEPT, &serde_json::to_string(&seen)?);
     }
     Ok(sets
         .iter()

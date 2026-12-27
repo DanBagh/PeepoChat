@@ -480,7 +480,7 @@ impl Render for ModPanel {
             let label = format!("Moderate on {}", self.channel.platform.label());
             head = head.child(
                 icon_button("mod-site", "external-link", 15.).tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(label.clone().into()), cx)).on_click(move |_, _, _| {
-                    let _ = open::that(moderation::dashboard(&info));
+                    crate::rt::open_url(&moderation::dashboard(&info));
                 }),
             );
         }
