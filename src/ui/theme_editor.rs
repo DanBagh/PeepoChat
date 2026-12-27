@@ -401,12 +401,19 @@ fn preview(t: &Theme) -> impl IntoElement {
         .child(div().flex_1())
         .child(mentions);
 
+    // The button that hides the sidebar, where the app shows it.
+    let handle = |turn: f32| {
+        div().flex_none().size(px(20.)).flex().items_center().justify_center().child(
+            gpui_kit::svg().path("icons/chevrons-left.svg").size(px(13.)).text_color(c(k.text_dim)).with_transformation(gpui_kit::Transformation::rotate(gpui_kit::radians(turn * std::f32::consts::PI))),
+        )
+    };
     let header = div()
         .flex()
         .items_center()
         .gap_2()
         .h(px(l.header_height.min(44.)))
         .px_3()
+        .when(edge == config::SidebarSide::Top, |d| d.pl_1p5().child(handle(0.5)))
         .border_b_2()
         .border_color(c(k.accent))
         .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(k.text)).child("peepo"))
@@ -479,7 +486,8 @@ fn preview(t: &Theme) -> impl IntoElement {
         .px_1p5()
         .pb_1p5()
         .pt_1()
-        .when(!across, |d| d.child(div().size(px(20.)).flex().items_center().justify_center().child(icon("chevrons-left", 13., k.text_dim))))
+        .when(edge == config::SidebarSide::Left, |d| d.child(handle(0.)))
+        .when(edge == config::SidebarSide::Bottom, |d| d.child(handle(-0.5)))
         .child(
             div()
                 .flex_1()
@@ -494,7 +502,8 @@ fn preview(t: &Theme) -> impl IntoElement {
                 .child(div().flex_1().truncate().text_size(px(12.)).text_color(c(k.faint)).child("Send message as you…"))
                 .child(icon("face-slightly-smiling", 15., k.muted)),
         )
-        .child(div().p(px(7.)).child(icon("send", 15., k.muted)));
+        .child(div().p(px(7.)).child(icon("send", 15., k.muted)))
+        .when(edge == config::SidebarSide::Right, |d| d.child(handle(1.)));
 
     div()
         .flex_1()
