@@ -16,6 +16,11 @@ fn drags() -> &'static parking_lot::Mutex<std::collections::HashMap<String, f32>
 /// Scrollbar laid over the right edge of a list. Hidden when everything fits.
 /// Click the track to jump, drag the thumb to scroll.
 pub fn list_scrollbar(id: impl Into<String>, state: &ListState) -> impl IntoElement {
+    marked_scrollbar(id, state, Vec::new())
+}
+
+/// A scrollbar with marks on its track, each at a fraction of the way down.
+pub fn marked_scrollbar(id: impl Into<String>, state: &ListState, marks: Vec<f32>) -> impl IntoElement {
     let state = state.clone();
     let id: String = id.into();
     canvas(
@@ -29,6 +34,10 @@ pub fn list_scrollbar(id: impl Into<String>, state: &ListState) -> impl IntoElem
             let offset = (-state.scroll_px_offset_for_scrollbar().y).max(px(0.)).min(max);
             let track = bounds.size.height;
             let thumb_h = (track * (vh / (vh + max))).max(px(28.)).min(track);
+            for at in &marks {
+                let mark = Bounds::new(point(bounds.right() - px(8.), bounds.top() + (track - px(3.)) * *at), size(px(8.), px(3.)));
+                window.paint_quad(fill(mark, c(pal().mention_bar)));
+            }
             let travel = (track - thumb_h).max(px(1.));
             let thumb_top = bounds.top() + travel * (offset / max);
             let dragging = drags().lock().contains_key(&id);
