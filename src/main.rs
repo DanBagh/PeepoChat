@@ -45,6 +45,7 @@ fn main() {
         gpui_kit::init(cx);
         Theme::change(ThemeMode::Dark, None, cx);
         ui::theme::init();
+        ui::select::init(cx);
         clock::detect();
         ui::theme::sync_kit(cx);
         images::init(cx.svg_renderer());

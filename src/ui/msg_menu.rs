@@ -35,7 +35,8 @@ pub fn is_open() -> bool {
 /// Open the menu for `msg` at `at` in `window`, in a pop-up that can reach past the window.
 pub fn open(msg: Arc<ChatMessage>, at: Point<Pixels>, room: WeakEntity<Room>, window: &mut Window, cx: &mut App) {
     let close: Rc<dyn Fn(&mut App)> = Rc::new(crate::ui::popup::close_all);
-    crate::ui::popup::open(window, at, cx, move |place, window, cx| render(msg.clone(), place.anchor, window.viewport_size().width, room.clone(), close.clone(), cx));
+    let selected = crate::ui::select::text();
+    crate::ui::popup::open(window, at, cx, move |place, window, cx| render(msg.clone(), selected.clone(), place.anchor, window.viewport_size().width, room.clone(), close.clone(), cx));
 }
 
 fn open_sub(msg: &ChatMessage) -> Option<String> {
@@ -233,7 +234,7 @@ fn edit_rows(e: &Emote, ei: usize, msg: &ChatMessage, room: &WeakEntity<Room>, c
 }
 
 /// The menu for `msg`, anchored at `at` (window coordinates).
-pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, viewport_w: Pixels, room: WeakEntity<Room>, close: Rc<dyn Fn(&mut App)>, cx: &App) -> AnyElement {
+pub fn render(msg: Arc<ChatMessage>, selected: Option<String>, at: Point<Pixels>, viewport_w: Pixels, room: WeakEntity<Room>, close: Rc<dyn Fn(&mut App)>, cx: &App) -> AnyElement {
     let p = pal();
     let l = lay();
     let sep = || div().my_1().h(px(1.)).bg(c(p.border_soft));
@@ -303,6 +304,9 @@ pub fn render(msg: Arc<ChatMessage>, at: Point<Pixels>, viewport_w: Pixels, room
         body = body.child(div().my_1().h(px(1.)).bg(c(p.border_soft)));
     }
 
+    if let Some(text) = selected {
+        body = body.child(item("mm-copy-selected", "text-cursor", "Copy selection".into(), false, Box::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))));
+    }
     let plain_text = msg.plain_text.clone();
     body = body.child(item("mm-copy", "copy", "Copy message".into(), false, Box::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(plain_text.to_string())))));
     let full = format!(
