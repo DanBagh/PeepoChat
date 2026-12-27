@@ -54,11 +54,26 @@ pub fn user_emotes() -> &'static RwLock<HashMap<String, Result<EmoteGroups, Stri
     USER_EMOTES.get_or_init(Default::default)
 }
 
-/// Load the active Twitch account's own emotes once, for the picker.
+/// One of a Twitch account's own emotes, by name.
+pub fn user_emote(user_id: &str, name: &str) -> Option<Arc<Emote>> {
+    let all = user_emotes().read();
+    let groups = all.get(user_id)?.as_ref().ok()?;
+    groups.iter().flat_map(|(_, list)| list).find(|e| e.name == name).cloned()
+}
+
+/// Load the active Twitch account's own emotes, for your messages, completion and the picker. Does nothing once they're loaded; a failed load is tried again.
 pub async fn load_user_emotes() {
+    static LOADING: parking_lot::Mutex<Vec<String>> = parking_lot::Mutex::new(Vec::new());
     let Some(account) = crate::config::account(Platform::Twitch) else { return };
-    if user_emotes().read().contains_key(&account.user_id) {
+    if matches!(user_emotes().read().get(&account.user_id), Some(Ok(_))) {
         return;
+    }
+    {
+        let mut loading = LOADING.lock();
+        if loading.contains(&account.user_id) {
+            return;
+        }
+        loading.push(account.user_id.clone());
     }
     let id = account.user_id.clone();
     let account = crate::auth::ensure_fresh(account).await;
@@ -66,6 +81,7 @@ pub async fn load_user_emotes() {
     if let Err(err) = &res {
         log::warn!("twitch user emotes: {err}");
     }
+    LOADING.lock().retain(|l| *l != id);
     user_emotes().write().insert(id, res);
     crate::rt::request_redraw();
 }
@@ -226,10 +242,8 @@ pub fn typed_emote(channels: &[Arc<ChannelState>], word: &str) -> Option<Arc<Emo
                 return Some(e);
             }
             if platform == Platform::Twitch {
-                if let Some(Ok(groups)) = user_emotes().read().get(&account.user_id) {
-                    if let Some(e) = groups.iter().flat_map(|(_, l)| l.iter()).find(|e| e.name == word) {
-                        return Some(e.clone());
-                    }
+                if let Some(e) = user_emote(&account.user_id, word) {
+                    return Some(e);
                 }
             }
         } else if let Some(e) = lookup(ch, platform, "", word) {

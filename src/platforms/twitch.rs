@@ -243,6 +243,7 @@ async fn session(
     let mut account: Option<Account> = if *force_anonymous { None } else { crate::config::account(Platform::Twitch) };
     if let Some(acct) = account.take() {
         account = Some(crate::auth::ensure_fresh(acct).await);
+        crate::rt::spawn(crate::emotes::load_user_emotes());
     }
 
     let (ws, _) = tokio_tungstenite::connect_async(IRC_URL).await?;
@@ -480,6 +481,20 @@ fn my_role(msg: &IrcMessage) -> super::users::Role {
     if role == Role::Viewer && msg.tag("mod") == Some("1") { Role::Moderator } else { role }
 }
 
+/// Where our own Twitch emotes are in a message we sent. Others get this from Twitch, but our copy is built here.
+fn own_emotes(user_id: &str, text: &str) -> Vec<NativeEmote> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for word in text.split(char::is_whitespace) {
+        let end = start + word.chars().count();
+        if let Some(emote) = crate::emotes::user_emote(user_id, word) {
+            out.push(NativeEmote { start, end, emote });
+        }
+        start = end + 1;
+    }
+    out
+}
+
 /// Twitch does not echo our own PRIVMSGs; build the message locally.
 fn echo_message(
     channel: &ChannelState,
@@ -497,7 +512,7 @@ fn echo_message(
         me.color.as_deref(),
         me.badges.as_deref(),
     );
-    let tok = tokenize(&p.text, &[], channel, Platform::Twitch, &acct.user_id, my_logins);
+    let tok = tokenize(&p.text, &own_emotes(&acct.user_id, &p.text), channel, Platform::Twitch, &acct.user_id, my_logins);
     ChatMessage {
         id,
         channel: channel.key.clone(),
@@ -1030,6 +1045,16 @@ pub async fn refresh_live(info: &ChannelInfo) -> anyhow::Result<Option<LiveInfo>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_our_own_emotes() {
+        let kappa = crate::emotes::twitch::native_emote("25", "Kappa");
+        crate::emotes::user_emotes().write().insert("own-test".into(), Ok(vec![("Twitch global".into(), vec![kappa])]));
+        let at = |text: &str| own_emotes("own-test", text).iter().map(|n| (n.start, n.end)).collect::<Vec<_>>();
+        assert_eq!(at("Kappa"), [(0, 5)]);
+        assert_eq!(at("ünï  Kappa kappa Kappa"), [(5, 10), (17, 22)]);
+        assert!(own_emotes("someone-else", "Kappa").is_empty());
+    }
 
     #[test]
     fn says_why_a_message_was_dropped() {
