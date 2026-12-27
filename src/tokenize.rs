@@ -103,6 +103,37 @@ pub fn tokenize(
     Tokenized { segments, mentions_me }
 }
 
+/// Turn words that `find` now knows into emotes, for messages read before the emotes had loaded. `None` when nothing changes.
+pub fn fill_emotes(segments: &[Segment], find: impl Fn(&str) -> Option<Arc<Emote>>) -> Option<Vec<Segment>> {
+    let mut out = Vec::with_capacity(segments.len());
+    let mut changed = false;
+    for seg in segments {
+        let Segment::Text(text) = seg else {
+            out.push(seg.clone());
+            continue;
+        };
+        let mut buf = String::new();
+        for word in text.split_whitespace() {
+            if let Some(emote) = find(word) {
+                changed = true;
+                if !buf.is_empty() {
+                    out.push(Segment::Text(std::mem::take(&mut buf).into()));
+                }
+                push_emote(&mut out, emote);
+                continue;
+            }
+            if !buf.is_empty() {
+                buf.push(' ');
+            }
+            buf.push_str(word);
+        }
+        if !buf.is_empty() {
+            out.push(Segment::Text(buf.into()));
+        }
+    }
+    changed.then_some(out)
+}
+
 /// Zero-width emotes attach to the previous emote segment (Chatterino style).
 fn push_emote(segments: &mut Vec<Segment>, emote: Arc<Emote>) {
     if emote.zero_width {
@@ -146,6 +177,33 @@ fn as_link(word: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fills_in_emotes_that_loaded_late() {
+        let emote = |name: &str, zero_width| {
+            let mut e = (*crate::emotes::twitch::native_emote("25", name)).clone();
+            e.zero_width = zero_width;
+            Arc::new(e)
+        };
+        let find = |w: &str| match w {
+            "Degloved" => Some(emote(w, false)),
+            "RainTime" => Some(emote(w, true)),
+            _ => None,
+        };
+        let shape = |segs: Vec<Segment>| {
+            segs.iter()
+                .map(|s| match s {
+                    Segment::Text(t) => t.to_string(),
+                    Segment::Emote { base, overlays } => format!("<{}+{}>", base.as_ref().map(|e| e.name.to_string()).unwrap_or_default(), overlays.len()),
+                    Segment::Mention(m) => m.to_string(),
+                    _ => "?".into(),
+                })
+                .collect::<Vec<_>>()
+        };
+        let segs = [Segment::Text("oh no Degloved RainTime what is".into()), Segment::Mention("@dan".into()), Segment::Text("Degloved".into())];
+        assert_eq!(shape(fill_emotes(&segs, find).unwrap()), ["oh no", "<Degloved+1>", "what is", "@dan", "<Degloved+0>"]);
+        assert!(fill_emotes(&[Segment::Text("just words".into())], find).is_none());
+    }
 
     #[test]
     fn links() {

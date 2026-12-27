@@ -413,6 +413,24 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
+    /// The same message with other segments.
+    pub fn with_segments(&self, segments: Vec<Segment>) -> Self {
+        Self {
+            id: self.id.clone(),
+            channel: self.channel.clone(),
+            received_at: self.received_at,
+            author: self.author.clone(),
+            segments,
+            kind: self.kind.clone(),
+            reply: self.reply.clone(),
+            system_text: self.system_text.clone(),
+            mentions_me: self.mentions_me,
+            plain_text: self.plain_text.clone(),
+            deleted: AtomicBool::new(self.is_deleted()),
+            historical: self.historical,
+        }
+    }
+
     pub fn system(channel: ChannelKey, text: impl Into<SharedString>) -> Self {
         let text: SharedString = text.into();
         Self {
@@ -451,6 +469,8 @@ pub enum ChatEvent {
     ClearChat { channel: ChannelKey },
     /// Channel info (live status, title, avatar...) changed.
     ChannelUpdated(ChannelInfo),
+    /// Emotes finished loading: messages shown before that still have them as words.
+    EmotesLoaded { channel: ChannelKey },
 }
 
 /// Messages the UI asks a connection to send.

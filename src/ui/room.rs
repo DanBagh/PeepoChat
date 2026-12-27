@@ -459,6 +459,7 @@ impl Room {
                     self.push(Arc::new(ChatMessage::system(channel, "Chat was cleared by a moderator")));
                 }
                 ChatEvent::ChannelUpdated(info) => self.apply_channel_update(info, cx),
+                ChatEvent::EmotesLoaded { channel } => self.fill_emotes(&channel),
             }
         }
         // One per batch, and a few seconds apart, so a burst of mentions doesn't bury the screen.
@@ -516,11 +517,39 @@ impl Room {
         }
     }
 
-    /// Merge loaded history into the timeline, skipping messages already shown.
-    fn insert_history(&mut self, history: Vec<Arc<ChatMessage>>, cx: &mut Context<Self>) {
+    /// Put emotes into messages that were shown before the channel's emotes had loaded.
+    fn fill_emotes(&mut self, key: &ChannelKey) {
+        let Some(channel) = self.channel(key).cloned() else { return };
+        for (ix, msg) in self.messages.iter_mut().enumerate() {
+            if &msg.channel != key {
+                continue;
+            }
+            let Some(author) = &msg.author else { continue };
+            if let Some(segments) = crate::tokenize::fill_emotes(&msg.segments, |w| crate::emotes::lookup(&channel, author.platform, &author.id, w)) {
+                *msg = Arc::new(msg.with_segments(segments));
+                self.list.remeasure_items(ix..ix + 1);
+            }
+        }
+    }
+
+    /// Merge loaded history into the timeline. Messages already shown are swapped for the history's copy, which was read with the channel's badges and emotes loaded.
+    fn insert_history(&mut self, mut history: Vec<Arc<ChatMessage>>, cx: &mut Context<Self>) {
+        let shown: HashMap<String, usize> = self.messages.iter().enumerate().filter(|(_, m)| !m.id.is_empty() && !m.historical).map(|(ix, m)| (m.id.clone(), ix)).collect();
+        for m in &mut history {
+            let Some(&ix) = shown.get(&m.id) else { continue };
+            if let Some(copy) = Arc::get_mut(m) {
+                copy.historical = false;
+                if self.messages[ix].is_deleted() {
+                    copy.mark_deleted();
+                }
+                self.messages[ix] = m.clone();
+                self.list.remeasure_items(ix..ix + 1);
+            }
+        }
         let seen: std::collections::HashSet<&str> = self.messages.iter().filter(|m| !m.id.is_empty()).map(|m| m.id.as_str()).collect();
         let fresh: Vec<Arc<ChatMessage>> = history.into_iter().filter(|m| (m.id.is_empty() || !seen.contains(m.id.as_str())) && !crate::highlights::dropped(m)).collect();
         if fresh.is_empty() {
+            cx.notify();
             return;
         }
         let mut all: Vec<Arc<ChatMessage>> = fresh.into_iter().chain(self.messages.drain(..)).collect();

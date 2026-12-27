@@ -242,6 +242,19 @@ pub fn typed_emote(channels: &[Arc<ChannelState>], word: &str) -> Option<Arc<Emo
     None
 }
 
+type EventSender = futures::channel::mpsc::UnboundedSender<ChatEvent>;
+/// Whether the global emotes have loaded, and the channels to tell when they have.
+static WAITING: parking_lot::Mutex<(bool, Vec<(crate::model::ChannelKey, EventSender)>)> = parking_lot::Mutex::new((false, Vec::new()));
+
+/// Have the room look again at messages that came in before their emotes: now, and once more if the global ones are still loading.
+fn announce_loaded(channel: &ChannelState, tx: &EventSender) {
+    let _ = tx.unbounded_send(ChatEvent::EmotesLoaded { channel: channel.key.clone() });
+    let mut waiting = WAITING.lock();
+    if !waiting.0 {
+        waiting.1.push((channel.key.clone(), tx.clone()));
+    }
+}
+
 /// Load global emotes/badges from every provider. Safe to call once at start.
 pub async fn load_globals() {
     let (a, b, c, d, e) = futures::join!(
@@ -256,6 +269,12 @@ pub async fn load_globals() {
             log::warn!("failed to load global {name}: {err:#}");
         }
     }
+    let mut waiting = WAITING.lock();
+    waiting.0 = true;
+    for (channel, tx) in waiting.1.drain(..) {
+        let _ = tx.unbounded_send(ChatEvent::EmotesLoaded { channel });
+    }
+    drop(waiting);
     crate::rt::request_redraw();
 }
 
@@ -265,6 +284,7 @@ pub async fn load_channel(channel: Arc<ChannelState>, tx: futures::channel::mpsc
     let platform = channel.key.platform;
     // 7TV/BTTV/FFZ don't know TikTok channels; global emotes still apply.
     if platform == Platform::TikTok {
+        announce_loaded(&channel, &tx);
         return;
     }
     let seventv_fut = seventv::load_channel(channel.clone());
@@ -290,6 +310,7 @@ pub async fn load_channel(channel: Arc<ChannelState>, tx: futures::channel::mpsc
             log::warn!("failed to load {name} for {:?}: {err:#}", channel.key);
         }
     }
+    announce_loaded(&channel, &tx);
     // The EventAPI carries both live emote changes and cosmetics (paints,
     // badges); either setting needs it.
     let s = crate::config::config().read().settings.clone();
