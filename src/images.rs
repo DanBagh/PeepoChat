@@ -326,6 +326,22 @@ pub fn remote_image(url: impl Into<String>, width: f32, height: f32, radius: f32
     )
 }
 
+/// An image that is only fetched once it's scrolled into view.
+pub fn lazy_image(url: impl Into<String>, width: f32, height: f32) -> impl IntoElement {
+    let url: String = url.into();
+    div().w(px(width)).h(px(height)).flex_none().child(
+        canvas(
+            |_, _, _| (),
+            move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
+                if window.content_mask().bounds.intersects(&bounds) {
+                    paint(&url, bounds, 0., window);
+                }
+            },
+        )
+        .size_full(),
+    )
+}
+
 pub fn paint(url: &str, bounds: Bounds<Pixels>, radius: f32, window: &mut Window) {
     let Some(img) = get(url) else {
         waiting_views().lock().insert(window.current_view());

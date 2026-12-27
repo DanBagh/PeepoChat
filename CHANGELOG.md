@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Emotes that contain what you're typing show in a strip above the message box, without needing a `:`. Left and right move through it, Enter picks, and Tab shows which one it put in.
+
 ### Fixed
 
 - Messages that arrive while a channel is still loading get their emotes and badges once those are ready.

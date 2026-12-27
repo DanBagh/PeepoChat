@@ -215,8 +215,26 @@ pub fn best_first<T>(items: Vec<(String, T)>, typed: &str, from_start: bool) -> 
     hits.into_iter().map(|h| h.2).collect()
 }
 
+/// `best_first`, then everything else with the typed text anywhere in its name, whatever the case, to browse through.
+pub fn best_and_rest<T>(items: Vec<(String, T)>, typed: &str, from_start: bool) -> (Vec<T>, Vec<T>) {
+    let numbered = || items.iter().enumerate().map(|(i, (name, _))| (name.clone(), i)).collect::<Vec<_>>();
+    let best = best_first(numbered(), typed, from_start);
+    let rest = best_first(numbered(), &typed.to_lowercase(), false);
+    let mut items: Vec<Option<T>> = items.into_iter().map(|(_, item)| Some(item)).collect();
+    let mut take = |ixs: Vec<usize>| ixs.into_iter().filter_map(|i| items[i].take()).collect::<Vec<T>>();
+    (take(best), take(rest))
+}
+
 #[cfg(test)]
 mod completion_tests {
+    #[test]
+    fn other_matches_follow_the_best() {
+        let names = ["KappaPride", "MiniKap", "Kappa", "kapow", "LUL"].map(|n| (n.to_string(), n)).to_vec();
+        let (best, rest) = super::best_and_rest(names, "Kap", true);
+        assert_eq!(best, ["Kappa", "KappaPride"]);
+        assert_eq!(rest, ["kapow", "MiniKap"]);
+    }
+
     fn order(typed: &str, from_start: bool, names: &[&'static str]) -> Vec<&'static str> {
         super::best_first(names.iter().map(|n| (n.to_string(), *n)).collect(), typed, from_start)
     }
