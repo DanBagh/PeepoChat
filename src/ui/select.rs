@@ -318,6 +318,8 @@ impl SelectRow {
         pieces.push(Piece { text, shape: Shape::Whole(bounds), button: false });
         div()
             .relative()
+            // A long link gives way instead of running off the edge.
+            .max_w_full()
             .when(marked, |d| d.bg(mark()))
             .child(canvas(move |b, _, _| seen.set(b), |_, _, _, _| {}).absolute().inset_0())
             .child(el)

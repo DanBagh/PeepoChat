@@ -293,6 +293,20 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
     if has_body {
         col = col.child(row);
     }
+    if let Some(t) = crate::translate::of(msg) {
+        use crate::translate::Translation;
+        let text: SharedString = match t {
+            Translation::Working => "…".into(),
+            Translation::Done(text) => text.into(),
+            Translation::Same => "Already in your language".into(),
+            Translation::Failed => "Couldn't translate".into(),
+        };
+        col = col.child(
+            div().flex().items_start().gap_1p5().text_size(px(fs * 0.92)).text_color(c(pal().text_dim)).child(div().flex_none().pt(px(fs * 0.3)).child(icon("languages", fs * 0.9, pal().faint))).child(
+                div().flex().flex_wrap().flex_1().min_w_0().gap_x(px(l.inline_gap)).children(text.split(' ').filter(|w| !w.is_empty()).map(|w| words(&SharedString::from(w.to_string())))),
+            ),
+        );
+    }
     // A message AutoMod held: Allow / Deny until someone decides.
     if let Some(held) = msg.id.strip_prefix("automod:") {
         use crate::platforms::eventsub::{AutomodStatus, automod_action, automod_status};

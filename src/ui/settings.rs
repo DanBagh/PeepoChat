@@ -720,6 +720,15 @@ impl SettingsPanel {
             .child(Self::toggle("Animated emotes", "", s.animate_emotes, |s, v| s.animate_emotes = v, cx))
             .child(Self::toggle("Link previews", "Contacts the linked site", s.link_previews, |s, v| s.link_previews = v, cx))
             .child(Self::toggle("Inline audio player", "For .mp3, .ogg and .wav links", s.inline_audio, |s, v| s.inline_audio = v, cx))
+            .child(Self::choice(
+                "translate",
+                "Translate into",
+                "Right-click a message to translate it",
+                crate::translate::LANGUAGES.to_vec(),
+                crate::translate::LANGUAGES.iter().map(|l| l.0).find(|l| *l == s.translate_to).unwrap_or("en"),
+                |s, v| s.translate_to = v.into(),
+                cx,
+            ))
             .child(Self::toggle("Streamer mode", "Hides link previews, stream images and notifications", s.streamer_mode, |s, v| s.streamer_mode = v, cx))
             .child(Self::toggle("Anonymous mode", "Keeps you out of the viewer list on Twitch", s.anonymous_mode, |s, v| s.anonymous_mode = v, cx))
             .child(Self::toggle("Streamer mode while OBS runs", "", s.streamer_mode_obs, |s, v| s.streamer_mode_obs = v, cx))

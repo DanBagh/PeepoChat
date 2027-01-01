@@ -149,6 +149,8 @@ pub struct Settings {
     pub anonymous_mode: bool,
     /// New messages push the chat up smoothly.
     pub smooth_chat: bool,
+    /// Language messages are translated into.
+    pub translate_to: String,
     /// Show polls, predictions and pinned messages above the chat.
     pub chat_banners: bool,
     /// A 7TV token is kept, for editing emote sets.
@@ -280,6 +282,7 @@ impl Default for Settings {
             streamer_mode: false,
             anonymous_mode: false,
             smooth_chat: true,
+            translate_to: "en".into(),
             chat_banners: true,
             seventv_connected: false,
             seventv_token: String::new(),

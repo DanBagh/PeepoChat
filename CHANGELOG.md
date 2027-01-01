@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Highlights for badges, emotes, and events like raids, gifts and first messages. Each can have its own sound, leave out some chats, and several that match one message add up.
 - Your own commands, in Settings > Commands. They can fill in words you type and things like the stream's title, run built-in commands, and show when right-clicking a message.
 - Polls, predictions and pinned messages show above the chat on Twitch and Kick. Click one to see more.
+- Click the viewer count to see who's in the chat. On Twitch the list comes from tackling.cc.
+- Translate a message with Microsoft from its right-click menu, into the language you pick in Settings.
 - Splits can be stacked: drag a chat to the top or bottom of another, or use the new button in the title bar.
 
 ### Changed
