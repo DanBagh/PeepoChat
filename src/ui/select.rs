@@ -6,8 +6,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, App, Bounds, ClipboardItem, DispatchPhase, HighlightStyle, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString, Styled,
-    StyledText, TextLayout, WindowId, HitboxBehavior, canvas, div, prelude::*,
+    AnyElement, App, Bounds, ClipboardItem, DispatchPhase, Hsla, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, SharedString, Styled,
+    StyledText, TextLayout, WindowId, HitboxBehavior, canvas, div,
 };
 
 use crate::model::ChatMessage;
@@ -218,6 +218,48 @@ impl Piece {
     }
 }
 
+impl Piece {
+    /// Where part of it is: one box for each line it's on.
+    fn parts(&self, range: std::ops::Range<usize>) -> Vec<Bounds<Pixels>> {
+        let b = self.bounds();
+        let Shape::Word(l) = &self.shape else { return vec![b] };
+        let (Some(from), Some(to)) = (l.position_for_index(range.start), l.position_for_index(range.end)) else { return vec![b] };
+        let height = l.line_height();
+        let line = |left: Pixels, right: Pixels, top: Pixels| Bounds::from_corners(gpui_kit::point(left, top), gpui_kit::point(right, top + height));
+        if to.y <= from.y {
+            return vec![line(from.x, to.x, from.y)];
+        }
+        let mut out = vec![line(from.x, b.right(), from.y)];
+        let mut y = from.y + height;
+        while y + height / 2. < to.y {
+            out.push(line(b.left(), b.right(), y));
+            y += height;
+        }
+        out.push(line(b.left(), to.x, to.y));
+        out
+    }
+}
+
+/// Join boxes that follow each other into one per line, each line reaching down to the next.
+fn lines_of(parts: Vec<Bounds<Pixels>>) -> Vec<Bounds<Pixels>> {
+    let mut lines: Vec<Bounds<Pixels>> = Vec::new();
+    for b in parts {
+        let y = b.center().y;
+        match lines.last_mut() {
+            Some(l) if y > l.top() && y < l.bottom() && b.left() >= l.left() => *l = l.union(&b),
+            _ => lines.push(b),
+        }
+    }
+    for i in 1..lines.len() {
+        let top = lines[i].top();
+        let above = &mut lines[i - 1];
+        if (top - above.bottom()).abs() < gpui_kit::px(16.) && top > above.top() {
+            above.size.height = top - above.top();
+        }
+    }
+    lines
+}
+
 /// One message's selectable pieces, collected as it is drawn.
 pub struct SelectRow {
     scope: String,
@@ -270,25 +312,35 @@ impl SelectRow {
         (start < end).then_some(start..end)
     }
 
-    /// Whether the selection goes on past piece `ix`.
-    fn goes_on(&self, ix: usize) -> bool {
-        self.span.is_some_and(|s| (s.from.0, s.from.1.0) <= (self.ix, ix) && (s.to.0, s.to.1.0) > (self.ix, ix))
-    }
-
-    /// Mark the gap after a piece too, so the selection has no holes.
-    fn bridge(&self, ix: usize) -> Option<AnyElement> {
-        self.goes_on(ix).then(|| div().absolute().top_0().bottom_0().left_full().w(gpui_kit::px(lay().inline_gap)).bg(mark()).into_any_element())
+    /// The mark behind what's selected, for under the row's text. Each line is one piece, so there are no seams between words.
+    pub fn marks(self: &Rc<Self>) -> Option<AnyElement> {
+        self.span?;
+        let this = self.clone();
+        let layer = canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let parts = {
+                    let pieces = this.pieces.borrow();
+                    pieces.iter().enumerate().filter_map(|(ix, p)| Some(p.parts(this.selected(ix, p.text.len())?))).flatten().collect()
+                };
+                let scale = window.scale_factor();
+                let snap = |v: Pixels| gpui_kit::px((f32::from(v) * scale).round() / scale);
+                for b in lines_of(parts) {
+                    let b = Bounds::from_corners(b.origin.map(snap), b.bottom_right().map(snap));
+                    window.paint_quad(gpui_kit::fill(b, mark()));
+                }
+            },
+        );
+        Some(layer.absolute().size_0().into_any_element())
     }
 
     /// Draw a word.
     pub fn word(&self, word: &str) -> AnyElement {
         let text = SharedString::from(word.to_string());
         let mut pieces = self.pieces.borrow_mut();
-        let bridge = self.bridge(pieces.len());
-        let marked = self.selected(pieces.len(), text.len());
-        let el = StyledText::new(text.clone()).with_highlights(marked.map(|r| (r, HighlightStyle { background_color: Some(mark()), ..Default::default() })));
+        let el = StyledText::new(text.clone());
         pieces.push(Piece { text, shape: Shape::Word(el.layout().clone()), button: false });
-        div().relative().child(el).children(bridge).into_any_element()
+        div().relative().child(el).into_any_element()
     }
 
     /// Like [`Self::whole`], for something that may be clicked many times in a row.
@@ -311,8 +363,6 @@ impl SelectRow {
     pub fn whole(&self, text: impl Into<SharedString>, el: AnyElement) -> AnyElement {
         let text = text.into();
         let mut pieces = self.pieces.borrow_mut();
-        let bridge = self.bridge(pieces.len());
-        let marked = self.selected(pieces.len(), text.len()).is_some();
         let bounds = Rc::new(Cell::new(Bounds::default()));
         let seen = bounds.clone();
         pieces.push(Piece { text, shape: Shape::Whole(bounds), button: false });
@@ -320,10 +370,8 @@ impl SelectRow {
             .relative()
             // A long link gives way instead of running off the edge.
             .max_w_full()
-            .when(marked, |d| d.bg(mark()))
             .child(canvas(move |b, _, _| seen.set(b), |_, _, _, _| {}).absolute().inset_0())
             .child(el)
-            .children(bridge)
             .into_any_element()
     }
 
@@ -426,6 +474,14 @@ impl SelectRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks_each_line_once() {
+        let b = |x: f32, y: f32, w: f32, h: f32| Bounds { origin: gpui_kit::point(gpui_kit::px(x), gpui_kit::px(y)), size: gpui_kit::size(gpui_kit::px(w), gpui_kit::px(h)) };
+        // Two words and a taller emote, then a word on the next line, a pixel lower.
+        let lines = lines_of(vec![b(50., 10., 20., 18.), b(74., 10., 30., 18.), b(108., 5., 28., 28.), b(0., 34., 40., 18.)]);
+        assert_eq!(lines, vec![b(50., 5., 86., 29.), b(0., 34., 40., 18.)]);
+    }
 
     #[test]
     fn copies_parts_of_words() {

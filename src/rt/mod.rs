@@ -162,6 +162,13 @@ where
     spawn(fut).await?
 }
 
+/// Whether the computer slept between two looks at the clock, `waited` apart as far as the app knows.
+pub fn slept(since: SystemTime, now: SystemTime, waited: Duration) -> bool {
+    // Browsers run the timers of a tab in the background only once a minute.
+    let late = Duration::from_secs(if cfg!(target_family = "wasm") { 240 } else { 45 });
+    now.duration_since(since).is_ok_and(|gone| gone > waited + late)
+}
+
 /// Shared HTTP client (connection pooling, gzip, sane timeouts on desktop;
 /// the browser decides those itself).
 pub fn http() -> &'static reqwest::Client {
@@ -267,4 +274,18 @@ pub async fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> anyhow::Resu
         anyhow::bail!("GET {url} -> {status}");
     }
     Ok(resp.json::<T>().await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notices_sleep() {
+        let (t, s) = (UNIX_EPOCH, Duration::from_secs);
+        assert!(!slept(t, t + s(6), s(5)));
+        assert!(slept(t, t + s(600), s(5)));
+        // The clock was set back.
+        assert!(!slept(t + s(600), t, s(5)));
+    }
 }

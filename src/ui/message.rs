@@ -369,6 +369,8 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                 }
             }
         })
+        // Over the row's own colour, under its text.
+        .children(ctx.select.as_ref().and_then(|s| s.marks()))
         .child(col);
 
     let about_me = msg.mentions_me && ctx.tint_mentions && !crate::highlights::is_quiet(msg);

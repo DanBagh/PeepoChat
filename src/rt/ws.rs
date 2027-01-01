@@ -16,16 +16,21 @@ pub use tungstenite::{Error, Message};
 #[cfg(not(target_family = "wasm"))]
 pub type WebSocket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+/// Give up after a while: on a network that just went away the attempt can hang for good.
+async fn in_time<T>(attempt: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+    crate::rt::timeout(std::time::Duration::from_secs(20), attempt).await.unwrap_or_else(|_| Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "connecting took too long").into()))
+}
+
 /// Open a socket to `url`.
 #[cfg(not(target_family = "wasm"))]
 pub async fn connect(url: &str) -> Result<WebSocket, Error> {
-    Ok(tokio_tungstenite::connect_async(url).await?.0)
+    Ok(in_time(tokio_tungstenite::connect_async(url)).await?.0)
 }
 
 /// Open a socket with a custom handshake (extra headers, cookies…).
 #[cfg(not(target_family = "wasm"))]
 pub async fn connect_request(request: tungstenite::handshake::client::Request) -> Result<WebSocket, Error> {
-    Ok(tokio_tungstenite::connect_async(request).await?.0)
+    Ok(in_time(tokio_tungstenite::connect_async(request)).await?.0)
 }
 
 #[cfg(target_family = "wasm")]
@@ -131,11 +136,8 @@ mod web {
         socket.set_onclose(Some(on_close.as_ref().unchecked_ref()));
 
         let ws = WebSocket { socket, incoming, _on_message: on_message, _on_error: on_error, _on_close: on_close, _on_open: on_open };
-        match opened.await {
-            Ok(Ok(())) => Ok(ws),
-            Ok(Err(err)) => Err(err),
-            Err(_) => Err(Error::ConnectionClosed),
-        }
+        super::in_time(async { opened.await.unwrap_or(Err(Error::ConnectionClosed)) }).await?;
+        Ok(ws)
     }
 
     /// Browsers can't send custom handshake headers: only the URL is used.

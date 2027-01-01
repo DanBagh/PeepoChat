@@ -85,6 +85,8 @@ pub enum PaneEvent {
     DropMentions(DropSide),
     /// Something needs permissions the sign-in on this platform doesn't have yet.
     SignInAgain(Platform),
+    /// Keep this split's chat, or stop keeping it.
+    Pin,
     Focus,
     /// The disabled message box was clicked: show the sign-in menu here.
     SignIn(gpui_kit::Point<gpui_kit::Pixels>),
@@ -98,6 +100,8 @@ impl EventEmitter<PaneEvent> for Pane {}
 
 pub struct Pane {
     pub room: Option<Entity<Room>>,
+    /// Picking another chat doesn't replace this one.
+    pub pinned: bool,
     /// Shows Mentions instead of a chat.
     pub mentions: Option<(Entity<MentionsPage>, Subscription)>,
     composer: Entity<InputState>,
@@ -307,6 +311,7 @@ impl Pane {
             mod_panel: None,
             mod_panel_sub: None,
             mentions: None,
+            pinned: false,
             chatters: None,
             emote_edit: None,
             glide: Default::default(),
@@ -334,6 +339,7 @@ impl Pane {
 
     pub fn set_room(&mut self, room: Option<Entity<Room>>, cx: &mut Context<Self>) {
         self.mentions = None;
+        self.pinned &= room.is_some();
         if self.room != room {
             self.leave_thread(cx);
         }
@@ -1480,6 +1486,15 @@ impl Pane {
                         .on_click(cx.listener(|this, ev: &gpui_kit::ClickEvent, window, cx| this.open_mod_panel("", ev.position(), window, cx))),
                 )
             })
+            .when(self.pinned || (self.closable && !compact), |d| {
+                let on = self.pinned;
+                d.child(
+                    icon_button("pin-pane", "pin", 14.)
+                        .when(on, |d| d.bg(c(p.accent_soft)))
+                        .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(if on { "Unpin this split".into() } else { "Pin: other chats open elsewhere".into() }), cx))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(PaneEvent::Pin))),
+                )
+            })
             .when(self.closable, |d| {
                 d.child(
                     icon_button("close-pane", "x", 14.)
@@ -1585,6 +1600,13 @@ impl Pane {
                         }
                         close(this, cx);
                     })));
+                if self.closable || self.pinned {
+                    let (name, label) = if self.pinned { ("pin-off", "Unpin split") } else { ("pin", "Pin split") };
+                    body = body.child(row("hm-pin".into(), name, label.into()).on_click(cx.listener(move |this, _, _, cx| {
+                        close(this, cx);
+                        cx.emit(PaneEvent::Pin);
+                    })));
+                }
                 if self.closable {
                     body = body.child(div().my_1().h(px(1.)).bg(c(p.border_soft))).child(row("hm-close".into(), "x", "Close split".into()).on_click(cx.listener(move |this, _, _, cx| {
                         close(this, cx);

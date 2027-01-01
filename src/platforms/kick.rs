@@ -27,7 +27,8 @@ use crate::tokenize::{NativeEmote, tokenize};
 const PUSHER_FALLBACK_KEY: &str = "34bf7a0ff419a2a775b9";
 const PUSHER_FALLBACK_CLUSTER: &str = "us2";
 /// Pusher's activity timeout is 120s; give it some slack.
-const READ_TIMEOUT: Duration = Duration::from_secs(150);
+const READ_TIMEOUT: Duration = Duration::from_secs(if cfg!(target_family = "wasm") { 300 } else { 75 });
+const PING_EVERY: Duration = Duration::from_secs(30);
 const EVENT_ACCENT: u32 = 0x53FC18FF;
 
 // ---------------------------------------------------------------------------
@@ -732,6 +733,8 @@ async fn session(
     let my_logins = my_logins(crate::model::Platform::Kick);
     let room = format!("chatrooms.{chatroom}.v2");
     let mut deadline = crate::rt::Instant::now() + READ_TIMEOUT;
+    // A quiet chat says nothing for minutes, so ask whether it's still there.
+    let mut pings = crate::rt::interval(PING_EVERY);
 
     loop {
         tokio::select! {
@@ -796,6 +799,7 @@ async fn session(
                     }
                 }
             }
+            _ = pings.tick() => sink.send(Message::Text(json!({"event": "pusher:ping", "data": {}}).to_string().into())).await?,
             out = rx.recv() => {
                 let Some(Outgoing::Say { text, reply_to, .. }) = out else { return Ok(SessionEnd::Stop) };
                 send(channel, tx, text, reply_to).await;
