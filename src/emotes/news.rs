@@ -142,14 +142,12 @@ fn remember<'a>(seen: &mut Seen, source: &str, ids: impl Iterator<Item = &'a str
 fn first_seen(source: &str, items: Vec<(String, Item)>) -> Vec<Item> {
     static FILE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
     let _one = FILE.lock();
-    let path = crate::config::config_dir().join("cosmetics-seen.json");
-    let mut seen: Seen = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    const KEPT: &str = "cosmetics-seen.json";
+    let mut seen: Seen = crate::store::read(KEPT).and_then(|b| serde_json::from_str(&b).ok()).unwrap_or_default();
     let before = seen.len();
     remember(&mut seen, source, items.iter().map(|(id, _)| id.as_str()), Local::now());
     if seen.len() != before {
-        if let Err(err) = serde_json::to_vec(&seen).map_err(std::io::Error::from).and_then(|d| std::fs::write(&path, d)) {
-            log::warn!("cosmetic news: {err}");
-        }
+        crate::store::write(KEPT, &serde_json::to_string(&seen).unwrap_or_default());
     }
     items.into_iter().filter_map(|(id, item)| Some(Item { at: (*seen.get(&format!("{source}:{id}"))?)?, ..item })).collect()
 }
@@ -196,7 +194,7 @@ fn parse_twitch_badges(v: &Value, about: &HashMap<String, String>) -> Vec<Item> 
 }
 
 async fn twitch_badges() -> anyhow::Result<Vec<Item>> {
-    let url = format!("{STREAM_DATABASE}/global-badges");
+    let url = crate::rt::kick_url(format!("{STREAM_DATABASE}/global-badges"));
     let (list, details) = futures::join!(
         crate::rt::get_json::<Value>(&url),
         // How each one is earned; nice to have.
@@ -214,7 +212,7 @@ async fn twitch_badges() -> anyhow::Result<Vec<Item>> {
 }
 
 async fn twitch_emotes() -> anyhow::Result<Vec<Item>> {
-    let v: Value = crate::rt::get_json(&format!("{STREAM_DATABASE}/global-emotes")).await?;
+    let v: Value = crate::rt::get_json(&crate::rt::kick_url(format!("{STREAM_DATABASE}/global-emotes"))).await?;
     let list = v.get("data").and_then(Value::as_array).into_iter().flatten();
     Ok(latest(
         list.filter_map(|e| {

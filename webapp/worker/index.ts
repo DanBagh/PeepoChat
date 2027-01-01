@@ -11,7 +11,7 @@ export default {
     const url = new URL(req.url);
     const path = url.pathname;
     if (path.startsWith("/api/auth/")) return auth(req, env, url);
-    if (path.startsWith("/api/kick/")) return kick(req, env, ctx, url);
+    if (path.startsWith("/api/kick/") || path.startsWith("/api/news/")) return kick(req, env, ctx, url);
     if (req.method !== "GET" && req.method !== "HEAD") return json({ error: "method_not_allowed" }, 405);
     switch (path) {
       case "/api/preview":

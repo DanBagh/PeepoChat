@@ -267,9 +267,10 @@ impl Workspace {
         });
 
         crate::rt::spawn(crate::emotes::load_globals());
+        #[cfg(not(target_family = "wasm"))]
         crate::rt::spawn(async {
-            tokio::time::sleep(Duration::from_secs(60)).await;
-            let _ = tokio::task::spawn_blocking(crate::cache::tidy).await;
+            crate::rt::sleep(Duration::from_secs(60)).await;
+            let _ = crate::rt::spawn_blocking(crate::cache::tidy).await;
         });
         crate::emotes::edit::start();
         crate::platforms::eventsub::restart();

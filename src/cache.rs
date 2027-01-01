@@ -1,6 +1,10 @@
 //! Files kept between runs, so emotes, badges and paints show right away instead of downloading again each time.
 //!
 //! Lists are shown from here first and then read again, as they change. Pictures aren't: a changed one gets another address.
+//!
+//! In the browser nothing is kept here: it keeps what it downloads itself, and `localStorage` is too small.
+
+#![cfg_attr(target_family = "wasm", allow(dead_code))]
 
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -22,6 +26,12 @@ pub enum From {
     Network,
 }
 
+#[cfg(target_family = "wasm")]
+fn dir() -> PathBuf {
+    PathBuf::new()
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn dir() -> PathBuf {
     // A config folder of its own (tests, a second copy) has its own cache too.
     match std::env::var("PEEPOCHAT_CONFIG_DIR") {
@@ -36,7 +46,7 @@ fn path(key: &str) -> PathBuf {
 }
 
 pub fn read(key: &str) -> Option<Vec<u8>> {
-    if cfg!(test) {
+    if cfg!(any(test, target_family = "wasm")) {
         return None;
     }
     let path = path(key);
@@ -52,7 +62,7 @@ pub fn read(key: &str) -> Option<Vec<u8>> {
 }
 
 pub fn write(key: &str, data: &[u8]) {
-    if cfg!(test) {
+    if cfg!(any(test, target_family = "wasm")) {
         return;
     }
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);

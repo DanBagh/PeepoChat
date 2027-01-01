@@ -1609,7 +1609,7 @@ impl SettingsPanel {
                     .id(("news", n))
                     .when_some(i.link.clone(), |d, link| {
                         d.cursor_pointer().hover(|s| s.bg(c(p.hover))).on_click(move |_, _, _| {
-                            let _ = open::that(&link);
+                            crate::rt::open_url(&link);
                         })
                     })
                     .flex()

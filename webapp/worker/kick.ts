@@ -12,6 +12,11 @@
 //   GET  /api/kick/emotes/<slug>                    the channel's emote sets
 //   POST /api/kick/realtime/connection              which chat server to use
 //   POST /api/kick/realtime/channels/<id>/chat/connection
+//
+// Cosmetic news needs the same for StreamDatabase, which sends no CORS headers either:
+//
+//   GET  /api/news/global-badges
+//   GET  /api/news/global-emotes
 
 import { BROWSER_UA, type Env, allowed, cached, json, tooMany } from "./util";
 
@@ -25,6 +30,7 @@ const ROUTES: { method: string; path: RegExp; upstream: (m: RegExpMatchArray) =>
   { method: "GET", path: /^\/api\/kick\/v2\/channels\/(\d{1,12})\/messages$/, upstream: (m) => `https://kick.com/api/v2/channels/${m[1]}/messages`, maxAge: 5 },
   { method: "GET", path: new RegExp(`^/api/kick/v2/channels/(${NAME})/users/(${NAME})$`), upstream: (m) => `https://kick.com/api/v2/channels/${m[1]}/users/${m[2]}`, maxAge: 60 },
   { method: "GET", path: new RegExp(`^/api/kick/emotes/(${NAME})$`), upstream: (m) => `https://kick.com/emotes/${m[1]}`, maxAge: 600 },
+  { method: "GET", path: /^\/api\/news\/(global-badges|global-emotes)$/, upstream: (m) => `https://api.streamdatabase.com/twitch/${m[1]}`, maxAge: 600 },
   { method: "POST", path: /^\/api\/kick\/realtime\/connection$/, upstream: () => "https://web.kick.com/api/v1/realtime/connection", maxAge: 0 },
   { method: "POST", path: /^\/api\/kick\/realtime\/channels\/(\d{1,12})\/chat\/connection$/, upstream: (m) => `https://web.kick.com/api/v1/realtime/channels/${m[1]}/chat/connection`, maxAge: 0 },
 ];

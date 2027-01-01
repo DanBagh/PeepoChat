@@ -125,7 +125,7 @@ fn next() -> Option<Vec<Who>> {
 async fn run() {
     let mut wait = 1;
     // Kept now and then, as nothing says when the app closes.
-    static LAST_SAVE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    static LAST_SAVE: Mutex<Option<crate::rt::Instant>> = Mutex::new(None);
     loop {
         crate::rt::sleep(Duration::from_secs(wait)).await;
         let Some(people) = next() else { return };
@@ -137,12 +137,12 @@ async fn run() {
                     let mut last = LAST_SAVE.lock();
                     let due = last.is_none_or(|t| t.elapsed() > Duration::from_secs(60));
                     if due {
-                        *last = Some(std::time::Instant::now());
+                        *last = Some(crate::rt::Instant::now());
                     }
                     due
                 };
                 if due {
-                    let _ = tokio::task::spawn_blocking(save).await;
+                    let _ = crate::rt::spawn_blocking(save).await;
                 }
             }
             Err(err) => {

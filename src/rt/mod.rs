@@ -117,7 +117,7 @@ pub fn media_stream_url(url: &str) -> String {
 
 /// Where to call a kick.com API from. kick.com is behind bot protection and
 /// web.kick.com sends no CORS headers, so the browser build goes through the
-/// site's Worker (`/api/kick/…`, webapp/worker/kick.ts).
+/// site's Worker (`/api/kick/…`, webapp/worker/kick.ts). So does StreamDatabase, for cosmetic news.
 pub fn kick_url(url: String) -> String {
     #[cfg(target_family = "wasm")]
     {
@@ -125,6 +125,7 @@ pub fn kick_url(url: String) -> String {
             ("https://kick.com/api/v2/", "/api/kick/v2/"),
             ("https://kick.com/emotes/", "/api/kick/emotes/"),
             ("https://web.kick.com/api/v1/realtime/", "/api/kick/realtime/"),
+            ("https://api.streamdatabase.com/twitch/", "/api/news/"),
         ] {
             if let Some(rest) = url.strip_prefix(from) {
                 return format!("{}{to}{rest}", site_origin());
