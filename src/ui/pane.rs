@@ -100,7 +100,7 @@ pub struct Pane {
     picker: Option<EmotePicker>,
     /// Right-clicked message and where.
     /// Right-click menu of the header: a channel's glyph (index) or the chat.
-    header_menu: Option<(Option<usize>, gpui_kit::Point<gpui_kit::Pixels>)>,
+    header_menu: Option<(HeaderMenu, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// Open moderator panel, and where its button is.
     mod_panel: Option<(Entity<ModPanel>, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// Open list of who's in the chat, and where.
@@ -152,11 +152,19 @@ struct EmotePicker {
 /// What a pane shows in a pop-up.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum PanePopup {
-    Header(Option<usize>, gpui_kit::Point<gpui_kit::Pixels>),
+    Header(HeaderMenu, gpui_kit::Point<gpui_kit::Pixels>),
     Picker,
     Moderate(gpui_kit::EntityId),
     Chatters(gpui_kit::EntityId),
     Emote(gpui_kit::EntityId),
+}
+
+/// What the header's menu shows: one channel's links, things to do with the chat, or its translation.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum HeaderMenu {
+    Channel(usize),
+    Chat,
+    Translation,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1285,7 +1293,7 @@ impl Pane {
                         gpui_kit::MouseButton::Right,
                         cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            this.header_menu = Some((Some(ci), ev.position));
+                            this.header_menu = Some((HeaderMenu::Channel(ci), ev.position));
                             cx.notify();
                         }),
                     )
@@ -1381,7 +1389,7 @@ impl Pane {
             .on_mouse_down(
                 gpui_kit::MouseButton::Right,
                 cx.listener(|this, ev: &gpui_kit::MouseDownEvent, _, cx| {
-                    this.header_menu = Some((None, ev.position));
+                    this.header_menu = Some((HeaderMenu::Chat, ev.position));
                     cx.notify();
                 }),
             )
@@ -1469,7 +1477,7 @@ impl Pane {
         };
         let mut body = div().flex().flex_col().p(px(4.)).min_w(px(210.));
         match target {
-            Some(ci) => {
+            HeaderMenu::Channel(ci) => {
                 let info = room.channels.get(ci)?.info();
                 let login = info.login.trim_start_matches('@').to_string();
                 let links: Vec<(&'static str, &'static str, String)> = match info.platform {
@@ -1506,7 +1514,8 @@ impl Pane {
                     close(this, cx);
                 })));
             }
-            None => {
+            HeaderMenu::Translation => body = body.child(self.render_translation_menu(room_entity, cx)),
+            HeaderMenu::Chat => {
                 let weak = room_entity.downgrade();
                 let weak2 = weak.clone();
                 body = body
@@ -1515,6 +1524,12 @@ impl Pane {
                         close(this, cx);
                         // Opened from the chat's window, not the menu's.
                         this.want_chatters = Some(at);
+                    })))
+                    .child(row("hm-translation".into(), "languages", "Translation".into()).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some((menu, _)) = &mut this.header_menu {
+                            *menu = HeaderMenu::Translation;
+                        }
+                        cx.notify();
                     })))
                     .child(row("hm-reconnect".into(), "refresh-cw", "Reconnect".into()).on_click(cx.listener(move |this, _, _, cx| {
                         let _ = weak.update(cx, |r, cx| r.reconnect(cx));
@@ -1549,6 +1564,49 @@ impl Pane {
             .text_color(c(p.text))
             .child(body);
         Some(anchored().position(at).snap_to_window_with_margin(px(8.)).child(panel).into_any_element())
+    }
+
+    /// Translating this whole chat: what others write, and what you write.
+    fn render_translation_menu(&self, room_entity: &Entity<Room>, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let p = pal();
+        let size = lay().ui_font_size - 0.5;
+        let current = room_entity.read(cx).translation.clone();
+        let change = |id: gpui_kit::Stateful<gpui_kit::Div>, to: config::ChatTranslation, cx: &mut Context<Self>| {
+            let room = room_entity.downgrade();
+            id.on_click(cx.listener(move |_, _, _, cx| {
+                let _ = room.update(cx, |r, cx| r.set_translation(to.clone(), cx));
+                cx.notify();
+            }))
+        };
+        let read = div()
+            .id("tr-read")
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(28.))
+            .px(px(8.))
+            .rounded(px(lay().radius - 3.))
+            .cursor_pointer()
+            .text_size(px(size))
+            .hover(|s| s.bg(c(p.hover)))
+            .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Sends every message here to Microsoft".into()), cx))
+            .child(icon("languages", 13., p.muted))
+            .child(div().flex_1().child("Translate messages"))
+            .child(crate::ui::add_channel::tick_box(current.read));
+        let langs = std::iter::once((None, "Off")).chain(crate::translate::LANGUAGES.iter().map(|(code, name)| (Some(code.to_string()), *name)));
+        let pills: Vec<AnyElement> = langs
+            .enumerate()
+            .map(|(i, (code, name))| {
+                let on = code == current.write;
+                change(widgets::pill(("tr-write", i), name, on), config::ChatTranslation { write: code, ..current.clone() }, cx).into_any_element()
+            })
+            .collect();
+        div()
+            .w(px(270.))
+            .child(change(read, config::ChatTranslation { read: !current.read, ..current.clone() }, cx))
+            .child(div().my_1().h(px(1.)).bg(c(p.border_soft)))
+            .child(div().px(px(8.)).pt(px(4.)).flex().items_center().gap_2().text_size(px(size)).child(icon("pencil", 13., p.muted)).child("Send mine in"))
+            .child(div().flex().flex_wrap().gap(px(5.)).p(px(8.)).children(pills))
     }
 
     /// Open (or focus) the search bar of this chat.
@@ -1975,6 +2033,34 @@ impl Pane {
                 .child(icon("chevrons-up-down", 11., p.muted))
         });
 
+        // What you write goes out in another language: always in sight, and a click away from turning off.
+        let write_in = room.translation.write.clone().map(|code| {
+            let name = crate::translate::name_of(&code).unwrap_or_default();
+            let short = code.split('-').next().unwrap_or_default().to_uppercase();
+            div()
+                .id("write-in")
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(4.))
+                .h(px(30.))
+                .px(px(7.))
+                .rounded(px(l.radius))
+                .bg(c(p.accent_soft))
+                .border_1()
+                .border_color(c(p.accent))
+                .cursor_pointer()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(format!("Sends in {name}").into()), cx))
+                .on_click(cx.listener(|this, ev: &gpui_kit::ClickEvent, _, cx| {
+                    this.header_menu = Some((HeaderMenu::Translation, ev.position()));
+                    cx.notify();
+                }))
+                .child(icon("languages", 13., p.accent))
+                .child(short)
+        });
+
         let mut col = div().flex().flex_none().flex_col().gap_1p5().px_2().pl(px(8. + self.gutter)).pr(px(8. + self.gutter_right)).py_2().bg(c(p.bg)).border_t_1().border_color(c(p.border_soft));
         if let Some(r) = reply {
             let who = r.author.as_ref().map(|a| a.display_name.to_string()).unwrap_or_default();
@@ -2073,6 +2159,7 @@ impl Pane {
                 .items_center()
                 .gap_1p5()
                 .children(selector)
+                .children(write_in)
                 .child(
                     div()
                         .flex_1()

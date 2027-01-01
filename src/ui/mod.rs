@@ -657,7 +657,10 @@ impl Workspace {
         visible.extend(self.popouts.iter().filter_map(|(r, _, _)| r.upgrade()));
         for room in &self.rooms {
             let on = visible.contains(room);
-            room.update(cx, |r, _| {
+            room.update(cx, |r, cx| {
+                if on && !std::mem::replace(&mut r.is_active, on) {
+                    r.translate_recent(cx);
+                }
                 r.is_active = on;
                 if on {
                     r.mark_read();
@@ -1154,7 +1157,7 @@ impl Workspace {
         } else {
             let name = channels[0].display_name.clone();
             let room = cx.new(|cx| {
-                let mut r = Room::new(SavedRoom { name, channels, pinned: false, folder: None, live_alert }, cx);
+                let mut r = Room::new(SavedRoom { name, channels, pinned: false, folder: None, live_alert, translation: Default::default() }, cx);
                 // Offer the channels left unticked, or keep searching if the dialog closed early.
                 match others {
                     Some(found) => r.set_suggestions(found),

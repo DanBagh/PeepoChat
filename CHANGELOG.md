@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Translate a whole chat as it comes in, or have your own messages sent in another language. Both are per chat: right-click its header and pick Translation.
+
+### Fixed
+
+- Long lines in Japanese, Chinese and other languages without spaces wrap instead of running off the edge.
+- Translations no longer garble < and &.
+
 ## [0.1.0-preview.10] - 2026-12-31
 
 ### Added
