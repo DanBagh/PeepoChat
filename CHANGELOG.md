@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0-preview.11] - 2026-12-31
+
 ### Added
 
 - Translate a whole chat as it comes in, or have your own messages sent in another language. Both are per chat: right-click its header and pick Translation.
@@ -196,7 +198,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - First preview of PeepoChat: Twitch, Kick, YouTube and TikTok chats in one app for Windows, macOS and Linux.
 
-[Unreleased]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.10...HEAD
+[Unreleased]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.11...HEAD
+[0.1.0-preview.11]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.10...v0.1.0-preview.11
 [0.1.0-preview.10]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.9...v0.1.0-preview.10
 [0.1.0-preview.9]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.8...v0.1.0-preview.9
 [0.1.0-preview.8]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.7...v0.1.0-preview.8
