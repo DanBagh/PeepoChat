@@ -205,7 +205,7 @@ pub fn is_valid(r: &HighlightRule) -> bool {
     !r.regex || r.pattern.trim().is_empty() || Regex::new(r.pattern.trim()).is_ok()
 }
 
-/// What the rules say about a message. The first one that matches gives the colour; the others can still add a mention, a notification or a sound.
+/// What the rules say about a message. The first one that matches gives the colour, though one for the user goes before one for a badge; the others can still add a mention, a notification or a sound.
 pub fn check(msg: &ChatMessage) -> Option<Hit> {
     // Our own notes aren't from anyone. Raids and the like aren't always either.
     if (msg.author.is_none() && !matches!(msg.kind, MessageKind::Event { .. })) || is_quiet(msg) {
@@ -216,6 +216,7 @@ pub fn check(msg: &ChatMessage) -> Option<Hit> {
         let mut names: Option<Vec<String>> = None;
         let mut badges: Option<Vec<String>> = None;
         let mut total: Option<Hit> = None;
+        let mut by_badge = false;
         for r in &c.rules {
             if !r.channels.is_empty() {
                 let names = names.get_or_insert_with(|| channel_names(&msg.channel));
@@ -238,8 +239,15 @@ pub fn check(msg: &ChatMessage) -> Option<Hit> {
                 continue;
             }
             match &mut total {
-                None => total = Some(r.hit),
+                None => {
+                    total = Some(r.hit);
+                    by_badge = r.kind == Kind::Badge;
+                }
                 Some(t) => {
+                    if by_badge && r.kind == Kind::User {
+                        t.color = r.hit.color;
+                        by_badge = false;
+                    }
                     t.mention |= r.hit.mention;
                     t.notify |= r.hit.notify;
                     t.sound = t.sound.or(r.hit.sound);
@@ -437,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn rules_can_be_limited_to_some_chats() {
+    fn rules_apply_to_messages() {
         use crate::model::{Author, ChannelKey, ChatMessage, Platform};
         let info = |id: &str, login: &str| serde_json::from_value::<crate::model::ChannelInfo>(serde_json::json!({"platform": "Twitch", "id": id, "login": login, "display_name": login, "avatar_url": null})).unwrap();
         {
@@ -474,6 +482,11 @@ mod tests {
         let of = |kind, p: &str| HighlightRule { kind, ..rule(p) };
         let both = hit(vec![HighlightRule { color: Some("4A90E2".into()), ..of(Kind::Badge, "VIP, moderator") }, HighlightRule { notify: true, sound: Some(Sound::Pop), ..of(Kind::Emote, "kappa") }], &m);
         assert_eq!(both, Some(Hit { color: Some(0x4A90E2FF), mention: false, notify: true, sound: Some(Sound::Pop) }));
+        // Someone's own colour goes before their badge's, in any order.
+        let own = HighlightRule { color: Some("7733CC".into()), ..of(Kind::User, "someone") };
+        let theirs = HighlightRule { color: Some("4A90E2".into()), ..of(Kind::Badge, "moderator") };
+        assert!(hit(vec![theirs.clone(), own.clone()], &m).is_some_and(|h| h.color == Some(0x7733CCFF)));
+        assert!(hit(vec![own, theirs], &m).is_some_and(|h| h.color == Some(0x7733CCFF)));
         assert!(hit(vec![of(Kind::Badge, "subscriber/12")], &m).is_some());
         assert!(hit(vec![of(Kind::Badge, "subscriber/1")], &m).is_none());
         assert!(hit(vec![HighlightRule { case_sensitive: true, ..of(Kind::Emote, "kappa") }], &m).is_none());
