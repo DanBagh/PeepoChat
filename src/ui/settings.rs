@@ -404,6 +404,9 @@ impl SettingsPanel {
     fn logout(&mut self, platform: Platform, user_id: &str, cx: &mut Context<Self>) {
         self.save_inputs(cx);
         self.account_words.remove(&(platform, user_id.to_string()));
+        if platform == Platform::Twitch {
+            crate::points::disconnect(user_id);
+        }
         config::config().write().accounts.remove(platform, user_id);
         config::save();
         cx.emit(SettingsEvent::AccountsChanged);

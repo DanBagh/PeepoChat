@@ -238,3 +238,55 @@ pub fn set_seventv(token: Option<&str>) {
     SEVENTV.store(true, std::sync::atomic::Ordering::Relaxed);
     crate::config::save();
 }
+
+/// Sign-ins for channel points read so far, by Twitch user id.
+static POINTS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+
+/// An account's sign-in for channel points.
+pub fn points(user_id: &str) -> Option<String> {
+    {
+        let cfg = crate::config::config().read();
+        if let Some(kept) = cfg.settings.points_tokens.get(user_id) {
+            return Some(kept.clone());
+        }
+        if !cfg.settings.points_accounts.iter().any(|a| a == user_id) {
+            return None;
+        }
+    }
+    let mut all = POINTS.lock();
+    let all = all.get_or_insert_default();
+    if !all.contains_key(user_id) {
+        let token: String = supported().then(|| read(&key("twitch-points", user_id)).ok()).flatten().and_then(|j| serde_json::from_str(&j).ok())?;
+        all.insert(user_id.into(), token);
+    }
+    all.get(user_id).cloned()
+}
+
+/// Keep an account's sign-in for channel points, or forget it.
+pub fn set_points(user_id: &str, token: Option<&str>) {
+    let k = key("twitch-points", user_id);
+    let stored = match token {
+        Some(t) => supported() && write(&k, &t).inspect_err(|e| log::warn!("could not store the sign-in for points, keeping it in config.json: {e}")).is_ok(),
+        None => !supported() || delete(&k).inspect_err(|e| log::warn!("could not delete the sign-in for points: {e}")).is_ok(),
+    };
+    {
+        let mut all = POINTS.lock();
+        let all = all.get_or_insert_default();
+        match token {
+            Some(t) => all.insert(user_id.into(), t.into()),
+            None => all.remove(user_id),
+        };
+    }
+    {
+        let mut cfg = crate::config::config().write();
+        cfg.settings.points_accounts.retain(|a| a != user_id);
+        cfg.settings.points_tokens.remove(user_id);
+        if let Some(t) = token {
+            cfg.settings.points_accounts.push(user_id.into());
+            if !stored {
+                cfg.settings.points_tokens.insert(user_id.into(), t.into());
+            }
+        }
+    }
+    crate::config::save();
+}

@@ -186,6 +186,10 @@ pub struct Settings {
     pub seventv_connected: bool,
     /// The token itself, only where there is no credential store.
     pub seventv_token: String,
+    /// Twitch accounts signed in for channel points, by id.
+    pub points_accounts: Vec<String>,
+    /// Their sign-ins, only where there is no credential store.
+    pub points_tokens: std::collections::HashMap<String, String>,
     /// Turn streamer mode on while OBS is running.
     pub streamer_mode_obs: bool,
     /// Chat zoom on top of the theme's sizes (1.0 = as the theme says).
@@ -335,6 +339,8 @@ impl Default for Settings {
             dim_history: true,
             seventv_connected: false,
             seventv_token: String::new(),
+            points_accounts: Vec::new(),
+            points_tokens: Default::default(),
             streamer_mode_obs: true,
             live_notifications: true,
             mention_notifications: true,

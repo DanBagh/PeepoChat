@@ -15,6 +15,7 @@ pub mod pane;
 pub mod place;
 #[cfg(windows)]
 pub mod pointer;
+pub mod points_panel;
 pub mod popup;
 pub mod room;
 pub mod scrollbar;

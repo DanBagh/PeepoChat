@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Channel points: your balance is next to the message box on Twitch, and clicking it opens the channel's rewards to redeem. This takes one extra sign-in, which Twitch doesn't officially support.
 - Paste an image or video into the message box to upload it. You see its progress, and its link is put in the message box. Choose the host, or turn it off, in Settings > Chat.
 - Click an unban request to see that person's messages in the chat, including when they were banned. Answer there and go on to the next one.
 - Timeouts and bans show among the older messages on a user card.

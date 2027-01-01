@@ -20,6 +20,7 @@ mod mentions;
 mod model;
 mod notify;
 mod platforms;
+mod points;
 mod rewards;
 mod rt;
 mod secrets;
