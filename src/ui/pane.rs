@@ -15,6 +15,7 @@ use crate::ui::compact_number;
 use crate::platforms::moderation::Mode;
 use crate::ui::message::{RowCtx, render_dated};
 use crate::ui::emote_edit::EmoteEdit;
+use crate::ui::chatters::ChattersPanel;
 use crate::ui::mod_panel::ModPanel;
 use crate::ui::room::Room;
 use crate::ui::select::{self, SelectList};
@@ -102,6 +103,8 @@ pub struct Pane {
     header_menu: Option<(Option<usize>, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// Open moderator panel, and where its button is.
     mod_panel: Option<(Entity<ModPanel>, gpui_kit::Point<gpui_kit::Pixels>)>,
+    /// Open list of who's in the chat, and where.
+    chatters: Option<(Entity<ChattersPanel>, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// Asking for an emote's name, and where.
     emote_edit: Option<(Entity<EmoteEdit>, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// New messages gliding in.
@@ -115,6 +118,8 @@ pub struct Pane {
     autoscroll_task: Option<gpui_kit::Task<()>>,
     /// Redraws in a second, while a poll counts down.
     banner_tick: Option<gpui_kit::Task<()>>,
+    /// Picked in the header's menu: open the list of chatters here on the next draw.
+    want_chatters: Option<gpui_kit::Point<gpui_kit::Pixels>>,
     /// Search box of the empty-split chat picker.
     pick_search: Entity<InputState>,
     /// Room on the left for the sidebar button over the message box.
@@ -150,6 +155,7 @@ enum PanePopup {
     Header(Option<usize>, gpui_kit::Point<gpui_kit::Pixels>),
     Picker,
     Moderate(gpui_kit::EntityId),
+    Chatters(gpui_kit::EntityId),
     Emote(gpui_kit::EntityId),
 }
 
@@ -267,6 +273,7 @@ impl Pane {
             picker: None,
             header_menu: None,
             mod_panel: None,
+            chatters: None,
             emote_edit: None,
             glide: Default::default(),
             shown_popup: None,
@@ -274,6 +281,7 @@ impl Pane {
             held: false,
             autoscroll_task: None,
             banner_tick: None,
+            want_chatters: None,
             pick_search,
             gutter: 0.,
             gutter_right: 0.,
@@ -301,6 +309,7 @@ impl Pane {
         self.picker = None;
         self.header_menu = None;
         self.mod_panel = None;
+        self.chatters = None;
         self.emote_edit = None;
         self.glide = Default::default();
         cx.notify();
@@ -505,7 +514,7 @@ impl Pane {
             (None, Some(_)) => Some(PanePopup::Picker),
             (None, None) => match (&self.emote_edit, &self.mod_panel) {
                 (Some((e, _)), _) => Some(PanePopup::Emote(e.entity_id())),
-                (None, m) => m.as_ref().map(|(m, _)| PanePopup::Moderate(m.entity_id())),
+                (None, m) => m.as_ref().map(|(m, _)| PanePopup::Moderate(m.entity_id())).or(self.chatters.as_ref().map(|(m, _)| PanePopup::Chatters(m.entity_id()))),
             },
         };
         if want == self.shown_popup {
@@ -524,6 +533,10 @@ impl Pane {
                 Some((e, at)) => (*at, Some(e.read(cx).focus(cx))),
                 None => return,
             },
+            (PanePopup::Chatters(_), _) => match &self.chatters {
+                Some((m, at)) => (*at, Some(m.read(cx).focus(cx))),
+                None => return,
+            },
             (PanePopup::Moderate(_), _) => match &self.mod_panel {
                 Some((m, at)) => (*at, Some(m.read(cx).focus(cx))),
                 None => return,
@@ -538,6 +551,7 @@ impl Pane {
                     this.header_menu = None;
                     this.picker = None;
                     this.mod_panel = None;
+                    this.chatters = None;
                     this.emote_edit = None;
                     cx.notify();
                 }
@@ -553,6 +567,10 @@ impl Pane {
                     PanePopup::Emote(_) => {
                         let (edit, _) = this.emote_edit.as_ref()?;
                         Some(anchored().position(place.anchor).snap_to_window_with_margin(px(8.)).child(edit.clone()).into_any_element())
+                    }
+                    PanePopup::Chatters(_) => {
+                        let (panel, _) = this.chatters.as_ref()?;
+                        Some(anchored().position(place.anchor + gpui_kit::point(px(-20.), px(14.))).snap_to_window_with_margin(px(8.)).child(panel.clone()).into_any_element())
                     }
                     PanePopup::Moderate(_) => {
                         let (panel, _) = this.mod_panel.as_ref()?;
@@ -705,6 +723,12 @@ impl Pane {
             room.send(text, cx);
             room.reply_to = target;
         });
+    }
+
+    fn open_chatters(&mut self, at: gpui_kit::Point<gpui_kit::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(room) = self.room.clone() else { return };
+        self.chatters = ChattersPanel::open(&room, window, cx).map(|m| (m, at));
+        cx.notify();
     }
 
     fn open_mod_panel(&mut self, phrase: &str, at: gpui_kit::Point<gpui_kit::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1323,10 +1347,14 @@ impl Pane {
                 .when(total > 0, |d| {
                     d.child(
                         div()
+                            .id("viewers")
                             .flex()
                             .items_center()
                             .h(px(18.))
                             .gap(px(4.))
+                            .cursor_pointer()
+                            .hover(|s| s.opacity(0.75))
+                            .on_click(cx.listener(|this, ev: &gpui_kit::ClickEvent, window, cx| this.open_chatters(ev.position(), window, cx)))
                             .text_size(px(12.))
                             .line_height(px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
@@ -1482,6 +1510,12 @@ impl Pane {
                 let weak = room_entity.downgrade();
                 let weak2 = weak.clone();
                 body = body
+                    .child(row("hm-chatters".into(), "users", "Chatters".into()).on_click(cx.listener(move |this, _, _, cx| {
+                        let at = this.header_menu.map(|(_, at)| at).unwrap_or_default();
+                        close(this, cx);
+                        // Opened from the chat's window, not the menu's.
+                        this.want_chatters = Some(at);
+                    })))
                     .child(row("hm-reconnect".into(), "refresh-cw", "Reconnect".into()).on_click(cx.listener(move |this, _, _, cx| {
                         let _ = weak.update(cx, |r, cx| r.reconnect(cx));
                         close(this, cx);
@@ -2149,6 +2183,9 @@ impl Pane {
 
 impl Render for Pane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(at) = self.want_chatters.take() {
+            self.open_chatters(at, window, cx);
+        }
         self.sync_popup(window, cx);
         // "Send message as <name>…", like Chatterino.
         let placeholder: SharedString = self

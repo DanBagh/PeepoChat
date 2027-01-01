@@ -3,6 +3,7 @@
 
 pub mod add_channel;
 pub mod banners;
+pub mod chatters;
 pub mod embed;
 pub mod emote_edit;
 pub mod mentions;

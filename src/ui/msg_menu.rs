@@ -316,6 +316,15 @@ pub fn render(msg: Arc<ChatMessage>, selected: Option<String>, at: Point<Pixels>
     );
     body = body.child(item("mm-copy-full", "clipboard-list", "Copy full message".into(), false, Box::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(full.clone())))));
 
+    if !crate::translate::words(&msg).is_empty() {
+        let shown = matches!(crate::translate::of(&msg), Some(t) if t != crate::translate::Translation::Failed);
+        let m = msg.clone();
+        body = body.child(item("mm-translate", "languages", if shown { "Hide translation" } else { "Translate with Microsoft" }.into(), false, Box::new(move |_, cx| {
+            crate::translate::toggle(&m);
+            cx.refresh_windows();
+        })));
+    }
+
     if let Some(author) = msg.author.clone() {
         let open_chat = room.upgrade().is_some();
         if !msg.id.is_empty() && open_chat {

@@ -11,6 +11,7 @@ mod background;
 mod banners;
 mod changelog;
 mod channel;
+mod chatters;
 mod clock;
 mod commands;
 mod config;
@@ -36,6 +37,7 @@ mod sounds;
 mod store;
 mod streamer;
 mod tokenize;
+mod translate;
 mod ui;
 mod update;
 
