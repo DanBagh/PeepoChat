@@ -69,6 +69,11 @@ pub fn is_open() -> bool {
     OPEN.with(|o| !o.borrow().is_empty())
 }
 
+/// Whether tooltips in `window` would cover a pop-up over it. The pop-up's own still show.
+pub fn covers(window: &Window) -> bool {
+    !INLINE && is_open() && !is_popup(window.window_handle())
+}
+
 fn is_popup(window: AnyWindowHandle) -> bool {
     OPEN.with(|o| o.borrow().iter().any(|p| p.popup == window && p.inline.is_none()))
 }

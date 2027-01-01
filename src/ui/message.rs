@@ -531,6 +531,15 @@ pub fn painted(name: SharedString, base_color: gpui_kit::Rgba, paint: Option<Arc
     }
 }
 
+/// A streamer's name in their 7TV paint; without one it keeps the colour around it.
+pub fn streamer_name(name: impl Into<SharedString>, color: u32, paint: Option<Arc<crate::model::Paint>>) -> AnyElement {
+    let name = name.into();
+    match paint {
+        Some(paint) => painted(name, crate::model::rgba_u32(color), Some(paint)),
+        None => name.into_any_element(),
+    }
+}
+
 fn render_name(author: &Author, ix: usize, is_action: bool, ctx: &RowCtx) -> AnyElement {
     let name = author.display_name.clone();
     let base_color = name_color_of(author);

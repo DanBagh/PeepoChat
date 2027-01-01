@@ -80,6 +80,20 @@ impl Render for SidebarView {
     }
 }
 
+/// The 7TV paints the sidebar shows, and whether the pictures some are made of have loaded.
+fn sidebar_paints(rooms: &[Entity<Room>], cx: &App) -> Vec<Option<(String, bool)>> {
+    let of = |key: &crate::model::ChannelKey| {
+        crate::emotes::owner_paint(key).map(|p| {
+            let ready = match &p.kind {
+                crate::model::PaintKind::Image { url } if !url.is_empty() => crate::images::colour_stops(url).is_some(),
+                _ => true,
+            };
+            (p.id.clone(), ready)
+        })
+    };
+    rooms.iter().flat_map(|r| r.read(cx).channels.iter().map(|c| of(&c.key)).collect::<Vec<_>>()).collect()
+}
+
 /// What the sidebar and menus show of a room; the workspace redraws only
 /// when this changes, not on every chat message.
 fn sidebar_fingerprint(r: &Room) -> u64 {
@@ -107,6 +121,8 @@ pub struct Workspace {
     sidebar: Entity<SidebarView>,
     /// Last sidebar fingerprint of each room.
     room_fps: std::collections::HashMap<gpui_kit::EntityId, u64>,
+    /// 7TV paints last drawn in the sidebar.
+    sidebar_paints: Vec<Option<(String, bool)>>,
     rooms: Vec<Entity<Room>>,
     panes: Vec<(Entity<Pane>, Subscription)>,
     focused: usize,
@@ -148,6 +164,11 @@ impl Workspace {
                         App::notify(cx, id);
                     }
                     this.notify_content(cx);
+                    let paints = sidebar_paints(&this.rooms, cx);
+                    if paints != this.sidebar_paints {
+                        this.sidebar_paints = paints;
+                        cx.notify();
+                    }
                 });
                 if res.is_err() {
                     break;
@@ -262,6 +283,7 @@ impl Workspace {
         let mut this = Self {
             sidebar,
             room_fps: std::collections::HashMap::new(),
+            sidebar_paints: Vec::new(),
             rooms: Vec::new(),
             panes: Vec::new(),
             focused: 0,
@@ -801,8 +823,9 @@ impl Workspace {
         let room = self.rooms.remove(from);
         let anchor = if anchor > from { anchor - 1 } else { anchor };
         let at = if before { anchor } else { anchor + 1 };
-        room.update(cx, |r, _| r.folder = folder);
-        self.rooms.insert(at.min(self.rooms.len()), room);
+        let was = room.update(cx, |r, _| std::mem::replace(&mut r.folder, folder));
+        self.rooms.insert(at.min(self.rooms.len()), room.clone());
+        self.left_folder(was, &room, cx);
         {
             let mut cfg = config::config().write();
             cfg.settings.sort = RoomSort::Custom;
@@ -851,6 +874,15 @@ impl Workspace {
         cx.notify();
     }
 
+    /// `room` went out of the folder `was`: a single chat left behind doesn't need the folder any more.
+    fn left_folder(&mut self, was: Option<String>, room: &Entity<Room>, cx: &mut Context<Self>) {
+        let Some(was) = was.filter(|w| room.read(cx).folder.as_ref() != Some(w)) else { return };
+        let left: Vec<Entity<Room>> = self.rooms.iter().filter(|r| r.read(cx).folder.as_ref() == Some(&was)).cloned().collect();
+        if let [last] = left.as_slice() {
+            last.update(cx, |r, _| r.folder = None);
+        }
+    }
+
     /// Drop folders that no longer hold any chat.
     fn cleanup_folders(&mut self, cx: &App) {
         let used: Vec<String> = self.rooms.iter().filter_map(|r| r.read(cx).folder.clone()).collect();
@@ -875,7 +907,8 @@ impl Workspace {
                 self.rooms.insert(at.min(self.rooms.len()), room);
             }
         }
-        room.update(cx, |r, _| r.folder = folder);
+        let was = room.update(cx, |r, _| std::mem::replace(&mut r.folder, folder));
+        self.left_folder(was, &room, cx);
         self.cleanup_folders(cx);
         self.persist(cx);
         cx.notify();
@@ -1014,6 +1047,9 @@ impl Workspace {
             return;
         }
         let room = self.rooms.remove(ix);
+        let was = room.update(cx, |r, _| r.folder.take());
+        self.left_folder(was, &room, cx);
+        self.cleanup_folders(cx);
         for ch in room.read(cx).channels.clone() {
             crate::emotes::seventv::events::unsubscribe_channel(&ch.key);
         }
@@ -1504,7 +1540,11 @@ impl Workspace {
         let viewers: u64 = room.channels.iter().filter_map(|c| c.info.read().live.as_ref().and_then(|lv| lv.viewers)).sum();
 
         let names = by_name();
+        let paint = room.paint();
         let label = names.then(|| {
+            // A mention's colour goes before the paint; with nothing new, the paint is dimmed.
+            let paint = paint.clone().filter(|_| !mention);
+            let dim = paint.is_some() && unread == 0 && !active;
             // Like a Chatterino tab: brighter with new messages, coloured with a mention.
             let color = if mention { p.mention_bar } else if unread > 0 || active { p.text } else { p.muted };
             div()
@@ -1513,7 +1553,7 @@ impl Workspace {
                 .gap(px(6.))
                 .min_w_0()
                 .when(live, |d| d.child(div().flex_none().size(px(6.)).rounded_full().bg(c(p.live))))
-                .child(div().min_w_0().truncate().text_size(px(l.ui_font_size - 0.5)).text_color(c(color)).when(mention || unread > 0, |d| d.font_weight(FontWeight::SEMIBOLD)).child(name.clone()))
+                .child(div().min_w_0().truncate().text_size(px(l.ui_font_size - 0.5)).text_color(c(color)).when(mention || unread > 0, |d| d.font_weight(FontWeight::SEMIBOLD)).when(dim, |d| d.opacity(0.65)).child(message::streamer_name(name.clone(), color, paint)))
                 .when(room.pinned, |d| d.child(icon("pin", 9., p.faint)))
         });
         let avatar_el = div()
@@ -1559,7 +1599,7 @@ impl Workspace {
             let infos: Vec<crate::model::ChannelInfo> = room.channels.iter().map(|c| c.info.read().clone()).collect();
             // Offline, the card is just one line per channel: the name already says who it is.
             let mut tip = if live {
-                widgets::RichTip::titled(None, name.clone()).total(viewers).image(infos.iter().find_map(|i| i.thumbnail_url()))
+                widgets::RichTip::titled(None, name.clone()).paint(paint.clone()).total(viewers).image(infos.iter().find_map(|i| i.thumbnail_url()))
             } else {
                 widgets::RichTip::default()
             };
@@ -1567,7 +1607,7 @@ impl Workspace {
                 tip = tip.row(widgets::TipRow::new(None, title));
             }
             for i in &infos {
-                let row = widgets::TipRow::new(Some(widgets::TipIcon::Platform(i.platform)), i.display_name.clone());
+                let row = widgets::TipRow::new(Some(widgets::TipIcon::Platform(i.platform)), i.display_name.clone()).paint(crate::emotes::owner_paint(&i.key()));
                 tip = tip.row(match &i.live {
                     Some(l) if l.viewers.is_none() && l.uptime().is_none() => row.value("Live"),
                     Some(l) => row.stats(l.viewers, l.uptime()),
