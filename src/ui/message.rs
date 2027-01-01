@@ -122,7 +122,7 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
 
     let names_author = empty_event
         && msg.author.as_ref().zip(msg.system_text.as_ref()).is_some_and(|(a, t)| {
-            let t = t.to_lowercase();
+            let t = t.trim_start_matches('@').to_lowercase();
             t.starts_with(&a.display_name.to_lowercase()) || t.starts_with(&a.login.to_lowercase())
         });
     let mut name_color = c(pal().text);
@@ -223,7 +223,7 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
                             if crate::ui::select::dragged() {
                                 return;
                             }
-                            let Some(author) = room.upgrade().map(|r| r.read(cx).find_author(&name2, platform)) else { return };
+                            let author = room.upgrade().map(|r| r.read(cx).find_author(&name2, platform)).unwrap_or_else(|| Author::named(platform, &name2));
                             crate::ui::usercard::open_user_card(room.clone(), author, window, ev.position(), cx);
                         })
                         .px(px(3.))

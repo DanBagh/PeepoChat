@@ -55,12 +55,41 @@ pub struct Mention {
     pub account_id: Option<String>,
     #[serde(default)]
     pub account_name: Option<String>,
-    /// The message itself while it is still in memory (emotes, badges, replies).
-    #[serde(skip)]
+    /// The message itself (emotes, badges, replies). Missing from mentions saved by older versions.
+    #[serde(default, deserialize_with = "or_none")]
     pub message: Option<Arc<ChatMessage>>,
 }
 
+/// A message that can't be read back shouldn't take the whole list with it.
+fn or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Arc<ChatMessage>>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
+}
+
 impl Mention {
+    /// The message to draw: the saved one, or one made from the text.
+    pub fn to_message(&self) -> Arc<ChatMessage> {
+        if let Some(m) = &self.message {
+            return m.clone();
+        }
+        let mut author = crate::model::Author::named(self.channel.platform, &self.author_name);
+        author.login = self.author_login.clone();
+        author.color = self.author_color.map(|[r, g, b, a]| gpui_kit::Rgba { r, g, b, a });
+        Arc::new(ChatMessage {
+            id: self.id.clone(),
+            channel: self.channel.clone(),
+            received_at: self.at,
+            author: Some(author),
+            segments: crate::tokenize::plain(&self.text),
+            kind: crate::model::MessageKind::Chat,
+            reply: None,
+            system_text: None,
+            mentions_me: true,
+            plain_text: self.text.clone(),
+            deleted: Default::default(),
+            historical: false,
+        })
+    }
+
     pub fn from_message(msg: &Arc<ChatMessage>, channel_name: &str) -> Option<Mention> {
         let a = msg.author.as_ref()?;
         Some(Mention {
@@ -225,6 +254,31 @@ mod tests {
             account_name: None,
             message: None,
         }
+    }
+
+    #[test]
+    fn messages_are_saved_whole() {
+        let mut a = m("a", 1);
+        // Saved by an older version: only the text is there.
+        let old = serde_json::to_string(&a).unwrap().replace(",\"message\":null", "");
+        let mut old: Mention = serde_json::from_str(&old).unwrap();
+        old.text = "look https://x.com/a @me ok".into();
+        let segments = format!("{:?}", old.to_message().segments);
+        assert!(segments.contains("Link(") && segments.contains("Mention("), "{segments}");
+        // And now with its emotes and badges.
+        let image = |id: &str| (id.to_string(), format!("https://x/{id}"));
+        let (id, url) = image("e");
+        let emote = crate::model::Emote { id, name: "Kappa".into(), provider: crate::model::EmoteProvider::SevenTv, scope: crate::model::EmoteScope::Channel, preview_url: url.clone(), url, width: 28., height: 28., zero_width: false, animated: true, owner: None };
+        let mut msg = Arc::into_inner(old.to_message()).unwrap();
+        msg.segments.push(crate::model::Segment::Emote { base: Some(Arc::new(emote)), overlays: vec![] });
+        msg.kind = crate::model::MessageKind::Event { accent: crate::model::rgba_u32(0x11223344) };
+        a.message = Some(Arc::new(msg));
+        let text = serde_json::to_string(&a).unwrap();
+        let back: Mention = serde_json::from_str(&text).unwrap();
+        assert_eq!(format!("{:?}", back.message.unwrap()), format!("{:?}", a.message.unwrap()));
+        // One that can't be read falls back to its text.
+        let broken: Mention = serde_json::from_str(&text.replace("\"segments\"", "\"parts\"")).unwrap();
+        assert!(broken.message.is_none());
     }
 
     #[test]

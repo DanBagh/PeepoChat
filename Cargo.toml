@@ -11,7 +11,7 @@ futures = "0.3"
 # The browser build has no tokio runtime: only its channels and `select!`.
 tokio = { version = "1", features = ["macros", "sync"] }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 url = "2"
 linkify = "0.10"

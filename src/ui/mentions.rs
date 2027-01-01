@@ -150,34 +150,33 @@ impl MentionsPage {
         Some(row.into_any_element())
     }
 
-    fn render_row(m: &Mention, ix: usize, fresh: bool, mut ctx: Option<RowCtx>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(m: &Mention, ix: usize, fresh: bool, mut ctx: RowCtx, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let today = chrono::Local::now().date_naive() == m.at.date_naive();
         let when = if today { crate::clock::time(&m.at) } else { crate::clock::day_and_time(&m.at) };
         // Whispers aren't in a chat, and a chat that was closed has nowhere to go.
-        let can_jump = ctx.is_some() && !m.whisper && !m.id.is_empty();
+        let can_jump = ctx.room.upgrade().is_some() && !m.whisper && !m.id.is_empty();
         let weak = cx.entity().downgrade();
         let sel = SelectRow::new(key(m));
-        if let Some(ctx) = &mut ctx {
-            ctx.select = Some(sel.clone());
-            let (weak, jump) = (weak.clone(), m.clone());
-            ctx.on_reply = Some(Rc::new(move |cx| {
-                let _ = weak.update(cx, |_, cx| cx.emit(MentionsEvent::Jump(jump.clone())));
-            }));
-        }
+        ctx.select = Some(sel.clone());
+        let (page, to) = (weak.clone(), m.clone());
+        let after_reply: Rc<dyn Fn(&mut gpui_kit::App)> = Rc::new(move |cx| {
+            let _ = page.update(cx, |_, cx| cx.emit(MentionsEvent::Jump(to.clone())));
+        });
+        let (room, after) = (ctx.room.clone(), after_reply.clone());
+        ctx.on_menu = Some(Rc::new(move |msg, at, window, cx| crate::ui::msg_menu::open(msg, at, room.clone(), Some(after.clone()), window, cx)));
+        ctx.on_reply = Some(after_reply);
         let jump = m.clone();
-        let body = match (&m.message, ctx) {
-            (Some(msg), Some(ctx)) => render_message(msg, ix, &ctx),
-            _ => {
-                let col = m.author_color.map(|[r, g, b, a]| gpui_kit::Rgba { r, g, b, a }).unwrap_or_else(|| crate::model::fallback_name_color(&m.author_login));
-                div()
-                    .px(px(lay().row_padding_x))
-                    .py(px(2.))
-                    .text_size(px(lay().chat_font_size))
-                    .child(div().flex().flex_wrap().gap_1().child(div().font_weight(FontWeight::SEMIBOLD).text_color(gpui_kit::Hsla::from(name_color(col))).child(format!("{}:", m.author_name))).children(m.text.split_whitespace().map(|w| sel.word(w))))
-                    .into_any_element()
+        let mut msg = m.to_message();
+        // Older ones were saved as text; their emotes are known once the chat is open.
+        if m.message.is_none() {
+            let channel = ctx.room.upgrade().and_then(|r| r.read(cx).channels.iter().find(|ch| ch.key == m.channel).cloned());
+            let filled = channel.and_then(|ch| crate::tokenize::fill_emotes(&msg.segments, |w| crate::emotes::lookup(&ch, m.platform(), "", w)));
+            if let (Some(segments), Some(msg)) = (filled, std::sync::Arc::get_mut(&mut msg)) {
+                msg.segments = segments;
             }
-        };
+        }
+        let body = render_message(&msg, ix, &ctx);
         div()
             .id(("mention-row", ix))
             .group("mention-row")
@@ -252,8 +251,8 @@ impl Render for MentionsPage {
             .gap_2()
             .h(px(HEADER))
             .px_3()
-            // The sidebar button sits here when the sidebar is on top.
-            .when(crate::ui::side() == crate::config::SidebarSide::Top, |d| d.pl(px(32.)))
+            // The sidebar button sits here, on the sidebar's side.
+            .map(|d| if crate::ui::side() == crate::config::SidebarSide::Right { d.pr(px(32.)) } else { d.pl(px(32.)) })
             .border_b_1()
             .border_color(c(p.border_soft))
             .child(icon("at-sign", 16., p.accent))
@@ -301,8 +300,9 @@ impl Render for MentionsPage {
             let weak = cx.entity().downgrade();
             let rows = list(self.list.clone(), move |ix, _, cx| {
                 let Some(m) = items.get(ix) else { return div().into_any_element() };
-                let ctx = rooms.get(&m.channel).filter(|r| r.upgrade().is_some()).map(|room| RowCtx {
-                    room: room.clone(),
+                let ctx = RowCtx {
+                    // A chat that was closed leaves nothing to act on, but the message still shows whole.
+                    room: rooms.get(&m.channel).cloned().unwrap_or_else(WeakEntity::new_invalid),
                     // The time is in the line above.
                     settings: config::Settings { show_timestamps: false, ..config::config().read().settings.clone() },
                     multi_platform: false,
@@ -313,7 +313,7 @@ impl Render for MentionsPage {
                     tint_mentions: false,
                     select: None,
                     on_reply: None,
-                });
+                };
                 weak.update(cx, |_, cx| MentionsPage::render_row(m, ix, fresh.contains(&key(m)), ctx, cx)).unwrap_or_else(|_| div().into_any_element())
             })
             .size_full();

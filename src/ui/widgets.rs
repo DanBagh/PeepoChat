@@ -349,6 +349,7 @@ impl Render for TooltipView {
 
 /// A compact pill-shaped toggle used in dialogs and settings.
 pub fn pill(id: impl Into<gpui_kit::ElementId>, label: impl Into<SharedString>, active: bool) -> gpui_kit::Stateful<Div> {
+    let label: SharedString = label.into();
     div()
         .id(id.into())
         .px_2p5()
@@ -360,7 +361,8 @@ pub fn pill(id: impl Into<gpui_kit::ElementId>, label: impl Into<SharedString>, 
         .when(active, |d| d.bg(c(pal().accent_soft)).border_color(c(pal().accent)).text_color(c(pal().text)))
         .when(!active, |d| d.bg(c(pal().elevated)).border_color(c(pal().border)).text_color(c(pal().text_dim)))
         .hover(|s| s.bg(c(pal().elevated_2)))
-        .child(label.into())
+        // One with only a picture has no empty line of text.
+        .when(!label.is_empty(), |d| d.child(label))
 }
 
 /// Primary / secondary buttons.

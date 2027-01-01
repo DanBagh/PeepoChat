@@ -8,6 +8,7 @@ mod assets;
 mod audio;
 mod auth;
 mod background;
+mod banners;
 mod changelog;
 mod channel;
 mod clock;

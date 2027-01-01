@@ -449,6 +449,9 @@ fn event_message(channel: &ChannelState, system: String) -> ChatMessage {
 pub fn handle_event(channel: &ChannelState, event: &str, data: &Value, my_logins: &[String]) -> Vec<ChatEvent> {
     let key = channel.key.clone();
     let name = event.rsplit('\\').next().unwrap_or(event);
+    if crate::banners::kick_event(channel, name, data) {
+        return vec![];
+    }
     match name {
         "ChatMessageEvent" | "ChatMessageSentEvent" => {
             let data = data.get("message").filter(|m| m.get("sender").is_some()).unwrap_or(data);
@@ -619,9 +622,11 @@ async fn refresh_channel(channel: &ChannelState, tx: &UnboundedSender<ChatEvent>
     };
     emit(tx, ChatEvent::ChannelUpdated(updated));
     let modes = fetch_channel(&format!("{login}/chatroom")).await;
-    if let Some(modes) = modes.ok().as_ref().and_then(ChatModes::from_kick) {
+    let chatroom = modes.ok();
+    if let Some(modes) = chatroom.as_ref().and_then(ChatModes::from_kick) {
         *channel.modes.write() = modes;
     }
+    crate::banners::kick_now(channel, &login, chatroom.as_ref()).await;
     super::users::refresh_kick_role(channel).await;
     crate::rt::request_redraw();
     Ok(())
@@ -763,6 +768,11 @@ async fn session(
                     "pusher:connection_established" => {
                         let sub = json!({"event": "pusher:subscribe", "data": {"auth": "", "channel": room}});
                         sink.send(Message::Text(sub.to_string().into())).await?;
+                        let id = channel.info.read().kick_channel_id;
+                        if let Some(id) = id {
+                            let sub = json!({"event": "pusher:subscribe", "data": {"auth": "", "channel": format!("predictions-channel-{id}")}});
+                            sink.send(Message::Text(sub.to_string().into())).await?;
+                        }
                     }
                     "pusher_internal:subscription_succeeded" => {
                         *connected = true;

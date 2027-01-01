@@ -13,10 +13,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Pick the 7TV paint and badge you wear in Settings > 7TV, and your BadgeHQ badge in Settings > Badges.
 - Highlights for badges, emotes, and events like raids, gifts and first messages. Each can have its own sound, leave out some chats, and several that match one message add up.
 - Your own commands, in Settings > Commands. They can fill in words you type and things like the stream's title, run built-in commands, and show when right-clicking a message.
+- Polls, predictions and pinned messages show above the chat on Twitch and Kick. Click one to see more.
+- Splits can be stacked: drag a chat to the top or bottom of another, or use the new button in the title bar.
 
 ### Changed
 
 - A folder goes away when taking a chat out of it leaves only one behind.
+- Mentions keep their links, emotes, badges and replies after a restart, also from chats you've closed, and have the same right-click menu as chat.
+- Replying puts the cursor in the message box.
+- New folders have no name until you give them one.
+- YouTube names show without the @.
 - The moderator panel's tooltips say what each button does.
 
 ### Fixed

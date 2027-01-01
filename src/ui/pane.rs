@@ -56,6 +56,8 @@ pub enum DropSide {
     Left,
     Center,
     Right,
+    Top,
+    Bottom,
 }
 
 pub enum PaneEvent {
@@ -86,8 +88,8 @@ pub struct Pane {
     pub multi: bool,
     /// Rooms offered by the empty-pane picker: (index, name, live).
     pub choices: Vec<(usize, String, bool, Vec<Platform>)>,
-    /// Relative width among the panes.
-    pub weight: f32,
+    /// Its place among the splits.
+    pub slot: crate::ui::splits::Slot,
     /// Index of this pane's room in the workspace (for dragging).
     pub room_ix: Option<usize>,
     room_sub: Option<Subscription>,
@@ -111,6 +113,8 @@ pub struct Pane {
     /// New messages wait below while text is being selected.
     held: bool,
     autoscroll_task: Option<gpui_kit::Task<()>>,
+    /// Redraws in a second, while a poll counts down.
+    banner_tick: Option<gpui_kit::Task<()>>,
     /// Search box of the empty-split chat picker.
     pick_search: Entity<InputState>,
     /// Room on the left for the sidebar button over the message box.
@@ -257,7 +261,7 @@ impl Pane {
             multi: false,
             choices: Vec::new(),
             room_ix: None,
-            weight: 1.0,
+            slot: Default::default(),
             room_sub: None,
             placeholder: SharedString::default(),
             picker: None,
@@ -269,6 +273,7 @@ impl Pane {
             autoscroll: None,
             held: false,
             autoscroll_task: None,
+            banner_tick: None,
             pick_search,
             gutter: 0.,
             gutter_right: 0.,
@@ -1738,7 +1743,7 @@ impl Pane {
         let marks: Vec<f32> = room.messages.iter().enumerate().filter(|(_, m)| m.mentions_me && !crate::highlights::is_quiet(m)).map(|(i, _)| i as f32 / last).collect();
         let chat_font: SharedString = th().fonts.chat.clone().into();
         let menu_room = room_entity.downgrade();
-        let on_menu: crate::ui::message::MenuHandler = std::rc::Rc::new(move |m, at, window, cx| crate::ui::msg_menu::open(m, at, menu_room.clone(), window, cx));
+        let on_menu: crate::ui::message::MenuHandler = std::rc::Rc::new(move |m, at, window, cx| crate::ui::msg_menu::open(m, at, menu_room.clone(), None, window, cx));
 
         let select_room = room_entity.downgrade();
         let select = SelectList::new(
@@ -2163,6 +2168,9 @@ impl Render for Pane {
                 // Shown on the next frame, once the menu that asked for it is gone.
                 cx.defer_in(window, |_, _, cx| cx.notify());
             }
+            if room.update(cx, |r, _| std::mem::take(&mut r.pending_focus)) {
+                self.focus_composer(window, cx);
+            }
             if let Some(text) = room.update(cx, |r, _| r.pending_command.take()) {
                 cx.defer_in(window, move |this, window, cx| this.run_or_send(&text, window, cx));
             }
@@ -2196,6 +2204,20 @@ impl Render for Pane {
                     None => vec![self.render_chat(&room, cx)],
                 };
                 let mut v = vec![header];
+                if config::config().read().settings.chat_banners {
+                    let channels = room.read(cx).channels.clone();
+                    let (banners, ticking) = crate::ui::banners::render(&channels);
+                    v.extend(banners);
+                    if ticking && self.banner_tick.is_none() {
+                        self.banner_tick = Some(cx.spawn(async move |this, cx| {
+                            cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.banner_tick = None;
+                                cx.notify();
+                            });
+                        }));
+                    }
+                }
                 v.extend(chat);
                 v.push(self.render_composer(&room, cx));
                 v
@@ -2207,14 +2229,18 @@ impl Render for Pane {
         let zone = |id: &'static str, side: DropSide, cx: &mut Context<Self>| {
             div()
                 .id(id)
-                .h_full()
-                .when(side == DropSide::Center, |d| d.flex_1())
-                .when(side != DropSide::Center, |d| d.w(gpui_kit::relative(0.3)))
+                .map(|d| match side {
+                    DropSide::Left | DropSide::Right => d.h_full().w(gpui_kit::relative(0.27)),
+                    DropSide::Top | DropSide::Bottom => d.w_full().h(gpui_kit::relative(0.27)),
+                    DropSide::Center => d.w_full().flex_1(),
+                })
                 .drag_over::<DraggedRoom>(move |s, _, _, _| {
                     let s = s.bg(c(p.accent_soft));
                     match side {
                         DropSide::Left => s.border_l_4().border_color(c(p.accent)),
                         DropSide::Right => s.border_r_4().border_color(c(p.accent)),
+                        DropSide::Top => s.border_t_4().border_color(c(p.accent)),
+                        DropSide::Bottom => s.border_b_4().border_color(c(p.accent)),
                         DropSide::Center => s.border_2().border_color(c(p.accent)),
                     }
                 })
@@ -2226,7 +2252,16 @@ impl Render for Pane {
                 .inset_0()
                 .flex()
                 .child(zone("drop-left", DropSide::Left, cx))
-                .child(zone("drop-center", DropSide::Center, cx))
+                .child(
+                    div()
+                        .h_full()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .child(zone("drop-top", DropSide::Top, cx))
+                        .child(zone("drop-center", DropSide::Center, cx))
+                        .child(zone("drop-bottom", DropSide::Bottom, cx)),
+                )
                 .child(zone("drop-right", DropSide::Right, cx))
         });
         div()

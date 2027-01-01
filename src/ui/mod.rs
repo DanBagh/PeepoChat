@@ -2,6 +2,7 @@
 //! panes side by side, and overlays.
 
 pub mod add_channel;
+pub mod banners;
 pub mod embed;
 pub mod emote_edit;
 pub mod mentions;
@@ -17,6 +18,7 @@ pub mod room;
 pub mod scrollbar;
 pub mod select;
 pub mod settings;
+pub mod splits;
 pub mod theme_editor;
 pub mod theme;
 pub mod usercard;
@@ -41,6 +43,7 @@ use crate::model::Platform;
 use crate::model::ChannelInfo;
 use add_channel::{AddChannel, AddChannelEvent};
 use pane::{DraggedRoom, DropSide, Pane, PaneEvent};
+use splits::Slot;
 use room::Room;
 use settings::{Page as SettingsPage, SettingsEvent, SettingsPanel};
 use theme::*;
@@ -50,9 +53,14 @@ use widgets::{TooltipContent, TooltipView, icon, icon_button, platform_glyph};
 pub static RESIZING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Narrowest a split can be resized to.
 const MIN_PANE: f32 = 180.0;
+/// Lowest a stacked split can be resized to.
+const MIN_STACKED: f32 = 140.0;
 
-/// Drag payload for a split divider: the index of the pane on its left.
+/// Drag payload for a split divider: the index of the column on its left.
 struct DividerDrag(usize);
+
+/// The same for the line between two stacked splits: the index of the upper one.
+struct StackDrag(usize);
 
 /// Invisible drag preview.
 struct NoPreview;
@@ -283,9 +291,9 @@ impl Workspace {
         }
 
         place::remember(window, cx);
-        let (saved, saved_panes, saved_weights) = {
+        let (saved, saved_panes, saved_slots) = {
             let cfg = config::config().read();
-            (cfg.rooms.clone(), cfg.settings.panes.clone(), cfg.settings.pane_weights.clone())
+            (cfg.rooms.clone(), cfg.settings.panes.clone(), slots_from(&cfg.settings.pane_weights, &cfg.settings.pane_heights, &cfg.settings.pane_below))
         };
         let ws = cx.entity();
         let sidebar = cx.new(|cx| {
@@ -343,12 +351,10 @@ impl Workspace {
         }
         for ix in layout {
             let room = ix.map(|i| this.rooms[i].clone());
-            this.push_pane(room, this.panes.len(), window, cx);
+            this.add_pane(room, this.panes.len(), DropSide::Right, window, cx);
         }
-        if saved_weights.len() == this.panes.len() {
-            for ((pane, _), w) in this.panes.iter().zip(saved_weights) {
-                pane.update(cx, |p, _| p.weight = w.max(0.05));
-            }
+        if saved_slots.len() == this.panes.len() {
+            this.set_slots(&saved_slots, cx);
         }
         this.sync_active(cx);
 
@@ -410,7 +416,18 @@ impl Workspace {
     // Panes
     // -----------------------------------------------------------------------
 
-    fn push_pane(&mut self, room: Option<Entity<Room>>, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn slots(&self, cx: &App) -> Vec<Slot> {
+        self.panes.iter().map(|(p, _)| p.read(cx).slot).collect()
+    }
+
+    fn set_slots(&self, slots: &[Slot], cx: &mut App) {
+        for ((pane, _), slot) in self.panes.iter().zip(slots) {
+            pane.update(cx, |p, _| p.slot = *slot);
+        }
+    }
+
+    /// Open a split on a side of split `target`, and return where it is in the list.
+    fn add_pane(&mut self, room: Option<Entity<Room>>, target: usize, side: DropSide, window: &mut Window, cx: &mut Context<Self>) -> usize {
         let pane = cx.new(|cx| Pane::new(room, window, cx));
         let sub = cx.subscribe_in(&pane, window, |this, pane, ev: &PaneEvent, window, cx| {
             let Some(ix) = this.panes.iter().position(|(p, _)| p == pane) else { return };
@@ -433,19 +450,25 @@ impl Workspace {
             }
             cx.notify();
         });
-        let at = at.min(self.panes.len());
-        if !self.panes.is_empty() {
-            let avg = self.panes.iter().map(|(p, _)| p.read(cx).weight).sum::<f32>() / self.panes.len() as f32;
-            pane.update(cx, |p, _| p.weight = avg);
-        }
+        let mut slots = self.slots(cx);
+        let at = splits::insert(&mut slots, target, side);
         self.panes.insert(at, (pane, sub));
+        self.set_slots(&slots, cx);
+        at
+    }
+
+    fn take_pane(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let mut slots = self.slots(cx);
+        splits::remove(&mut slots, ix);
+        drop(self.panes.remove(ix));
+        self.set_slots(&slots, cx);
     }
 
     fn close_pane(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.panes.len() <= 1 || ix >= self.panes.len() {
             return;
         }
-        self.panes.remove(ix);
+        self.take_pane(ix, cx);
         self.focused = self.focused.min(self.panes.len() - 1);
         self.sync_active(cx);
         self.persist(cx);
@@ -582,63 +605,45 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Open a room in a new pane to the right of the focused one.
-    fn show_room_in_split(&mut self, room_ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+    /// Open a room in a new pane beside or below the focused one.
+    fn show_room_in_split(&mut self, room_ix: usize, side: DropSide, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room) = self.rooms.get(room_ix).cloned() else { return };
         // Picking a chat leaves the Mentions page.
         self.mentions_page = None;
         if let Some(i) = self.panes.iter().position(|(p, _)| p.read(cx).room.as_ref() == Some(&room)) {
             self.focused = i;
         } else {
-            let at = self.focused + 1;
-            self.push_pane(Some(room), at, window, cx);
-            self.focused = at.min(self.panes.len() - 1);
+            self.focused = self.add_pane(Some(room), self.focused, side, window, cx);
         }
         self.sync_active(cx);
         self.persist(cx);
         cx.notify();
     }
 
-    /// A chat was dragged onto pane `target`: open it beside, or in, that pane.
+    /// A chat was dragged onto pane `target`: open it beside, above, below, or in that pane.
     /// A chat already open elsewhere moves, so splits can be rearranged.
     fn drop_room(&mut self, room_ix: usize, mut target: usize, side: DropSide, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room) = self.rooms.get(room_ix).cloned() else { return };
         if let Some(existing) = self.panes.iter().position(|(p, _)| p.read(cx).room.as_ref() == Some(&room)) {
-            if existing == target {
-                if side == DropSide::Center || self.panes.len() == 1 {
-                    return;
-                }
-            }
-            if self.panes.len() > 1 {
-                self.panes.remove(existing);
-                if existing < target {
-                    target -= 1;
-                } else if existing == target {
-                    // Dropped on its own edge: re-insert next to where it was.
-                    target = target.min(self.panes.len() - 1);
-                    let at = if side == DropSide::Left { target } else { target + 1 };
-                    self.push_pane(Some(room), at, window, cx);
-                    self.focused = at.min(self.panes.len() - 1);
-                    self.sync_active(cx);
-                    self.persist(cx);
-                    return;
-                }
-            } else {
+            let column = splits::column_of(&self.slots(cx), existing);
+            // Dropped on itself, only leaving a stack means something.
+            if self.panes.len() == 1 || (existing == target && (column.len() == 1 || !matches!(side, DropSide::Left | DropSide::Right))) {
                 return;
             }
+            self.take_pane(existing, cx);
+            if existing == target {
+                target = column.start;
+            } else if existing < target {
+                target -= 1;
+            }
         }
-        match side {
-            DropSide::Center => {
-                if let Some((pane, _)) = self.panes.get(target) {
-                    pane.update(cx, |p, cx| p.set_room(Some(room), cx));
-                }
-                self.focused = target;
+        if side == DropSide::Center {
+            if let Some((pane, _)) = self.panes.get(target) {
+                pane.update(cx, |p, cx| p.set_room(Some(room), cx));
             }
-            DropSide::Left | DropSide::Right => {
-                let at = if side == DropSide::Left { target } else { target + 1 };
-                self.push_pane(Some(room), at, window, cx);
-                self.focused = at.min(self.panes.len() - 1);
-            }
+            self.focused = target;
+        } else {
+            self.focused = self.add_pane(Some(room), target, side, window, cx);
         }
         self.sync_active(cx);
         self.persist(cx);
@@ -670,68 +675,72 @@ impl Workspace {
 
     pub fn persist(&self, cx: &App) {
         let rooms: Vec<SavedRoom> = self.rooms.iter().map(|r| r.read(cx).to_saved()).collect();
-        let mut panes = Vec::new();
-        let mut weights = Vec::new();
-        for (p, _) in &self.panes {
-            let p = p.read(cx);
-            if let Some(ix) = p.room.as_ref().and_then(|r| self.room_ix(r)) {
-                panes.push(ix);
-                weights.push(p.weight);
-            }
-        }
+        let (shown, slots) = self.arrangement(cx);
+        let panes = shown.iter().filter_map(|r| self.room_ix(r)).collect();
         {
             let mut cfg = config::config().write();
             cfg.rooms = rooms;
             cfg.settings.panes = panes;
-            cfg.settings.pane_weights = weights;
+            (cfg.settings.pane_weights, cfg.settings.pane_heights, cfg.settings.pane_below) = slots_apart(&slots);
         }
         config::save();
     }
 
-    /// Move the divider right of pane `i` to `x` (px from the left of the pane row).
+    /// Move the divider right of column `i` to `x` (px from the left of the columns).
     fn resize(&mut self, i: usize, x: f32, width: f32, cx: &mut Context<Self>) {
-        if i + 1 >= self.panes.len() || width <= 0.0 {
-            return;
-        }
-        let w: Vec<f32> = self.panes.iter().map(|(p, _)| p.read(cx).weight).collect();
-        let total: f32 = w.iter().sum();
-        let start: f32 = w[..i].iter().sum::<f32>() / total * width;
-        let pair = (w[i] + w[i + 1]) / total * width;
-        let min = MIN_PANE.min(pair / 2.0);
-        let left = (x - start).clamp(min, pair - min);
-        let (a, b) = (left / width * total, (pair - left) / width * total);
-        self.panes[i].0.update(cx, |p, _| p.weight = a);
-        self.panes[i + 1].0.update(cx, |p, _| p.weight = b);
+        let mut slots = self.slots(cx);
+        let columns = splits::columns(&slots);
+        let shares: Vec<f32> = columns.iter().map(|c| slots[c.start].width).collect();
+        let Some((a, b)) = splits::resize(&shares, i, x, width, MIN_PANE) else { return };
+        slots[columns[i].start].width = a;
+        slots[columns[i + 1].start].width = b;
+        self.set_slots(&slots, cx);
         cx.notify();
     }
 
-    fn reset_widths(&mut self, cx: &mut Context<Self>) {
-        for (p, _) in &self.panes {
-            p.update(cx, |p, _| p.weight = 1.0);
+    /// Move the line below split `i` to `y` (px from the top of its column).
+    fn resize_stacked(&mut self, i: usize, y: f32, height: f32, cx: &mut Context<Self>) {
+        let mut slots = self.slots(cx);
+        let column = splits::column_of(&slots, i);
+        let shares: Vec<f32> = slots[column.clone()].iter().map(|s| s.height).collect();
+        let Some((a, b)) = splits::resize(&shares, i - column.start, y, height, MIN_STACKED) else { return };
+        slots[i].height = a;
+        slots[i + 1].height = b;
+        self.set_slots(&slots, cx);
+        cx.notify();
+    }
+
+    fn reset_sizes(&mut self, cx: &mut Context<Self>) {
+        let mut slots = self.slots(cx);
+        for s in &mut slots {
+            (s.width, s.height) = (1., 1.);
         }
+        self.set_slots(&slots, cx);
         self.persist(cx);
         cx.notify();
+    }
+
+    /// The chats in the splits and how they're laid out, without empty splits.
+    fn arrangement(&self, cx: &App) -> (Vec<Entity<Room>>, Vec<Slot>) {
+        let mut slots = self.slots(cx);
+        let mut rooms: Vec<Option<Entity<Room>>> = self.panes.iter().map(|(p, _)| p.read(cx).room.clone()).collect();
+        for i in (0..rooms.len()).rev() {
+            if rooms[i].as_ref().is_none_or(|r| self.room_ix(r).is_none()) {
+                splits::remove(&mut slots, i);
+                rooms.remove(i);
+            }
+        }
+        (rooms.into_iter().flatten().collect(), slots)
     }
 
     // -----------------------------------------------------------------------
     // Saved layouts
     // -----------------------------------------------------------------------
 
-    fn current_layout(&self, cx: &App) -> (Vec<String>, Vec<f32>) {
-        let mut rooms = Vec::new();
-        let mut weights = Vec::new();
-        for (p, _) in &self.panes {
-            let p = p.read(cx);
-            if let Some(r) = &p.room {
-                rooms.push(r.read(cx).key());
-                weights.push(p.weight);
-            }
-        }
-        (rooms, weights)
-    }
-
     fn save_layout(&mut self, cx: &mut Context<Self>) {
-        let (rooms, weights) = self.current_layout(cx);
+        let (shown, slots) = self.arrangement(cx);
+        let rooms: Vec<String> = shown.iter().map(|r| r.read(cx).key()).collect();
+        let (weights, heights, below) = slots_apart(&slots);
         if rooms.is_empty() {
             return;
         }
@@ -741,7 +750,7 @@ impl Workspace {
             let mut cfg = config::config().write();
             let taken = |n: &str| cfg.layouts.iter().any(|l| l.name == n);
             let name = if !taken(&base) { base.clone() } else { (2..).map(|i| format!("{base} ({i})")).find(|n| !taken(n)).unwrap() };
-            cfg.layouts.push(config::SavedLayout { name, rooms, weights });
+            cfg.layouts.push(config::SavedLayout { name, rooms, weights, heights, below });
         }
         config::save();
         cx.notify();
@@ -752,7 +761,7 @@ impl Workspace {
             let cfg = config::config().read();
             match target {
                 Rename::Layout(i) => cfg.layouts.get(i).map(|l| l.name.clone()),
-                Rename::Folder(i) => cfg.folders.get(i).map(|f| f.name.clone()),
+                Rename::Folder(i) => cfg.folders.get(i).map(|f| f.title().to_string()),
             }
         };
         let Some(name) = name else { return };
@@ -775,7 +784,8 @@ impl Workspace {
         self.menu = None;
         let Some((target, input, _)) = self.renaming.take() else { return };
         let name = input.read(cx).value().trim().to_string();
-        if keep && !name.is_empty() {
+        // A folder can go without a name.
+        if keep && (!name.is_empty() || matches!(target, Rename::Folder(_))) {
             {
                 let mut cfg = config::config().write();
                 match target {
@@ -820,7 +830,7 @@ impl Workspace {
                         let existing = self.rooms[t].read(cx).folder.clone();
                         Some(existing.unwrap_or_else(|| {
                             let id = format!("f{}", crate::rt::SystemTime::now().duration_since(crate::rt::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
-                            config::config().write().folders.push(config::Folder { id: id.clone(), name: "Folder".into(), expanded: true });
+                            config::config().write().folders.push(config::Folder { id: id.clone(), name: String::new(), expanded: true });
                             self.rooms[t].update(cx, |r, _| r.folder = Some(id.clone()));
                             id
                         }))
@@ -932,9 +942,14 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The names of the chats in a folder.
+    fn folder_chats(&self, id: &str, cx: &App) -> String {
+        self.rooms.iter().map(|r| r.read(cx)).filter(|r| r.folder.as_deref() == Some(id)).map(|r| r.name.clone()).collect::<Vec<_>>().join(", ")
+    }
+
     fn new_folder_with(&mut self, ix: usize, cx: &mut Context<Self>) {
         let id = format!("f{}", crate::rt::SystemTime::now().duration_since(crate::rt::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
-        config::config().write().folders.push(config::Folder { id: id.clone(), name: "Folder".into(), expanded: true });
+        config::config().write().folders.push(config::Folder { id: id.clone(), name: String::new(), expanded: true });
         self.set_room_folder(ix, Some(id), cx);
     }
 
@@ -1039,21 +1054,24 @@ impl Workspace {
 
     fn restore_layout(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(layout) = config::config().read().layouts.get(ix).cloned() else { return };
-        let mut found: Vec<(Entity<Room>, f32)> = Vec::new();
-        for (i, key) in layout.rooms.iter().enumerate() {
-            if let Some(r) = self.rooms.iter().find(|r| &r.read(cx).key() == key) {
-                found.push((r.clone(), layout.weights.get(i).copied().unwrap_or(1.0)));
+        let mut slots = slots_from(&layout.weights, &layout.heights, &layout.below);
+        slots.resize(layout.rooms.len(), Slot::default());
+        let mut found: Vec<Entity<Room>> = Vec::new();
+        for (i, key) in layout.rooms.iter().enumerate().rev() {
+            match self.rooms.iter().find(|r| &r.read(cx).key() == key) {
+                Some(r) => found.insert(0, r.clone()),
+                // Its chat is gone.
+                None => splits::remove(&mut slots, i),
             }
         }
         if found.is_empty() {
             return;
         }
         self.panes.clear();
-        for (room, w) in found {
-            let at = self.panes.len();
-            self.push_pane(Some(room), at, window, cx);
-            self.panes[at].0.update(cx, |p, _| p.weight = w.max(0.05));
+        for room in found {
+            self.add_pane(Some(room), self.panes.len(), DropSide::Right, window, cx);
         }
+        self.set_slots(&slots, cx);
         self.focused = 0;
         self.sync_active(cx);
         self.persist(cx);
@@ -1404,13 +1422,20 @@ impl Workspace {
             )
             .child(
                 div().flex().items_center().gap_1().pr_1().children(self.render_web_links()).children(self.render_update_button(cx)).child(
+                    icon_button("tb-stack", "rows-2", 15.)
+                        .on_mouse_down(MouseButton::Left, stop)
+                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Add a split below".into()), cx))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.focused = this.add_pane(None, this.focused, DropSide::Bottom, window, cx);
+                            cx.notify();
+                        })),
+                )
+                .child(
                     icon_button("tb-split", "columns-2", 15.)
                         .on_mouse_down(MouseButton::Left, stop)
                         .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Add a split".into()), cx))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            let at = this.focused + 1;
-                            this.push_pane(None, at, window, cx);
-                            this.focused = at.min(this.panes.len() - 1);
+                            this.focused = this.add_pane(None, this.focused, DropSide::Right, window, cx);
                             cx.notify();
                         })),
                 ),
@@ -1549,6 +1574,8 @@ impl Workspace {
         let open = config::config().read().settings.sidebar_expanded;
         let progress = if full > 0. { (shown / full).clamp(0., 1.) } else { 0. };
         let edge = side();
+        // The Mentions page has no message box for it to sit beside, so there it's in the header.
+        let in_header = edge == config::SidebarSide::Top || self.mentions_page.is_some();
         // The arrow points the way the sidebar goes: toward its edge to hide it, away to show it.
         let pi = std::f32::consts::PI;
         let turn = match edge {
@@ -1558,9 +1585,13 @@ impl Workspace {
             config::SidebarSide::Bottom => pi * (0.5 - progress),
         };
         let header = if self.mentions_page.is_some() { mentions::HEADER } else { lay().header_height };
-        let height = if edge == config::SidebarSide::Top { SIDEBAR_BUTTON.min(header - 4.) } else { SIDEBAR_BUTTON };
+        let height = if in_header { SIDEBAR_BUTTON.min(header - 4.) } else { SIDEBAR_BUTTON };
         let handle = div().id("sidebar-handle").absolute();
         let handle = match edge {
+            config::SidebarSide::Left | config::SidebarSide::Right | config::SidebarSide::Bottom if in_header => {
+                let handle = handle.top(px((header - height) / 2.));
+                if edge == config::SidebarSide::Right { handle.right(px(shown + 6.)) } else { handle.left(px(if edge == config::SidebarSide::Left { shown } else { 0. } + 6.)) }
+            }
             config::SidebarSide::Left => handle.left(px(shown + 6.)).bottom(px(5.)),
             config::SidebarSide::Right => handle.right(px(shown + 6.)).bottom(px(5.)),
             config::SidebarSide::Top => handle.left(px(6.)).top(px(shown + (header - height) / 2.)),
@@ -1804,12 +1835,12 @@ impl Workspace {
             .tooltip(move |_, cx| TooltipView::build(TooltipContent::Rich(tooltip.clone()), cx))
             .on_click(cx.listener(move |this, ev: &gpui_kit::ClickEvent, window, cx| {
                 if ev.modifiers().control {
-                    this.show_room_in_split(ix, window, cx);
+                    this.show_room_in_split(ix, DropSide::Right, window, cx);
                 } else {
                     this.show_room(ix, cx);
                 }
             }))
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.show_room_in_split(ix, window, cx)))
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.show_room_in_split(ix, DropSide::Right, window, cx)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, window, cx| {
@@ -1839,7 +1870,10 @@ impl Workspace {
         let unread = members.iter().any(|ix| self.rooms[*ix].read(cx).unread > 0);
         let mention = members.iter().any(|ix| self.rooms[*ix].read(cx).unread_mention);
         let names: Vec<String> = members.iter().map(|ix| self.rooms[*ix].read(cx).name.clone()).collect();
-        let tip: SharedString = format!("{}\n{}", folder.name, names.join(", ")).into();
+        let names = names.join(", ");
+        let tip: SharedString = if folder.title().is_empty() { names.clone() } else { format!("{}\n{names}", folder.title()) }.into();
+        // A closed one without a name says who's in it, or there'd be nothing to tell it by.
+        let shown: String = if folder.title().is_empty() && !folder.expanded { names } else { folder.title().to_string() };
         let fid = folder.id.clone();
         let fid2 = folder.id.clone();
         let dragging_room = cx.has_active_drag() && !RESIZING.load(std::sync::atomic::Ordering::Relaxed);
@@ -1888,7 +1922,7 @@ impl Workspace {
                 .gap(px(6.))
                 .min_w_0()
                 .child(icon(if folder.expanded { "folder-open" } else { "folder" }, 13., if any_live && !folder.expanded { p.live } else { p.muted }))
-                .child(div().min_w_0().truncate().text_size(px(l.ui_font_size - 0.5)).text_color(c(color)).child(folder.name.clone()))
+                .child(div().min_w_0().truncate().text_size(px(l.ui_font_size - 0.5)).text_color(c(color)).child(shown))
                 .into_any_element()
         } else {
             div()
@@ -1939,7 +1973,7 @@ impl Workspace {
                 }),
             )
             .child(tile_body)
-            .on_drag(DraggedFolder { id: folder.id.clone(), name: folder.name.clone(), count: members.len() }, |d, _, _, cx| cx.new(|_| d.clone()))
+            .on_drag(DraggedFolder { id: folder.id.clone(), name: folder.title().to_string(), count: members.len() }, |d, _, _, cx| cx.new(|_| d.clone()))
             .when(dragging_room, |d| d.child(drop_zones(DropTarget::Folder(folder.id.clone()), cx)));
 
         // An open folder lists its chats after its tile, down a side bar or across a top or bottom one.
@@ -2389,12 +2423,12 @@ impl Workspace {
                     this.pop_out(ix, cx);
                 })));
                 if !shown && others_open {
-                    body = body.child(row("rm-split".into()).child(icon("columns-2", 14., p.muted)).child("Open side by side").on_click(cx.listener(
-                        move |this, _, window, cx| {
+                    for (id, icon_name, label, side) in [("rm-split", "columns-2", "Open beside", DropSide::Right), ("rm-stack", "rows-2", "Open below", DropSide::Bottom)] {
+                        body = body.child(row(id.into()).child(icon(icon_name, 14., p.muted)).child(label).on_click(cx.listener(move |this, _, window, cx| {
                             close(this);
-                            this.show_room_in_split(ix, window, cx);
-                        },
-                    )));
+                            this.show_room_in_split(ix, side, window, cx);
+                        })));
+                    }
                 }
                 body = body.child(
                     row("rm-pin".into())
@@ -2502,7 +2536,7 @@ impl Workspace {
                 body = body.child(sep()).child(heading("FOLDER".into()));
                 for f in folders.iter().filter(|f| Some(&f.id) != current.as_ref()) {
                     let id = f.id.clone();
-                    body = body.child(row(format!("rm-fd-{}", f.id).into()).child(icon("folder", 14., p.muted)).child(div().flex_1().truncate().child(format!("Move to {}", f.name))).on_click(
+                    body = body.child(row(format!("rm-fd-{}", f.id).into()).child(icon("folder", 14., p.muted)).child(div().flex_1().truncate().child(format!("Move to {}", if f.title().is_empty() { self.folder_chats(&f.id, cx) } else { f.title().to_string() }))).on_click(
                         cx.listener(move |this, _, _, cx| {
                             close(this);
                             this.set_room_folder(ix, Some(id.clone()), cx);
@@ -2538,7 +2572,7 @@ impl Workspace {
                 let folder = config::config().read().folders.get(fi).cloned()?;
                 match &self.renaming {
                     Some((Rename::Folder(ri), input, _)) if *ri == fi => {
-                        body = body.child(heading("RENAME FOLDER".into())).child(
+                        body = body.child(heading("FOLDER NAME".into())).child(
                             div()
                                 .p(px(4.))
                                 .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, _, cx| {
@@ -2553,7 +2587,7 @@ impl Workspace {
                     _ => {
                         let id = folder.id.clone();
                         body = body
-                            .child(div().px(px(8.)).py(px(6.)).font_weight(FontWeight::BOLD).text_size(px(l.ui_font_size)).truncate().child(folder.name.clone()))
+                            .child(div().px(px(8.)).py(px(6.)).font_weight(FontWeight::BOLD).text_size(px(l.ui_font_size)).truncate().child(if folder.title().is_empty() { self.folder_chats(&folder.id, cx) } else { folder.title().to_string() }))
                             .child(
                                 row("fd-toggle".into())
                                     .child(icon(if folder.expanded { "folder" } else { "folder-open" }, 14., p.muted))
@@ -2563,7 +2597,7 @@ impl Workspace {
                                         this.toggle_folder(&id, cx);
                                     })),
                             )
-                            .child(row("fd-rename".into()).child(icon("pencil", 14., p.muted)).child("Rename").on_click(cx.listener(
+                            .child(row("fd-rename".into()).child(icon("pencil", 14., p.muted)).child(if folder.title().is_empty() { "Name it" } else { "Rename" }).on_click(cx.listener(
                                 move |this, _, window, cx| this.start_rename(Rename::Folder(fi), window, cx),
                             )))
                             .child(sep())
@@ -2687,12 +2721,15 @@ impl Workspace {
         if layouts.is_empty() && !multi {
             return None;
         }
-        let (current, _) = self.current_layout(cx);
+        let (shown, slots) = self.arrangement(cx);
+        let current: Vec<String> = shown.iter().map(|r| r.read(cx).key()).collect();
+        let below = slots_apart(&slots).2;
         let across = side().horizontal();
         let mut col = div().flex().flex_none().items_center().gap(px(2.)).border_color(c(p.border_soft));
         col = if across { col.h_full().px_1().border_r_1() } else { col.flex_col().py_1().border_b_1() };
         for (i, layout) in layouts.iter().enumerate() {
-            let active = layout.rooms == current;
+            let stacked = slots_from(&layout.weights, &layout.heights, &layout.below);
+            let active = layout.rooms == current && slots_apart(&stacked).2 == below;
             let tip: SharedString = format!("{} · {} chats", layout.name, layout.rooms.len()).into();
             col = col.child(
                 div()
@@ -2775,9 +2812,11 @@ impl Render for Workspace {
         let target = if config::config().read().settings.sidebar_expanded { full_sidebar } else { 0. };
         let sidebar_w = self.animate_sidebar(target, window);
         let n = self.panes.len().max(1);
-        let total_weight: f32 = self.panes.iter().map(|(pn, _)| pn.read(cx).weight).sum::<f32>().max(0.01);
+        let slots = self.slots(cx);
+        let columns = splits::columns(&slots);
+        let total_width: f32 = columns.iter().map(|c| slots[c.start].width).sum::<f32>().max(0.01);
         let edge = side();
-        let row_w = width - if edge.horizontal() { 0. } else { sidebar_w } - 5.0 * (n as f32 - 1.0);
+        let row_w = width - if edge.horizontal() { 0. } else { sidebar_w } - 5.0 * (columns.len().max(1) as f32 - 1.0);
 
         // Hand each pane its layout props before it renders.
         let choices: Vec<(usize, String, bool, Vec<crate::model::Platform>)> = self
@@ -2793,9 +2832,10 @@ impl Render for Workspace {
         for (i, (pane, _)) in self.panes.iter().enumerate() {
             let choices = choices.clone();
             let room_ix = pane.read(cx).room.as_ref().and_then(|r| self.rooms.iter().position(|x| x == r));
+            let column_width = columns.iter().find(|c| c.contains(&i)).map_or(1., |c| slots[c.start].width);
             // Panes are cached views: only redraw one when what it shows changed.
             pane.update(cx, |pn, cx| {
-                let compact = row_w * pn.weight / total_weight < NARROW_PANE;
+                let compact = row_w * column_width / total_width < NARROW_PANE;
                 let changed = pn.room_ix != room_ix || pn.compact != compact || pn.focused != (i == focused) || pn.closable != (n > 1) || pn.choices != choices;
                 pn.room_ix = room_ix;
                 pn.compact = compact;
@@ -2803,11 +2843,11 @@ impl Render for Workspace {
                 pn.closable = n > 1;
                 pn.multi = n > 1;
                 pn.choices = choices;
-                // What's beside the sidebar button leaves room for it: the last split's message box when the sidebar is on the right, the first split's header when it's on top, else the first split's message box.
+                // What's beside the sidebar button leaves room for it: the last split's message box when the sidebar is on the right, the first split's header when it's on top, else the message box at the bottom of the first column.
                 let button = SIDEBAR_BUTTON_W + 6.;
                 let right = edge == config::SidebarSide::Right;
                 let top = edge == config::SidebarSide::Top;
-                let gutter = if i == 0 && !right && !top { button } else { 0. };
+                let gutter = if columns.first().is_some_and(|c| i + 1 == c.end) && !right && !top { button } else { 0. };
                 let gutter_top = if i == 0 && top { button } else { 0. };
                 let gutter_right = if i + 1 == n && right { button } else { 0. };
                 let changed = changed || pn.gutter != gutter || pn.gutter_right != gutter_right || pn.gutter_top != gutter_top;
@@ -2851,35 +2891,68 @@ impl Render for Workspace {
                     let x = f32::from(e.event.position.x - e.bounds.left());
                     this.resize(i, x, f32::from(e.bounds.size.width), cx);
                 }));
-            for (i, (pane, _)) in self.panes.iter().enumerate() {
-                if i > 0 {
+            // Each divider is a thin line in a wider strip to grab.
+            let even_out = |d: gpui_kit::Stateful<gpui_kit::Div>, cx: &mut Context<Self>| {
+                d.group("divider").flex().flex_none().items_center().justify_center().bg(c(p.bg)).tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Double-click to even out".into()), cx)).on_click(cx.listener(
+                    |this, ev: &gpui_kit::ClickEvent, _, cx| {
+                        if ev.click_count() >= 2 {
+                            this.reset_sizes(cx);
+                        }
+                    },
+                ))
+            };
+            for (ci, column) in columns.iter().enumerate() {
+                if ci > 0 {
                     row = row.child(
-                        div()
-                            .id(("divider", i))
-                            .group("divider")
-                            .flex()
-                            .justify_center()
+                        even_out(div().id(("divider", ci)), cx)
                             .w(px(5.))
                             .h_full()
-                            .flex_none()
-                            .bg(c(p.bg))
                             .cursor_col_resize()
                             .child(div().w(px(1.)).h_full().bg(c(p.border)).group_hover("divider", |s| s.w(px(3.)).bg(c(p.accent))))
-                                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Double-click to even out".into()), cx))
-                                .on_click(cx.listener(|this, ev: &gpui_kit::ClickEvent, _, cx| {
-                                    if ev.click_count() >= 2 {
-                                        this.reset_widths(cx);
-                                    }
-                                }))
-                                .on_drag(DividerDrag(i - 1), |_, _, _, cx| {
+                            .on_drag(DividerDrag(ci - 1), |_, _, _, cx| {
+                                RESIZING.store(true, std::sync::atomic::Ordering::Relaxed);
+                                cx.new(|_| NoPreview)
+                            }),
+                    );
+                }
+                let here = column.clone();
+                // Out of 100, because shares that add up to less than 1 wouldn't fill it.
+                let total_height: f32 = slots[column.clone()].iter().map(|s| s.height).sum::<f32>().max(0.01);
+                let mut stack = div()
+                    .id(("pane-column", ci))
+                    .flex()
+                    .flex_col()
+                    .h_full()
+                    .min_w_0()
+                    .flex_grow(slots[column.start].width / total_width * 100.)
+                    .flex_shrink(1.)
+                    .flex_basis(px(0.))
+                    .on_drag_move(cx.listener(move |this, e: &gpui_kit::DragMoveEvent<StackDrag>, _, cx| {
+                        let i = e.drag(cx).0;
+                        if here.contains(&i) {
+                            let y = f32::from(e.event.position.y - e.bounds.top());
+                            this.resize_stacked(i, y, f32::from(e.bounds.size.height), cx);
+                        }
+                    }));
+                for i in column.clone() {
+                    if i > column.start {
+                        stack = stack.child(
+                            even_out(div().id(("stack-divider", i)), cx)
+                                .h(px(5.))
+                                .w_full()
+                                .cursor_row_resize()
+                                .child(div().h(px(1.)).w_full().bg(c(p.border)).group_hover("divider", |s| s.h(px(3.)).bg(c(p.accent))))
+                                .on_drag(StackDrag(i - 1), |_, _, _, cx| {
                                     RESIZING.store(true, std::sync::atomic::Ordering::Relaxed);
                                     cx.new(|_| NoPreview)
                                 }),
-                    );
+                        );
+                    }
+                    // A cached view: redrawn only when the pane itself changes.
+                    let style = gpui_kit::StyleRefinement::default().flex().w_full().min_h_0().flex_grow(slots[i].height / total_height * 100.).flex_shrink(1.).flex_basis(px(0.));
+                    stack = stack.child(gpui_kit::AnyView::from(self.panes[i].0.clone()).cached(style));
                 }
-                let w = pane.read(cx).weight;
-                // A cached view: redrawn only when the pane itself changes.
-                row = row.child(gpui_kit::AnyView::from(pane.clone()).cached(gpui_kit::StyleRefinement::default().flex().h_full().min_w_0().flex_grow(w).flex_shrink(1.).flex_basis(px(0.))));
+                row = row.child(stack);
             }
             row.into_any_element()
         };
@@ -3059,6 +3132,16 @@ enum DropPos {
     After,
 }
 
+/// Saved shares as places. What's missing (older settings had only widths) is filled in.
+fn slots_from(widths: &[f32], heights: &[f32], below: &[bool]) -> Vec<Slot> {
+    let at = |i: usize| Slot { width: widths[i].max(0.05), height: heights.get(i).copied().unwrap_or(1.).max(0.05), below: i > 0 && below.get(i).copied().unwrap_or(false) };
+    (0..widths.len()).map(at).collect()
+}
+
+fn slots_apart(slots: &[Slot]) -> (Vec<f32>, Vec<f32>, Vec<bool>) {
+    (slots.iter().map(|s| s.width).collect(), slots.iter().map(|s| s.height).collect(), slots.iter().map(|s| s.below).collect())
+}
+
 /// A sidebar folder being dragged to a new place.
 #[derive(Clone)]
 struct DraggedFolder {
@@ -3085,7 +3168,7 @@ impl Render for DraggedFolder {
             .shadow_lg()
             .opacity(0.92)
             .child(icon("folder", 16., p.accent))
-            .child(div().text_size(px(13.)).text_color(c(p.text)).child(format!("{} ({})", self.name, self.count)))
+            .child(div().text_size(px(13.)).text_color(c(p.text)).child(if self.name.is_empty() { self.count.to_string() } else { format!("{} ({})", self.name, self.count) }))
     }
 }
 
