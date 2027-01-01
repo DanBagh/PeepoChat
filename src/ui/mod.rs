@@ -255,6 +255,10 @@ impl Workspace {
         });
 
         crate::rt::spawn(crate::emotes::load_globals());
+        crate::rt::spawn(async {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let _ = tokio::task::spawn_blocking(crate::cache::tidy).await;
+        });
         crate::emotes::edit::start();
         crate::platforms::eventsub::restart();
 
@@ -1682,7 +1686,7 @@ impl Workspace {
             .when(!names || edge.horizontal(), |d| d.justify_center())
             .items_center()
             .when(!edge.horizontal(), |d| d.w(px(width - 8.)).py(px(4.)))
-            .when(edge.horizontal(), |d| d.h(px(width - 8.)).px(px(4.)))
+            .when(edge.horizontal(), |d| d.h(px(if names { TAB_HEIGHT } else { width - 8. })).px(px(4.)))
             .when(names, |d| d.px(px(8.)))
             .when(names && edge.horizontal(), |d| d.max_w(px(170.)))
             .rounded(px(l.radius))
@@ -1694,11 +1698,13 @@ impl Workspace {
             .when(active, |d| {
                 let bar = div().absolute().bg(c(p.accent));
                 let inset = if names { 6. } else { 10. };
+                // Names can be on several rows, so there it's on the name rather than the window's edge.
+                let out = if names { 0. } else { -4. };
                 d.child(match edge {
                     config::SidebarSide::Left => bar.left(px(-4.)).top(px(inset)).bottom(px(inset)).w(px(3.)).rounded_r(px(2.)),
                     config::SidebarSide::Right => bar.right(px(-4.)).top(px(inset)).bottom(px(inset)).w(px(3.)).rounded_l(px(2.)),
-                    config::SidebarSide::Top => bar.top(px(-4.)).left(px(10.)).right(px(10.)).h(px(3.)).rounded_b(px(2.)),
-                    config::SidebarSide::Bottom => bar.bottom(px(-4.)).left(px(10.)).right(px(10.)).h(px(3.)).rounded_t(px(2.)),
+                    config::SidebarSide::Top => bar.top(px(out)).left(px(10.)).right(px(10.)).h(px(3.)).rounded_b(px(2.)),
+                    config::SidebarSide::Bottom => bar.bottom(px(out)).left(px(10.)).right(px(10.)).h(px(3.)).rounded_t(px(2.)),
                 })
             })
             .tooltip(move |_, cx| TooltipView::build(TooltipContent::Rich(tooltip.clone()), cx))
@@ -1825,7 +1831,7 @@ impl Workspace {
             .when(!names_only || across, |d| d.justify_center())
             .items_center()
             .when(!across, |d| d.w(px(width - 8.)).py(px(4.)))
-            .when(across, |d| d.h(px(width - 8.)).px(px(4.)))
+            .when(across, |d| d.h(px(if names_only { TAB_HEIGHT } else { width - 8. })).px(px(4.)))
             .when(names_only, |d| d.px(px(8.)))
             .when(names_only && across, |d| d.max_w(px(170.)))
             .rounded(px(l.radius))
@@ -1853,7 +1859,9 @@ impl Workspace {
             .gap(px(2.))
             .rounded(px(l.radius + 2.))
             .when(!across, |d| d.flex_col().w(px(width - 6.)).when(folder.expanded, |d| d.pb(px(2.))))
-            .when(across, |d| d.h(px(width - 6.)).when(folder.expanded, |d| d.pr(px(2.))))
+            .when(across && !names_only, |d| d.h(px(width - 6.)))
+            .when(across && names_only, |d| d.flex_wrap().max_w_full())
+            .when(across && folder.expanded, |d| d.pr(px(2.)))
             .when(folder.expanded, |d| d.bg(c(p.elevated)))
             .child(tile);
         if folder.expanded {
@@ -1879,7 +1887,9 @@ impl Workspace {
         let edge = side();
         let across = edge.horizontal();
         let mut items = div().id("rooms").flex().items_center().gap(px(4.)).flex_1();
-        items = if across { items.min_w_0().px_1().overflow_x_scroll() } else { items.flex_col().min_h_0().py_1().overflow_y_scroll() };
+        // Names along the top or bottom go on as many rows as they need, like Chatterino's tabs.
+        let rows = across && by_name();
+        items = if rows { items.relative().flex_wrap().p_1().child(measure_tabs()) } else if across { items.min_w_0().px_1().overflow_x_scroll() } else { items.flex_col().min_h_0().py_1().overflow_y_scroll() };
         for entry in self.sidebar_entries(cx) {
             items = items.child(match entry {
                 Entry::Room(ix) => self.render_room_item(ix, focused_room.as_ref(), &visible, cx),
@@ -1902,7 +1912,7 @@ impl Workspace {
                 .group("add-room")
                 .flex_none()
                 .size(px(if by_name() { 26. } else { avatar }))
-                .mt(px(2.))
+                .when(!across, |d| d.mt(px(2.)))
                 .rounded_full()
                 .flex()
                 .items_center()
@@ -1946,7 +1956,26 @@ impl Workspace {
         };
         bar.children(self.render_layouts(cx))
             .child(tools.child(search_btn).child(filter_btn))
-            .child(items)
+            .child(if rows { div().id("rows").flex_1().min_w_0().max_h_full().overflow_y_scroll().child(items).into_any_element() } else { items.into_any_element() })
+            .child(self.render_sidebar_end(cx))
+            .into_any_element()
+    }
+
+    /// Mentions and the account at the sidebar's end, arranged to take the least room from the chats.
+    fn render_sidebar_end(&self, cx: &mut Context<Self>) -> AnyElement {
+        let across = side().horizontal();
+        // Side by side where the sidebar is wide enough, above each other where a top or bottom one is tall enough.
+        let button = end_avatar() + 6.;
+        let row = if across { bar_size() < button * 2. + 8. } else { bar_size() >= button * 2. + 16. };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .when(row, |d| d.gap(px(6.)))
+            .when(!row, |d| d.flex_col().gap(px(2.)))
+            .when(across, |d| d.pl(px(2.)).pr(px(8.)))
+            .when(!across, |d| d.py(px(4.)))
             .child(self.render_mentions_button(cx))
             .child(self.render_account(cx))
             .into_any_element()
@@ -1958,20 +1987,13 @@ impl Workspace {
         let l = lay();
         let unread = crate::mentions::unread();
         let open = self.mentions_page.is_some();
-        let across = side().horizontal();
         div()
-            .flex()
             .flex_none()
-            .justify_center()
-            .items_center()
-            .border_color(c(p.border_soft))
-            .when(!across, |d| d.pt(px(6.)).border_t_1())
-            .when(across, |d| d.h_full().px(px(6.)).border_l_1())
             .child(
                 div()
                     .id("mentions-btn")
                     .relative()
-                    .size(px(36.))
+                    .size(px(end_avatar() + 6.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -2019,7 +2041,7 @@ impl Workspace {
         let l = lay();
         let accounts = config::config().read().accounts.all();
         let active: Vec<&config::Account> = Platform::ALL.iter().filter_map(|pl| accounts.iter().find(|a| a.platform == *pl && config::is_active(a))).collect();
-        let size = 30.;
+        let size = end_avatar();
         let first = active.first().copied();
         let inner = match first {
             Some(a) => match a.avatar_url.clone() {
@@ -2054,15 +2076,8 @@ impl Workspace {
             }
         };
         let open = matches!(self.menu, Some((SideMenu::Account, ..)));
-        let across = side().horizontal();
         div()
-            .flex()
             .flex_none()
-            .justify_center()
-            .items_center()
-            .border_color(c(p.border_soft))
-            .when(!across, |d| d.py(px(6.)).border_t_1())
-            .when(across, |d| d.h_full().px(px(6.)).border_l_1())
             .child(
                 div()
                     .id("account")
@@ -3061,12 +3076,41 @@ const NAMES_MIN: f32 = 84.;
 /// How wide the sidebar is when it lists names: see `Workspace::fit_names`.
 static NAMES_WIDTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(132f32.to_bits());
 
+/// How big the account's picture is at the end of the sidebar.
+fn end_avatar() -> f32 {
+    if by_name() { 22. } else { 28. }
+}
+
+/// How tall a name is when the sidebar lists them along the top or bottom.
+const TAB_HEIGHT: f32 = 28.;
+
+/// How much room the rows of names take along the top or bottom, measured as they're drawn.
+static TABS_HEIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Measures the element it's in, which holds the rows of names.
+fn measure_tabs() -> impl IntoElement {
+    use std::sync::atomic::Ordering;
+    gpui_kit::canvas(
+        |bounds, window, _| {
+            // However many there are, chat keeps most of the window.
+            let most = f32::from(window.viewport_size().height) * 0.4;
+            let height = f32::from(bounds.size.height).min(most).to_bits();
+            if TABS_HEIGHT.swap(height, Ordering::Relaxed) != height {
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// The sidebar's width, or its height along the top or bottom.
 fn bar_size() -> f32 {
     let compact = lay().sidebar_compact_width;
     match (by_name(), side().horizontal()) {
         (false, _) => compact,
-        (true, true) => compact.min(44.),
+        (true, true) => compact.min(44.).max(f32::from_bits(TABS_HEIGHT.load(std::sync::atomic::Ordering::Relaxed))),
         (true, false) => f32::from_bits(NAMES_WIDTH.load(std::sync::atomic::Ordering::Relaxed)),
     }
 }
@@ -3082,12 +3126,14 @@ fn menu_spot(pos: gpui_kit::Point<gpui_kit::Pixels>, end: bool, window: &Window)
     let l = lay();
     let past = px(bar_size() + 6.);
     let view = window.viewport_size();
+    // With names on several rows, next to the one clicked instead.
+    let rows = side().horizontal() && by_name() && !end;
     let along = |v: gpui_kit::Pixels| if end { v + px(14.) } else { v - px(8.) };
     match side() {
         config::SidebarSide::Left => (gpui_kit::point(past, along(pos.y)), if end { Anchor::BottomLeft } else { Anchor::TopLeft }),
         config::SidebarSide::Right => (gpui_kit::point(view.width - past, along(pos.y)), if end { Anchor::BottomRight } else { Anchor::TopRight }),
-        config::SidebarSide::Top => (gpui_kit::point(along(pos.x), px(l.titlebar_height) + past), if end { Anchor::TopRight } else { Anchor::TopLeft }),
-        config::SidebarSide::Bottom => (gpui_kit::point(along(pos.x), view.height - past), if end { Anchor::BottomRight } else { Anchor::BottomLeft }),
+        config::SidebarSide::Top => (gpui_kit::point(along(pos.x), if rows { pos.y + px(14.) } else { px(l.titlebar_height) + past }), if end { Anchor::TopRight } else { Anchor::TopLeft }),
+        config::SidebarSide::Bottom => (gpui_kit::point(along(pos.x), if rows { pos.y - px(14.) } else { view.height - past }), if end { Anchor::BottomRight } else { Anchor::BottomLeft }),
     }
 }
 
