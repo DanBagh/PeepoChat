@@ -563,7 +563,7 @@ fn echo_message(
     }
 }
 
-fn build_author(
+pub(crate) fn build_author(
     channel: &ChannelState,
     user_id: &str,
     login: &str,
@@ -733,11 +733,12 @@ pub fn handle_message(channel: &ChannelState, msg: &IrcMessage, my_logins: &[Str
                         kind = MessageKind::Event { accent: rgba_u32(0x755EBCFF) };
                         system_text = Some(SharedString::from("Sent an animated message"));
                     }
-                    _ if msg.tag("custom-reward-id").is_some() => {
-                        kind = MessageKind::Event { accent: rgba_u32(0x755EBCFF) };
-                        system_text = Some(SharedString::from("Redeemed a channel points reward"));
+                    _ => {
+                        if let Some(id) = msg.tag("custom-reward-id") {
+                            kind = MessageKind::Event { accent: rgba_u32(crate::rewards::ACCENT) };
+                            system_text = Some(crate::rewards::summary(channel, id).into());
+                        }
                     }
-                    _ => {}
                 }
             }
 
@@ -983,7 +984,10 @@ pub async fn history(channel: &ChannelState) -> anyhow::Result<Vec<Arc<ChatMessa
     let url = format!(
         "https://recent-messages.robotty.de/api/v2/recent-messages/{login}?limit=300&hide_moderation_messages=true&hide_moderated_messages=true"
     );
-    let v: serde_json::Value = crate::rt::http().get(url).send().await?.json().await?;
+    // The rewards first, as messages sent with one say which.
+    let ask = async { crate::rt::http().get(url).send().await?.json::<serde_json::Value>().await };
+    let (v, _) = futures::join!(ask, crate::rewards::load(channel));
+    let v = v?;
     let lines = v.get("messages").and_then(|m| m.as_array()).into_iter().flatten().filter_map(|l| l.as_str());
     Ok(parse_history(channel, lines))
 }

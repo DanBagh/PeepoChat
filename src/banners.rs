@@ -331,13 +331,14 @@ pub async fn kick_now(channel: &ChannelState, login: &str, room: Option<&Value>)
 // Twitch's socket
 // ---------------------------------------------------------------------------
 
-const CLIENT_ID: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
+pub const CLIENT_ID: &str = "kimne78kx3ncx6brgo4mv6wki5h1ko";
 const POLLS: &str = "polls";
 const PREDICTIONS: &str = "predictions-channel-v1";
 const PINS: &str = "pinned-chat-updates-v1";
-const TOPICS: [&str; 3] = [POLLS, PREDICTIONS, PINS];
+const POINTS: &str = "community-points-channel-v1";
+const TOPICS: [&str; 4] = [POLLS, PREDICTIONS, PINS, POINTS];
 /// Twitch takes 150 topics on one socket.
-const PER_SOCKET: usize = 50;
+const PER_SOCKET: usize = 37;
 
 type Watched = Arc<Mutex<HashMap<String, Weak<ChannelState>>>>;
 
@@ -355,6 +356,10 @@ pub fn watch(channel: &Arc<ChannelState>) {
     for s in sockets.iter() {
         let mut list = s.channels.lock();
         list.retain(|_, c| c.strong_count() > 0);
+        // Connected again.
+        if list.get(&id).is_some_and(|c| std::ptr::eq(c.as_ptr(), Arc::as_ptr(channel))) {
+            return;
+        }
         // The same channel can be open again before it was noticed gone.
         if list.len() < PER_SOCKET && !list.contains_key(&id) {
             list.insert(id.clone(), Arc::downgrade(channel));
@@ -399,9 +404,11 @@ fn request(kind: &str, channel: &str) -> Vec<Message> {
     TOPICS
         .iter()
         .map(|topic| {
-            let id = format!("{topic}.{channel}");
+            let topic = format!("{topic}.{channel}");
+            // Twitch refuses an id over 36 letters.
+            let id = topic.replace("community-points-channel-v1", "points");
             let mut v = json!({ "type": kind, "id": format!("{kind}.{id}"), "timestamp": Utc::now().to_rfc3339() });
-            v[kind] = if kind == "subscribe" { json!({ "id": id, "type": "pubsub", "pubsub": { "topic": id } }) } else { json!({ "id": id }) };
+            v[kind] = if kind == "subscribe" { json!({ "id": id, "type": "pubsub", "pubsub": { "topic": topic } }) } else { json!({ "id": id }) };
             Message::text(v.to_string())
         })
         .collect()
@@ -457,7 +464,11 @@ async fn session(channels: &Watched, added: &mut UnboundedReceiver<String>) -> a
                         let Some(data) = v.pointer("/notification/pubsub").and_then(Value::as_str).and_then(|s| serde_json::from_str(s).ok()) else { continue };
                         let channel = channels.lock().get(id).and_then(Weak::upgrade);
                         if let Some(channel) = channel {
-                            twitch_event(&channel, topic, &data);
+                            if topic == "points" {
+                                crate::rewards::show(&channel, &data);
+                            } else {
+                                twitch_event(&channel, topic, &data);
+                            }
                         }
                     }
                     Some("reconnect") => return Ok(()),
