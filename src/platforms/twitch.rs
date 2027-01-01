@@ -1037,7 +1037,25 @@ pub async fn user_log_month(channel: &ChannelState, user_login: &str, year: u32,
     let login = channel.info.read().login.to_lowercase();
     let url = format!("https://logs.ivr.fi/channel/{login}/user/{}/{year}/{month}?raw", user_login.to_lowercase());
     let text = crate::rt::http().get(url).send().await?.error_for_status()?.text().await?;
-    Ok(parse_history(channel, text.lines()))
+    Ok(with_bans(channel, &text))
+}
+
+/// A chatter's logged messages, with when they were timed out or banned.
+fn with_bans(channel: &ChannelState, log: &str) -> Vec<Arc<ChatMessage>> {
+    let mut out = parse_history(channel, log.lines());
+    for msg in log.lines().filter_map(parse_irc).filter(|m| m.command == "CLEARCHAT") {
+        let Some(at) = msg.tag("tmi-sent-ts").and_then(|t| t.parse().ok()).and_then(chrono::DateTime::from_timestamp_millis) else { continue };
+        for ev in handle_message(channel, &msg, &[]) {
+            if let ChatEvent::Message(mut m) = ev {
+                if let Some(mm) = Arc::get_mut(&mut m) {
+                    mm.received_at = at.with_timezone(&Local);
+                }
+                out.push(m);
+            }
+        }
+    }
+    out.sort_by_key(|m| m.received_at);
+    out
 }
 
 /// Turn raw IRC lines from a history or log service into faded chat messages.

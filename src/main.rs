@@ -42,6 +42,8 @@ mod tokenize;
 mod translate;
 mod ui;
 mod update;
+#[cfg_attr(target_family = "wasm", path = "web/upload.rs")]
+mod upload;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;

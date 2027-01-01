@@ -170,6 +170,8 @@ pub struct Settings {
     pub anonymous_mode: bool,
     /// Get the same message past Twitch twice in a row.
     pub allow_repeats: bool,
+    /// What happens to a picture or video pasted in a message box.
+    pub uploads: crate::upload::Uploads,
     /// New messages push the chat up smoothly.
     pub smooth_chat: bool,
     /// Language messages are translated into.
@@ -325,6 +327,7 @@ impl Default for Settings {
             streamer_mode: false,
             anonymous_mode: false,
             allow_repeats: false,
+            uploads: Default::default(),
             smooth_chat: true,
             translate_to: "en".into(),
             chat_banners: true,

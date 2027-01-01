@@ -20,6 +20,7 @@ use crate::sounds::{Alert, Sound};
 use crate::ui::theme::*;
 use crate::ui::theme_editor::{ThemeEditor, ThemeEditorEvent};
 use crate::ui::widgets::{pill, button, icon, platform_glyph};
+use crate::upload::Host;
 
 pub enum SettingsEvent {
     AccountsChanged,
@@ -89,6 +90,7 @@ const INDEX: &[(Page, &str, &str)] = &[
     (Page::Chat, "Platform icons", "merged"),
     (Page::Chat, "Smooth chat", "animation scroll glide"),
     (Page::Chat, "Send the same message twice", "identical duplicate repeat filter bypass spam 30 seconds"),
+    (Page::Chat, "Pasted images and videos", "upload paste clipboard picture screenshot catbox litterbox host link"),
     (Page::Chat, "Dim older messages", "history fade grey gray recent"),
     (Page::Chat, "Polls, predictions and pins", "banner pinned"),
     (Page::Chat, "Channel point redeems", "rewards redemption"),
@@ -198,6 +200,8 @@ pub struct SettingsPanel {
     ignored_users: Entity<InputState>,
     ignored_phrases: Entity<InputState>,
     quiet_users: Entity<InputState>,
+    /// Your own upload host: address, form field and where the link is.
+    upload_host: [Entity<InputState>; 3],
     _subs: Vec<Subscription>,
     _task: Option<Task<()>>,
     /// Result of the last "Check for updates" press.
@@ -245,7 +249,9 @@ impl SettingsPanel {
         let ignored_users = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. nightbot, streamelements").default_value(users));
         let ignored_phrases = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. spoiler, !gamble").default_value(phrases));
         let quiet_users = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. nightbot, streamelements").default_value(quiet));
-        for input in [&ignored_users, &ignored_phrases, &quiet_users] {
+        let to = config::config().read().settings.uploads.clone();
+        let upload_host = [("https://example.com/upload", to.url), ("file", to.field), ("{data.link}", to.link)].map(|(hint, value)| cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(value)));
+        for input in [&ignored_users, &ignored_phrases, &quiet_users].into_iter().chain(&upload_host) {
             subs.push(cx.subscribe(input, |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. } | InputEvent::Change) {
                     this.save_inputs(cx);
@@ -283,6 +289,7 @@ impl SettingsPanel {
             ignored_users,
             ignored_phrases,
             quiet_users,
+            upload_host,
             _subs: subs,
             _task: None,
             update_note: None,
@@ -330,10 +337,12 @@ impl SettingsPanel {
         let per_account: Vec<((Platform, String), Vec<String>)> = self.account_words.iter().map(|(k, i)| (k.clone(), split_words(&i.read(cx).value()))).collect();
         let ignored_users = split_words(&self.ignored_users.read(cx).value());
         let quiet_users = split_words(&self.quiet_users.read(cx).value());
+        let upload_host = self.upload_host.each_ref().map(|i| i.read(cx).value().trim().to_string());
         let ignored_phrases: Vec<String> = self.ignored_phrases.read(cx).value().split(',').map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect();
         {
             let mut cfg = config::config().write();
             cfg.settings.mention_words = words;
+            [cfg.settings.uploads.url, cfg.settings.uploads.field, cfg.settings.uploads.link] = upload_host;
             if cfg.settings.ignored_users != ignored_users || cfg.settings.ignored_phrases != ignored_phrases || cfg.settings.quiet_users != quiet_users {
                 cfg.settings.quiet_users = quiet_users;
                 cfg.settings.ignored_users = ignored_users;
@@ -908,6 +917,21 @@ impl SettingsPanel {
             ))
             .child(Self::toggle("Streamer mode", "Hides link previews, stream images and notifications", s.streamer_mode, |s, v| s.streamer_mode = v, cx))
             .child(Self::toggle("Send the same message twice", "Twitch blocks repeats within 30 seconds", s.allow_repeats, |s, v| s.allow_repeats = v, cx))
+            .child(Self::choice(
+                "uploads",
+                "Pasted images and videos",
+                "Uploaded, with the link put in the message box",
+                vec![(Host::Off, "Off"), (Host::Catbox, "Catbox"), (Host::Litterbox, "Litterbox, for 3 days"), (Host::Custom, "Your own host")],
+                s.uploads.host,
+                |s, v| s.uploads.host = v,
+                cx,
+            ))
+            .when(s.uploads.host == Host::Custom, |d| {
+                let labels = ["Address", "Form field", "Link in the answer (empty if it is the answer)"];
+                d.child(card().flex().flex_col().gap_2().children(labels.into_iter().zip(&self.upload_host).map(|(label, input)| {
+                    div().flex().flex_col().gap_1().child(div().text_size(px(12.)).text_color(c(pal().muted)).child(label)).child(Input::new(input))
+                })))
+            })
             .child(Self::toggle("Anonymous mode", "Keeps you out of the viewer list on Twitch", s.anonymous_mode, |s, v| s.anonymous_mode = v, cx))
             // A web page can't see other programs.
             .when(!WEB, |d| d.child(Self::toggle("Streamer mode while OBS runs", "", s.streamer_mode_obs, |s, v| s.streamer_mode_obs = v, cx)))
@@ -1929,6 +1953,7 @@ impl Render for SettingsPanel {
             .text_color(c(p.text))
             .text_size(px(l.ui_font_size))
             .font_family(SharedString::from(t.fonts.ui.clone()))
+            .child(crate::ui::autoscroll::watch(window))
             .child(titlebar)
             .child(div().flex_1().min_h_0().flex().child(nav).child(body))
     }

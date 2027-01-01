@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Paste an image or video into the message box to upload it. You see its progress, and its link is put in the message box. Choose the host, or turn it off, in Settings > Chat.
+- Click an unban request to see that person's messages in the chat, including when they were banned. Answer there and go on to the next one.
+- Timeouts and bans show among the older messages on a user card.
+- Scrolling with the middle mouse button works everywhere, not only in chats.
+
+### Changed
+
+- An open thread sits right on top of the message box, like a small split, instead of floating over the chat.
+
 ## [0.1.0-preview.12] - 2027-01-01
 
 ### Added

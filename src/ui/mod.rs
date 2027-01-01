@@ -2,6 +2,7 @@
 //! panes side by side, and overlays.
 
 pub mod add_channel;
+pub mod autoscroll;
 pub mod banners;
 pub mod chatters;
 pub mod embed;
@@ -22,6 +23,8 @@ pub mod settings;
 pub mod splits;
 pub mod theme_editor;
 pub mod theme;
+#[cfg_attr(target_family = "wasm", path = "../web/uploads.rs")]
+pub mod uploads;
 pub mod usercard;
 pub mod widgets;
 
@@ -2086,7 +2089,10 @@ impl Workspace {
                     this.show_room(ix, cx);
                 }
             }))
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| this.show_room_in_split(ix, DropSide::Right, window, cx)))
+            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.show_room_in_split(ix, DropSide::Right, window, cx)
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &gpui_kit::MouseDownEvent, window, cx| {
@@ -3336,6 +3342,7 @@ impl Render for Workspace {
                     cx.notify();
                 }
             }))
+            .child(autoscroll::watch(window))
             .child(titlebar)
             .child({
                 // The sidebar goes first on the left and top, last on the right and bottom.
@@ -3656,6 +3663,7 @@ impl Render for Popout {
             .text_size(px(l.ui_font_size))
             .font_family(SharedString::from(t.fonts.ui.clone()))
             .capture_any_mouse_down(blur_on_click)
+            .child(autoscroll::watch(window))
             .child(titlebar)
             .child(div().flex().flex_1().min_h_0().child(self.pane.clone()));
         let root = root.child(select::watch());

@@ -32,9 +32,10 @@ emojis = "0.9.1"
 # Desktop: native windows, a tokio runtime and OS integrations.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 gpui-kit = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util", "fs"] }
 tokio-tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "brotli", "http2"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "brotli", "http2", "multipart", "stream"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 keyring = { version = "3", features = ["windows-native", "apple-native"] }
 dirs = "6"
 env_logger = "0.11"

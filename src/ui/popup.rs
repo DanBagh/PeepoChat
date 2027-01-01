@@ -271,6 +271,7 @@ impl Render for Popup {
             .on_mouse_down(MouseButton::Left, close)
             .on_mouse_down(MouseButton::Right, close)
             .on_mouse_down(MouseButton::Middle, close)
+            .child(crate::ui::autoscroll::watch(window))
             .child((self.content)(self.place, window, cx))
     }
 }

@@ -19,7 +19,8 @@ use gpui_kit::{
 use gpui_kit::WindowOptions;
 
 use crate::config;
-use crate::model::{Author, ChatMessage, Platform};
+use crate::model::{Author, ChannelKey, ChatMessage, Platform};
+use crate::platforms::moderation::UnbanRequest;
 use crate::platforms::users::{ModAccess, ModAction, Role, UserProfile, short_duration};
 use crate::ui::compact_number;
 use crate::ui::message::{RowCtx, render_dated};
@@ -63,7 +64,32 @@ pub fn card_size(room: &WeakEntity<Room>, author: &Author, cx: &App) -> gpui_kit
 /// Open a user card window around `at` (in `from`'s coordinates).
 #[cfg(not(target_family = "wasm"))]
 pub fn open_user_card(room: WeakEntity<Room>, author: Author, from: &Window, at: Point<Pixels>, cx: &mut App) {
-    let size = card_size(&room, &author, cx);
+    open(room, author, None, from, at, cx);
+}
+
+/// Open the card of someone asking to be unbanned, to decide with their messages in view. The card then goes on to the others who asked.
+pub fn open_unban_requests(room: WeakEntity<Room>, channel: ChannelKey, list: Vec<UnbanRequest>, at_ix: usize, from: &Window, at: Point<Pixels>, cx: &mut App) {
+    let Some(author) = list.get(at_ix).map(|r| requester(&channel, r)) else { return };
+    open(room, author, Some(Requests { channel, list, at: at_ix, busy: false }), from, at, cx);
+}
+
+/// People waiting for an answer, and which of them the card is showing.
+struct Requests {
+    channel: ChannelKey,
+    list: Vec<UnbanRequest>,
+    at: usize,
+    busy: bool,
+}
+
+fn requester(channel: &ChannelKey, r: &UnbanRequest) -> Author {
+    Author { platform: channel.platform, id: r.user_id.clone(), login: r.login.clone(), display_name: r.name.clone().into(), color: None, badges: Vec::new(), paint: None }
+}
+
+fn open(room: WeakEntity<Room>, author: Author, requests: Option<Requests>, from: &Window, at: Point<Pixels>, cx: &mut App) {
+    let mut size = card_size(&room, &author, cx);
+    if requests.is_some() {
+        size.height += px(90.);
+    }
     let (bounds, display_id) = crate::ui::place::around(from, at, size, cx);
     let options = WindowOptions {
         window_bounds: Some(bounds),
@@ -73,7 +99,11 @@ pub fn open_user_card(room: WeakEntity<Room>, author: Author, from: &Window, at:
         titlebar: Some(gpui_kit::TitlebarOptions { title: Some(format!("{} - PeepoChat", author.display_name).into()), ..TitleBar::title_bar_options() }),
         ..TitleBar::window_options()
     };
-    gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| UserCard::new(room, author, window, cx))).detach_and_log_err(cx);
+    gpui_kit::open_window(options, cx, move |window, cx| cx.new(|cx| {
+        let mut card = UserCard::new(room, author, window, cx);
+        card.requests = requests;
+        card
+    })).detach_and_log_err(cx);
 }
 
 pub struct UserCard {
@@ -101,6 +131,7 @@ pub struct UserCard {
     editing: Option<(Entity<InputState>, Subscription)>,
     /// Block was pressed once; it asks first.
     confirm_block: bool,
+    requests: Option<Requests>,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -210,6 +241,7 @@ impl UserCard {
             role: Role::of(&author),
             editing: None,
             confirm_block: false,
+            requests: None,
             room,
             author,
             profile: None,
@@ -309,8 +341,8 @@ impl UserCard {
                         }
                         if done || none_left {
                             this.end_note = Some("Start of this chatter's logs".into());
-                        } else if added == 0 {
-                            // A month with nothing new (all already shown): keep going.
+                        } else if added == 0 || this.messages.len() < 30 {
+                            // Too little to go by yet: keep going.
                             this.load_older(cx);
                         }
                     }
@@ -341,6 +373,101 @@ impl UserCard {
                 cx.notify();
             });
         }));
+    }
+
+    /// Show the card of another person asking to be unbanned.
+    fn show_request(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut requests) = self.requests.take_if(|r| !r.busy) else { return };
+        let Some(r) = requests.list.get(at) else {
+            self.requests = Some(requests);
+            return;
+        };
+        let author = requester(&requests.channel, r);
+        window.set_window_title(&format!("{} - PeepoChat", author.display_name));
+        requests.at = at;
+        let (pinned, was_active) = (self.pinned, self.was_active);
+        *self = Self { pinned, was_active, requests: Some(requests), ..Self::new(self.room.clone(), author, window, cx) };
+        cx.notify();
+    }
+
+    /// Answer the request on show, then go on to the next one.
+    fn answer_request(&mut self, approve: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(requests) = self.requests.as_mut().filter(|r| !r.busy) else { return };
+        let Some(req) = requests.list.get(requests.at).cloned() else { return };
+        let channel = requests.channel.clone();
+        let Ok(answer) = self.room.update(cx, |r, cx| r.answer_unban(&channel, &req, approve, cx)) else { return };
+        requests.busy = true;
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let res = answer.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(requests) = this.requests.as_mut() else { return };
+                requests.busy = false;
+                if res.is_ok() {
+                    requests.list.retain(|r| r.id != req.id);
+                    let next = requests.at.min(requests.list.len().saturating_sub(1));
+                    if requests.list.is_empty() {
+                        this.requests = None;
+                    } else {
+                        this.show_request(next, window, cx);
+                    }
+                }
+                this.note = Some(match res {
+                    Ok(t) => (true, t),
+                    Err(e) => (false, e),
+                });
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn render_request(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = pal();
+        let requests = self.requests.as_ref()?;
+        let (at, n) = (requests.at, requests.list.len());
+        let r = requests.list.get(at)?;
+        let go = |id: &'static str, icon_name: &'static str, tip: &'static str, to: Option<usize>, cx: &mut Context<Self>| {
+            icon_button(id, icon_name, 15.).tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(tip.into()), cx)).map(|d| match to {
+                Some(to) => d.on_click(cx.listener(move |this, _, window, cx| this.show_request(to, window, cx))),
+                None => d.opacity(0.3),
+            })
+        };
+        let busy = requests.busy;
+        let date = r.at.map(|at| at.format("%-d %b %Y").to_string()).unwrap_or_default();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded(px(6.))
+                .bg(c(p.bg))
+                .when(busy, |d| d.opacity(0.5))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(div().flex_1().min_w_0().truncate().text_size(px(11.)).text_color(c(p.faint)).child(format!("Unban request · {date}")))
+                        .when(n > 1, |d| {
+                            d.child(go("uc-req-prev", "chevron-left", "Previous request", at.checked_sub(1), cx))
+                                .child(div().text_size(px(11.)).text_color(c(p.muted)).child(format!("{}/{n}", at + 1)))
+                                .child(go("uc-req-next", "chevron-right", "Next request", Some(at + 1).filter(|i| *i < n), cx))
+                        })
+                        .child(
+                            icon_button("uc-req-yes", "check", 15.)
+                                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Unban".into()), cx))
+                                .on_click(cx.listener(|this, _, window, cx| this.answer_request(true, window, cx))),
+                        )
+                        .child(
+                            icon_button("uc-req-no", "x", 15.)
+                                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Deny".into()), cx))
+                                .on_click(cx.listener(|this, _, window, cx| this.answer_request(false, window, cx))),
+                        ),
+                )
+                .child(div().id("uc-req-text").max_h(px(70.)).overflow_y_scroll().text_size(px(12.5)).text_color(c(p.text_dim)).child(r.text.clone()))
+                .into_any_element(),
+        )
     }
 
     /// Block or unblock the chatter on Twitch.
@@ -526,6 +653,7 @@ impl UserCard {
             .pt_2()
             .child(div().flex().gap_3().items_start().child(avatar).child(facts.flex_1()))
             .when_some(bio, |d, bio| d.child(div().text_size(px(12.)).text_color(c(p.muted)).line_clamp(3).child(bio)))
+            .children(self.render_request(cx))
             .child(self.render_actions(cx))
             .into_any_element()
     }
@@ -795,7 +923,7 @@ fn avatar_menu(url: String, at: Point<Pixels>, window: &mut Window, cx: &mut App
 }
 
 impl Render for UserCard {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal();
         let l = lay();
         let t = th();
@@ -845,6 +973,7 @@ impl Render for UserCard {
             .text_color(c(p.text))
             .text_size(px(l.ui_font_size))
             .font_family(SharedString::from(t.fonts.ui.clone()))
+            .child(crate::ui::autoscroll::watch(window))
             .child(titlebar)
             .child(self.render_header(cx))
             .child(self.render_messages(cx))

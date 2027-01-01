@@ -5418,6 +5418,7 @@ dependencies = [
  "gloo-timers",
  "gpui-kit",
  "gpui_platform_web",
+ "image",
  "js-sys",
  "keyring",
  "linkify",
