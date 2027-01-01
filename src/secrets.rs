@@ -290,3 +290,27 @@ pub fn set_points(user_id: &str, token: Option<&str>) {
     }
     crate::config::save();
 }
+
+/// The token for an upload host, by its address.
+pub fn upload(site: &str) -> Option<String> {
+    let json = supported().then(|| read(&key("upload", site)).inspect_err(|e| log::warn!("could not read the upload token: {e}")).ok()).flatten()?;
+    serde_json::from_str(&json).ok()
+}
+
+/// Keep an upload host's token, or forget it.
+pub fn set_upload(site: &str, token: Option<&str>) {
+    let k = key("upload", site);
+    let stored = match token {
+        Some(t) => supported() && write(&k, &t).inspect_err(|e| log::warn!("could not store the upload token, keeping it in config.json: {e}")).is_ok(),
+        None => !supported() || delete(&k).inspect_err(|e| log::warn!("could not delete the upload token: {e}")).is_ok(),
+    };
+    {
+        let mut cfg = crate::config::config().write();
+        let tokens = &mut cfg.settings.uploads.tokens;
+        match token {
+            Some(t) => tokens.insert(site.into(), if stored { String::new() } else { t.into() }),
+            None => tokens.remove(site),
+        };
+    }
+    crate::config::save();
+}

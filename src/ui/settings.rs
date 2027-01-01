@@ -90,7 +90,7 @@ const INDEX: &[(Page, &str, &str)] = &[
     (Page::Chat, "Platform icons", "merged"),
     (Page::Chat, "Smooth chat", "animation scroll glide"),
     (Page::Chat, "Send the same message twice", "identical duplicate repeat filter bypass spam 30 seconds"),
-    (Page::Chat, "Pasted images and videos", "upload paste clipboard picture screenshot catbox litterbox host link"),
+    (Page::Chat, "Pasted images and videos", "upload paste clipboard picture screenshot catbox litterbox zipline host link token"),
     (Page::Chat, "Dim older messages", "history fade grey gray recent"),
     (Page::Chat, "Polls, predictions and pins", "banner pinned"),
     (Page::Chat, "Channel point redeems", "rewards redemption"),
@@ -200,8 +200,9 @@ pub struct SettingsPanel {
     ignored_users: Entity<InputState>,
     ignored_phrases: Entity<InputState>,
     quiet_users: Entity<InputState>,
-    /// Your own upload host: address, form field and where the link is.
-    upload_host: [Entity<InputState>; 3],
+    /// Your own upload host: address, form field and where the link is. Then where your Zipline is.
+    upload_host: [Entity<InputState>; 4],
+    upload_note: Option<String>,
     _subs: Vec<Subscription>,
     _task: Option<Task<()>>,
     /// Result of the last "Check for updates" press.
@@ -250,7 +251,7 @@ impl SettingsPanel {
         let ignored_phrases = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. spoiler, !gamble").default_value(phrases));
         let quiet_users = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. nightbot, streamelements").default_value(quiet));
         let to = config::config().read().settings.uploads.clone();
-        let upload_host = [("https://example.com/upload", to.url), ("file", to.field), ("{data.link}", to.link)].map(|(hint, value)| cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(value)));
+        let upload_host = [("https://example.com/upload", to.url), ("file", to.field), ("{data.link}", to.link), ("zipline.example.com", to.zipline)].map(|(hint, value)| cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(value)));
         for input in [&ignored_users, &ignored_phrases, &quiet_users].into_iter().chain(&upload_host) {
             subs.push(cx.subscribe(input, |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. } | InputEvent::Change) {
@@ -290,6 +291,7 @@ impl SettingsPanel {
             ignored_phrases,
             quiet_users,
             upload_host,
+            upload_note: None,
             _subs: subs,
             _task: None,
             update_note: None,
@@ -342,7 +344,7 @@ impl SettingsPanel {
         {
             let mut cfg = config::config().write();
             cfg.settings.mention_words = words;
-            [cfg.settings.uploads.url, cfg.settings.uploads.field, cfg.settings.uploads.link] = upload_host;
+            [cfg.settings.uploads.url, cfg.settings.uploads.field, cfg.settings.uploads.link, cfg.settings.uploads.zipline] = upload_host;
             if cfg.settings.ignored_users != ignored_users || cfg.settings.ignored_phrases != ignored_phrases || cfg.settings.quiet_users != quiet_users {
                 cfg.settings.quiet_users = quiet_users;
                 cfg.settings.ignored_users = ignored_users;
@@ -924,16 +926,17 @@ impl SettingsPanel {
                 "uploads",
                 "Pasted images and videos",
                 "Uploaded, with the link put in the message box",
-                vec![(Host::Off, "Off"), (Host::Catbox, "Catbox"), (Host::Litterbox, "Litterbox, for 3 days"), (Host::Custom, "Your own host")],
+                vec![(Host::Off, "Off"), (Host::Catbox, "Catbox"), (Host::Litterbox, "Litterbox, for 3 days"), (Host::Zipline, "Zipline"), (Host::Custom, "Your own host")],
                 s.uploads.host,
                 |s, v| s.uploads.host = v,
                 cx,
             ))
             .when(s.uploads.host == Host::Custom, |d| {
                 let labels = ["Address", "Form field", "Link in the answer (empty if it is the answer)"];
-                d.child(card().flex().flex_col().gap_2().children(labels.into_iter().zip(&self.upload_host).map(|(label, input)| {
-                    div().flex().flex_col().gap_1().child(div().text_size(px(12.)).text_color(c(pal().muted)).child(label)).child(Input::new(input))
-                })))
+                d.child(card().flex().flex_col().gap_2().children(labels.into_iter().zip(&self.upload_host).map(|(label, input)| labelled(label, Input::new(input)))).child(labelled("Token, if it needs one", self.upload_token(&s.uploads, cx))))
+            })
+            .when(s.uploads.host == Host::Zipline, |d| {
+                d.child(card().flex().flex_col().gap_2().child(labelled("Address", Input::new(&self.upload_host[3]))).child(labelled("Token, from your user menu in Zipline", self.upload_token(&s.uploads, cx))))
             })
             .child(Self::toggle("Anonymous mode", "Keeps you out of the viewer list on Twitch", s.anonymous_mode, |s, v| s.anonymous_mode = v, cx))
             // A web page can't see other programs.
@@ -1746,6 +1749,38 @@ impl SettingsPanel {
         cx.notify();
     }
 
+    /// The token of the chosen upload host: paste one, or take it away.
+    fn upload_token(&self, to: &crate::upload::Uploads, cx: &mut Context<Self>) -> impl IntoElement {
+        let row = div().flex().items_center().gap_2();
+        let row = if to.has_token() {
+            row.child(icon("check", 14., pal().accent)).child(div().text_size(px(12.5)).child("Saved")).child(button("upload-token-off", "Remove", false).on_click(cx.listener(|this, _, _, cx| {
+                let site = config::config().read().settings.uploads.token_for();
+                if let Some(site) = site {
+                    crate::secrets::set_upload(&site, None);
+                }
+                this.upload_note = None;
+                cx.notify();
+            })))
+        } else {
+            row.child(button("upload-token", "Paste token", true).on_click(cx.listener(|this, _, _, cx| {
+                this.save_inputs(cx);
+                let pasted = cx.read_from_clipboard().and_then(|i| i.text()).unwrap_or_default();
+                let to = config::config().read().settings.uploads.clone();
+                this.upload_note = Some("Checking…".into());
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let res = crate::rt::run(crate::upload::connect(to, pasted)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.upload_note = res.err().map(|e| format!("{e:#}"));
+                        cx.notify();
+                    });
+                })
+                .detach();
+            })))
+        };
+        row.when_some(self.upload_note.clone().filter(|_| !to.has_token()), |d, note| d.child(div().text_size(px(12.)).text_color(c(pal().muted)).child(note)))
+    }
+
     /// Connecting the 7TV account that emote sets are edited with.
     fn seventv_account(&mut self, connected: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal();
@@ -1999,6 +2034,10 @@ fn changes(title: &str, date: Option<chrono::NaiveDate>, groups: &[(String, Vec<
                     .child(div().flex_1().min_w_0().text_size(px(12.5)).text_color(c(p.text_dim)).child(item.clone()))
             })
         }))
+}
+
+fn labelled(label: &'static str, field: impl IntoElement) -> gpui_kit::Div {
+    div().flex().flex_col().gap_1().child(div().text_size(px(12.)).text_color(c(pal().muted)).child(label)).child(field)
 }
 
 fn card() -> gpui_kit::Div {
