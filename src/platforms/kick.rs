@@ -507,6 +507,17 @@ pub fn handle_event(channel: &ChannelState, event: &str, data: &Value, my_logins
             let text = format!("{who} gifted {n} sub{}", if n == 1 { "" } else { "s" });
             vec![ChatEvent::Message(Arc::new(event_message(channel, text)))]
         }
+        "RewardRedeemedEvent" if crate::config::config().read().settings.show_redeems => {
+            let Some(title) = as_string(data.get("reward_title")) else { return vec![] };
+            let who = as_string(data.get("username")).unwrap_or_else(|| "Someone".into());
+            let mut msg = event_message(channel, format!("{who} redeemed {title}"));
+            if let Some(input) = as_string(data.get("user_input")).filter(|i| !i.trim().is_empty()) {
+                let (text, natives) = parse_kick_emotes(&input);
+                msg.segments = tokenize(&text, &natives, channel, Platform::Kick, "", my_logins).segments;
+                msg.plain_text = text;
+            }
+            vec![ChatEvent::Message(Arc::new(msg))]
+        }
         "StreamHostEvent" => {
             let who = as_string(data.get("host_username")).unwrap_or_else(|| "Someone".into());
             let n = as_u64(data.get("number_viewers")).unwrap_or(0);
@@ -732,6 +743,7 @@ async fn session(
     let (mut sink, mut stream) = ws.split();
     let my_logins = my_logins(crate::model::Platform::Kick);
     let room = format!("chatrooms.{chatroom}.v2");
+    let rewards = format!("chatroom_{chatroom}");
     let mut deadline = crate::rt::Instant::now() + READ_TIMEOUT;
     // A quiet chat says nothing for minutes, so ask whether it's still there.
     let mut pings = crate::rt::interval(PING_EVERY);
@@ -767,6 +779,8 @@ async fn session(
                     "pusher:connection_established" => {
                         let sub = json!({"event": "pusher:subscribe", "data": {"auth": "", "channel": room}});
                         sink.send(Message::Text(sub.to_string().into())).await?;
+                        let sub = json!({"event": "pusher:subscribe", "data": {"auth": "", "channel": rewards}});
+                        sink.send(Message::Text(sub.to_string().into())).await?;
                         let id = channel.info.read().kick_channel_id;
                         if let Some(id) = id {
                             let sub = json!({"event": "pusher:subscribe", "data": {"auth": "", "channel": format!("predictions-channel-{id}")}});
@@ -792,6 +806,8 @@ async fn session(
                         return Ok(SessionEnd::Reconnect(text));
                     }
                     e if e.starts_with("pusher") => {}
+                    // Subs and the like come there too, a second time.
+                    e if env.get("channel").and_then(Value::as_str) == Some(rewards.as_str()) && !e.ends_with("RewardRedeemedEvent") => {}
                     e => {
                         for ev in handle_event(channel, e, &data, &my_logins) {
                             if !emit(tx, ev) { return Ok(SessionEnd::Stop); }
@@ -920,6 +936,10 @@ mod tests {
 
         let evs = handle_event(&ch, "App\\Events\\MessageDeletedEvent", &json!({"message": {"id": "abc"}}), &[]);
         assert!(matches!(&evs[0], ChatEvent::DeleteMessage { message_id, .. } if message_id == "abc"));
+
+        let evs = handle_event(&ch, "RewardRedeemedEvent", &json!({"reward_title": "Hydrate", "user_id": 1, "username": "bob", "user_input": "drink up", "reward_background_color": "#00F1FF"}), &[]);
+        let ChatEvent::Message(m) = &evs[0] else { panic!() };
+        assert_eq!((m.system_text.as_deref(), m.plain_text.as_str(), m.segments.is_empty()), (Some("bob redeemed Hydrate"), "drink up", false));
         let evs = handle_event(
             &ch,
             "App\\Events\\UserBannedEvent",

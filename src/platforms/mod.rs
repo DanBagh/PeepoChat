@@ -38,6 +38,7 @@ pub fn available(platform: Platform) -> bool {
 pub fn connect(channel: Arc<ChannelState>, tx: UnboundedSender<ChatEvent>) -> Connection {
     match channel.key.platform {
         Platform::Twitch => {
+            *channel.events.write() = Some(tx.clone());
             crate::banners::watch(&channel);
             twitch::connect(channel, tx)
         }

@@ -287,7 +287,7 @@ fn badge_names(a: &Author) -> Vec<String> {
 }
 
 /// Which of `EVENTS` a message is.
-fn event_name(msg: &ChatMessage) -> Option<&'static str> {
+pub(crate) fn event_name(msg: &ChatMessage) -> Option<&'static str> {
     match msg.kind {
         MessageKind::FirstMessage => return Some("First message"),
         MessageKind::Event { .. } => {}
@@ -295,7 +295,10 @@ fn event_name(msg: &ChatMessage) -> Option<&'static str> {
     }
     let text = msg.system_text.as_ref()?.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
-    Some(if has(&["raid"]) {
+    // Before the others, as a reward can be called anything.
+    Some(if text.starts_with("redeemed ") || text.contains(" redeemed ") {
+        "Channel points"
+    } else if has(&["raid"]) {
         "Raid"
     } else if has(&["gift"]) {
         "Gift"

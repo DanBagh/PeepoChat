@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use parking_lot::RwLock;
 
-use crate::model::{Badge, ChannelInfo, ChannelKey, Emote};
+use crate::model::{Badge, ChannelInfo, ChannelKey, ChatEvent, Emote};
 
 /// Emote sets that belong to one channel.
 #[derive(Default, Debug)]
@@ -38,6 +38,10 @@ pub struct ChannelState {
     pub modes: RwLock<crate::platforms::moderation::ChatModes>,
     /// The poll, prediction and pinned message up right now.
     pub banners: RwLock<crate::banners::Banners>,
+    /// Twitch's channel point rewards, by id: what each is called and costs.
+    pub rewards: RwLock<HashMap<String, String>>,
+    /// Where chat events for it go.
+    pub events: RwLock<Option<futures::channel::mpsc::UnboundedSender<ChatEvent>>>,
 }
 
 impl std::fmt::Debug for ChannelState {
@@ -56,6 +60,8 @@ impl ChannelState {
             my_role: RwLock::new(None),
             modes: RwLock::new(Default::default()),
             banners: RwLock::new(Default::default()),
+            rewards: RwLock::new(HashMap::new()),
+            events: RwLock::new(None),
         })
     }
 

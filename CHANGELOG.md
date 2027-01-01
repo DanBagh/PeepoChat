@@ -15,6 +15,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - An option to stop dimming older messages, in Settings > Chat.
 - Select all and Select defaults in Settings > Badges.
 - An option to send the same message twice in a row on Twitch, in Settings > Chat.
+- Channel point redeems show in Twitch and Kick chats, with the reward's name and, on Twitch, its price. They can be turned off in Settings > Chat.
+- A button on open polls and predictions that takes you to where you can vote, as Twitch and Kick only allow it on their own pages.
 
 ### Changed
 

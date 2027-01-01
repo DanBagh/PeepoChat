@@ -176,6 +176,8 @@ pub struct Settings {
     pub translate_to: String,
     /// Show polls, predictions and pinned messages above the chat.
     pub chat_banners: bool,
+    /// Say in chat when someone redeems a channel points reward.
+    pub show_redeems: bool,
     /// Fade the messages from before the chat was opened.
     pub dim_history: bool,
     /// A 7TV token is kept, for editing emote sets.
@@ -326,6 +328,7 @@ impl Default for Settings {
             smooth_chat: true,
             translate_to: "en".into(),
             chat_banners: true,
+            show_redeems: true,
             dim_history: true,
             seventv_connected: false,
             seventv_token: String::new(),

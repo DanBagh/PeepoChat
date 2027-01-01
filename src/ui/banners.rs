@@ -9,7 +9,7 @@ use gpui_kit::{AnyElement, FontWeight, InteractiveElement, IntoElement, ParentEl
 
 use crate::banners::{Pin, State, Vote};
 use crate::channel::ChannelState;
-use crate::model::Segment;
+use crate::model::{Platform, Segment};
 use crate::ui::compact_number;
 use crate::ui::theme::*;
 use crate::ui::widgets::{icon, icon_button, platform_glyph};
@@ -33,7 +33,7 @@ pub fn render(channels: &[Arc<ChannelState>]) -> (Vec<AnyElement>, bool) {
         for vote in [&b.prediction, &b.poll].into_iter().flatten().filter(|v| v.shown(now) && !closed(&v.id)) {
             // One that's over still has to go away.
             ticking |= vote.state != State::Locked;
-            out.push(render_vote(vote, glyph()));
+            out.push(render_vote(vote, ch, glyph()));
         }
         if let Some(pin) = b.pin.as_ref().filter(|p| p.shown(now) && !closed(&p.id)) {
             out.push(render_pin(pin, glyph()));
@@ -95,7 +95,7 @@ fn percent(part: u64, total: u64) -> f32 {
     if total == 0 { 0. } else { part as f32 / total as f32 }
 }
 
-fn render_vote(vote: &Vote, glyph: Option<AnyElement>) -> AnyElement {
+fn render_vote(vote: &Vote, ch: &ChannelState, glyph: Option<AnyElement>) -> AnyElement {
     let p = pal();
     let total = vote.total();
     let leader = vote.leader();
@@ -116,11 +116,25 @@ fn render_vote(vote: &Vote, glyph: Option<AnyElement>) -> AnyElement {
         .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).text_color(c(p.text)).child(vote.title.clone()))
         .when_some(won, |d, w| d.child(div().flex_none().max_w(relative(0.5)).truncate().text_color(c(p.accent)).child(w.title.clone())))
         .into_any_element();
+    // Neither platform lets other apps vote, only its own pages.
+    let login = ch.info.read().login.clone();
+    let page = match ch.key.platform {
+        _ if vote.state != State::Open => None,
+        Platform::Twitch => Some(format!("https://www.twitch.tv/popout/{login}/chat")),
+        Platform::Kick => Some(format!("https://kick.com/popout/{login}/chat")),
+        _ => None,
+    };
     let more = || {
         let rows = vote.choices.iter().enumerate().map(|(i, choice)| {
             let share = percent(choice.amount, total);
             let lead = leader == Some(i);
             div()
+                .id(SharedString::from(format!("vote-{}-{i}", vote.id)))
+                .when_some(page.clone(), |d, url| {
+                    d.cursor_pointer().hover(|s| s.opacity(0.85)).on_click(move |_, _, _| {
+                        crate::rt::open_url(&url);
+                    })
+                })
                 .relative()
                 .flex()
                 .items_center()
@@ -139,7 +153,13 @@ fn render_vote(vote: &Vote, glyph: Option<AnyElement>) -> AnyElement {
                 .child(div().relative().flex_none().w(px(34.)).text_right().font_weight(FontWeight::MEDIUM).text_color(c(p.text_dim)).child(format!("{:.0}%", share * 100.)))
         });
         // The line above cuts a long question short.
-        div().flex().flex_col().gap_1().when(vote.title.chars().count() > 30, |d| d.child(div().pb_1().text_color(c(p.text_dim)).child(vote.title.clone()))).children(rows).into_any_element()
+        div().flex().flex_col().gap_1().when(vote.title.chars().count() > 30, |d| d.child(div().pb_1().text_color(c(p.text_dim)).child(vote.title.clone()))).children(rows).when_some(page.clone(), |d, url| {
+            d.child(div().flex().pt_1().child(
+                crate::ui::widgets::button(SharedString::from(format!("vote-{}", vote.id)), format!("Vote on {}", ch.key.platform.label()), false).on_click(move |_, _, _| {
+                    crate::rt::open_url(&url);
+                }),
+            ))
+        }).into_any_element()
     };
     banner(&vote.id, if vote.prediction { "trophy" } else { "chart-bar" }, !over, glyph, line, Some(right), more)
 }

@@ -30,6 +30,7 @@ mod mentions;
 mod model;
 mod notify;
 mod platforms;
+mod rewards;
 mod rt;
 #[cfg_attr(target_family = "wasm", path = "web/secrets.rs")]
 mod secrets;
