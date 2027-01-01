@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Streamers' names wear their 7TV paint in the chat's header, in the cards you get by hovering, and in the sidebar when it lists names.
+
+### Changed
+
+- A folder goes away when taking a chat out of it leaves only one behind.
+- The moderator panel's tooltips say what each button does.
+
+### Fixed
+
+- Tooltips show in the moderator panel and other pop-ups.
+
 ## [0.1.0-preview.9] - 2026-12-27
 
 ### Added

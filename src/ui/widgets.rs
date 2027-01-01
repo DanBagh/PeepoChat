@@ -7,7 +7,8 @@ use gpui_kit::{
     Window, div, prelude::*, px, svg,
 };
 
-use crate::model::{Badge, Emote, EmoteScope, Platform};
+use crate::model::{Badge, Emote, EmoteScope, Paint, Platform};
+use crate::ui::message::streamer_name;
 use crate::ui::theme::*;
 
 /// A Lucide icon from the bundled asset set.
@@ -90,6 +91,8 @@ pub struct TipRow {
     /// Drawn in the muted colour (secondary details).
     pub muted: bool,
     pub stats: Stats,
+    /// The 7TV paint of the streamer the row names.
+    pub paint: Option<Arc<Paint>>,
 }
 
 /// How a live channel is doing: viewers and time live, drawn as icons with numbers.
@@ -122,7 +125,7 @@ impl Stats {
 
 impl TipRow {
     pub fn new(icon: Option<TipIcon>, label: impl Into<SharedString>) -> Self {
-        Self { icon, label: label.into(), value: None, muted: false, stats: Stats::default() }
+        Self { icon, label: label.into(), value: None, muted: false, stats: Stats::default(), paint: None }
     }
     pub fn value(mut self, v: impl Into<SharedString>) -> Self {
         self.value = Some(v.into());
@@ -130,6 +133,10 @@ impl TipRow {
     }
     pub fn muted(mut self) -> Self {
         self.muted = true;
+        self
+    }
+    pub fn paint(mut self, paint: Option<Arc<Paint>>) -> Self {
+        self.paint = paint;
         self
     }
     pub fn stats(mut self, viewers: Option<u64>, uptime: Option<String>) -> Self {
@@ -143,6 +150,8 @@ pub struct RichTip {
     /// A 16:9 picture above everything else (stream thumbnails).
     pub image: Option<String>,
     pub title: Option<(Option<TipIcon>, SharedString)>,
+    /// The 7TV paint of the streamer in the title.
+    pub paint: Option<Arc<Paint>>,
     /// Beside the title.
     pub stats: Stats,
     pub rows: Vec<TipRow>,
@@ -158,6 +167,10 @@ impl RichTip {
     }
     pub fn image(mut self, url: Option<String>) -> Self {
         self.image = url;
+        self
+    }
+    pub fn paint(mut self, paint: Option<Arc<Paint>>) -> Self {
+        self.paint = paint;
         self
     }
     /// Viewers of all the chat's channels, beside the title.
@@ -201,9 +214,9 @@ fn scope_label(e: &Emote) -> String {
 }
 
 impl Render for TooltipView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        // While a message menu is open, the tooltip of the emote under it would cover the menu.
-        if crate::ui::msg_menu::is_open() {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        // The tooltip of an emote would cover the menu opened on it.
+        if crate::ui::popup::covers(window) {
             return div();
         }
         // Tooltips are drawn outside the window's element tree, so they don't
@@ -230,7 +243,7 @@ impl Render for TooltipView {
                     col = col.child(div().w(px(320.)).h(px(180.)).mb(px(2.)).rounded(px(6.)).overflow_hidden().bg(c(p.elevated_2)).child(crate::images::remote_image(url.clone(), 320., 180., 6.)));
                 }
                 if let Some((ic, title)) = &tip.title {
-                    col = col.child(div().flex().items_center().gap_1p5().font_weight(FontWeight::SEMIBOLD).children(ic.as_ref().map(tip_icon)).child(div().flex_1().min_w_0().child(title.clone())).children(tip.stats.render()));
+                    col = col.child(div().flex().items_center().gap_1p5().font_weight(FontWeight::SEMIBOLD).children(ic.as_ref().map(tip_icon)).child(div().flex_1().min_w_0().child(streamer_name(title.clone(), p.text, tip.paint.clone()))).children(tip.stats.render()));
                 }
                 if !tip.rows.is_empty() {
                     col = col.child(div().flex().flex_col().gap(px(3.)).children(tip.rows.iter().map(|r| {
@@ -240,7 +253,7 @@ impl Render for TooltipView {
                             .gap_1p5()
                             .text_color(c(if r.muted { p.muted } else { p.text_dim }))
                             .children(r.icon.as_ref().map(tip_icon))
-                            .child(div().flex_1().min_w_0().child(r.label.clone()))
+                            .child(div().flex_1().min_w_0().child(streamer_name(r.label.clone(), if r.muted { p.muted } else { p.text_dim }, r.paint.clone())))
                             .children(r.value.clone().map(|v| div().pl_3().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(c(p.text)).child(v)))
                             .children(r.stats.render())
                     })));

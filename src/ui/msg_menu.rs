@@ -27,11 +27,6 @@ thread_local! {
     static OPEN_SUB: std::cell::RefCell<Option<(String, String)>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Whether a menu is on screen (tooltips stay hidden meanwhile).
-pub fn is_open() -> bool {
-    crate::ui::popup::is_open()
-}
-
 /// Open the menu for `msg` at `at` in `window`, in a pop-up that can reach past the window.
 pub fn open(msg: Arc<ChatMessage>, at: Point<Pixels>, room: WeakEntity<Room>, window: &mut Window, cx: &mut App) {
     let close: Rc<dyn Fn(&mut App)> = Rc::new(crate::ui::popup::close_all);

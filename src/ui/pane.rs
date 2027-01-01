@@ -1202,7 +1202,7 @@ impl Pane {
             if let Some(t) = info.live.as_ref().and_then(|l| l.started_at) {
                 started = Some(started.map_or(t, |s: chrono::DateTime<chrono::Utc>| s.min(t)));
             }
-            let row = TipRow::new(Some(TipIcon::Platform(info.platform)), info.display_name.clone());
+            let row = TipRow::new(Some(TipIcon::Platform(info.platform)), info.display_name.clone()).paint(crate::emotes::owner_paint(&ch.key));
             chan_rows.push(match &info.live {
                 Some(lv) if lv.viewers.is_none() && lv.uptime().is_none() => row.value("Live"),
                 Some(lv) => row.stats(lv.viewers, lv.uptime()),
@@ -1249,10 +1249,11 @@ impl Pane {
         });
         let category = room.channels.iter().find_map(|c| c.info.read().live.as_ref().and_then(|lv| lv.category.clone()));
         let name = room.name.clone();
+        let paint = room.paint();
 
         // Everything about the chat in one card, shown wherever the header is hovered.
         let card = {
-            let mut tip = RichTip::titled(None, name.clone()).total(total).image(if live { thumb.clone() } else { None });
+            let mut tip = RichTip::titled(None, name.clone()).paint(paint.clone()).total(total).image(if live { thumb.clone() } else { None });
             if let Some(t) = &title {
                 tip = tip.row(TipRow::new(Some(TipIcon::Icon("type", p.muted)), t.clone()));
             }
@@ -1352,7 +1353,7 @@ impl Pane {
                     .font_weight(FontWeight::BOLD)
                     .text_size(px(l.ui_font_size + 0.5))
                     .text_color(c(p.text))
-                    .child(name),
+                    .child(crate::ui::message::streamer_name(name, p.text, paint)),
             )
             .children(live_badge)
             .child(glyphs)

@@ -132,6 +132,15 @@ pub fn paint_for(platform: Platform, user_id: &str) -> Option<Arc<Paint>> {
     cos.paints.get(id).cloned()
 }
 
+/// The 7TV paint of a channel's owner, looked up the first time it's wanted. None while paints are off.
+pub fn owner_paint(key: &crate::model::ChannelKey) -> Option<Arc<Paint>> {
+    if !crate::config::config().read().settings.seventv_paints {
+        return None;
+    }
+    looks::ask(key.platform, &key.id);
+    paint_for(key.platform, &key.id)
+}
+
 /// 7TV badge for a chatter, if any.
 pub fn seventv_badge_for(platform: Platform, user_id: &str) -> Option<Arc<Badge>> {
     let cos = cosmetics().read();

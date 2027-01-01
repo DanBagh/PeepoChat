@@ -64,6 +64,18 @@ impl Mode {
         }
     }
 
+    /// What it does, for its tooltip.
+    pub fn about(self) -> &'static str {
+        match self {
+            Mode::Slow => "Everyone waits between messages",
+            Mode::Followers => "Only followers can chat",
+            Mode::Subs => "Only subscribers can chat",
+            Mode::Emotes => "Messages can only be emotes",
+            Mode::Unique => "Nobody can repeat a message",
+            Mode::Shield => "Your strictest settings, for raids and hate",
+        }
+    }
+
     /// Offered lengths: seconds for slow mode, minutes of following for followers only.
     pub fn lengths(self) -> &'static [u64] {
         match self {

@@ -188,6 +188,7 @@ impl ModPanel {
                 Some(n) => format!("{}: {}", mode.label(), mode.length(n)),
                 None => mode.label().to_string(),
             };
+            let tip = format!("{tip}\n{}", mode.about());
             let active = if mode == Mode::Shield { p.danger } else { p.accent };
             let room = self.room.clone();
             let key = self.channel.clone();
@@ -223,7 +224,8 @@ impl ModPanel {
         if can_set {
             for mode in [Mode::Slow, Mode::Followers] {
                 let Some(now) = modes.get(mode) else { continue };
-                let mut lengths = div().flex().items_center().gap_1().child(icon(mode.icon(), 13., p.muted));
+                let about = if mode == Mode::Slow { "Time between messages" } else { "How long they must have followed" };
+                let mut lengths = div().flex().items_center().gap_1().child(hint(mode.icon(), about));
                 for n in mode.lengths() {
                     let (room, key) = (self.room.clone(), self.channel.clone());
                     lengths = lengths.child(pill((mode.label(), *n as usize), mode.length(*n), now == *n).px(px(7.)).on_click(move |_, _, cx| {
@@ -247,7 +249,7 @@ impl ModPanel {
             .into_iter()
             .filter(|(a, _)| self.channel.platform != Platform::YouTube || !matches!(a, ModAction::Delete(_)))
             .collect();
-        let choice = |n: usize| div().flex().items_center().gap_1().child(icon(if n == 0 { "clock" } else { "gavel" }, 13., p.muted));
+        let choice = |n: usize| div().flex().items_center().gap_1().child(if n == 0 { hint("clock", "How far back to look") } else { hint("gavel", "What happens to them") });
         let mut back = choice(0);
         for secs in BACK {
             back = back.child(pill(("nuke-back", secs as usize), short_duration(secs), self.nuke.back == secs).on_click(cx.listener(move |this, _, _, cx| {
@@ -283,7 +285,7 @@ impl ModPanel {
             .flex()
             .flex_col()
             .gap_1p5()
-            .child(heading("Nuke"))
+            .child(heading("Nuke").id("nuke-heading").tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Act on everyone who said something".into()), cx)))
             .child(
                 div().flex().items_center().gap_1().child(div().flex_1().min_w_0().child(Input::new(&self.phrase).small())).child(
                     icon_button("nuke-regex", "regex", 14.)
@@ -412,7 +414,12 @@ fn channel_wants_loading(key: &ChannelKey) -> bool {
     key.platform == Platform::Twitch
 }
 
-fn heading(text: &'static str) -> impl IntoElement {
+/// An icon in front of a row of choices, saying what they are.
+fn hint(icon_name: &'static str, tip: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
+    div().id(tip).flex_none().child(icon(icon_name, 13., pal().muted)).tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(tip.into()), cx))
+}
+
+fn heading(text: &'static str) -> gpui_kit::Div {
     div().text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(c(pal().muted)).child(text.to_uppercase())
 }
 
@@ -456,6 +463,10 @@ impl Render for ModPanel {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .when(on && channels.len() > 1, |d| d.bg(c(p.accent_soft)))
+                    .when(!on, |d| {
+                        let tip: gpui_kit::SharedString = format!("Moderate {name}").into();
+                        d.tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(tip.clone()), cx))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(key.clone(), cx)))
                     .child(platform_glyph(ch.key.platform, 14.))
                     .when(on, |d| d.child(div().max_w(px(130.)).truncate().text_size(px(13.)).font_weight(FontWeight::BOLD).child(name))),

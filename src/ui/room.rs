@@ -190,6 +190,15 @@ impl Room {
         self.channels.first()
     }
 
+    /// The 7TV paint for the chat's name: its first channel's, or that of the same streamer elsewhere.
+    pub fn paint(&self) -> Option<Arc<crate::model::Paint>> {
+        self.channels
+            .iter()
+            .enumerate()
+            .filter(|(i, c)| *i == 0 || c.info.read().display_name.to_lowercase() == self.name.to_lowercase())
+            .find_map(|(_, c)| crate::emotes::owner_paint(&c.key))
+    }
+
     pub fn is_live(&self) -> bool {
         self.channels.iter().any(|c| c.info.read().live.is_some())
     }
