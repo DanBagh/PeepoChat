@@ -18,6 +18,7 @@ use crate::ui::emote_edit::EmoteEdit;
 use crate::ui::chatters::ChattersPanel;
 use crate::ui::mentions::MentionsPage;
 use crate::ui::mod_panel::{ModPanel, ModPanelEvent};
+use crate::ui::points_panel::{self, PointsPanel};
 use crate::ui::uploads::{self, Uploaded, Uploads};
 use crate::ui::room::Room;
 use crate::ui::select::{self, SelectList};
@@ -136,6 +137,8 @@ pub struct Pane {
     mod_panel_sub: Option<Subscription>,
     /// Open list of who's in the chat, and where.
     chatters: Option<(Entity<ChattersPanel>, gpui_kit::Point<gpui_kit::Pixels>)>,
+    /// Open channel points, and where.
+    points: Option<(Entity<PointsPanel>, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// Asking for an emote's name, and where.
     emote_edit: Option<(Entity<EmoteEdit>, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// New messages gliding in.
@@ -177,6 +180,7 @@ enum PanePopup {
     Moderate(gpui_kit::EntityId),
     Chatters(gpui_kit::EntityId),
     Emote(gpui_kit::EntityId),
+    Points(gpui_kit::EntityId),
 }
 
 /// What the header's menu shows: one channel's links, things to do with the chat, or its translation.
@@ -326,6 +330,7 @@ impl Pane {
             mentions: None,
             pinned: false,
             chatters: None,
+            points: None,
             emote_edit: None,
             glide: Default::default(),
             shown_popup: None,
@@ -367,6 +372,7 @@ impl Pane {
         self.header_menu = None;
         self.mod_panel = None;
         self.chatters = None;
+        self.points = None;
         self.emote_edit = None;
         self.glide = Default::default();
         cx.notify();
@@ -526,7 +532,7 @@ impl Pane {
             (None, Some(_)) => Some(PanePopup::Picker),
             (None, None) => match (&self.emote_edit, &self.mod_panel) {
                 (Some((e, _)), _) => Some(PanePopup::Emote(e.entity_id())),
-                (None, m) => m.as_ref().map(|(m, _)| PanePopup::Moderate(m.entity_id())).or(self.chatters.as_ref().map(|(m, _)| PanePopup::Chatters(m.entity_id()))),
+                (None, m) => m.as_ref().map(|(m, _)| PanePopup::Moderate(m.entity_id())).or(self.chatters.as_ref().map(|(m, _)| PanePopup::Chatters(m.entity_id()))).or(self.points.as_ref().map(|(m, _)| PanePopup::Points(m.entity_id()))),
             },
         };
         if want == self.shown_popup {
@@ -549,6 +555,10 @@ impl Pane {
                 Some((m, at)) => (*at, Some(m.read(cx).focus(cx))),
                 None => return,
             },
+            (PanePopup::Points(_), _) => match &self.points {
+                Some((m, at)) => (*at, Some(m.read(cx).focus(cx))),
+                None => return,
+            },
             (PanePopup::Moderate(_), _) => match &self.mod_panel {
                 Some((m, at)) => (*at, Some(m.read(cx).focus(cx))),
                 None => return,
@@ -564,6 +574,7 @@ impl Pane {
                     this.picker = None;
                     this.mod_panel = None;
                     this.chatters = None;
+                    this.points = None;
                     this.emote_edit = None;
                     cx.notify();
                 }
@@ -583,6 +594,10 @@ impl Pane {
                     PanePopup::Chatters(_) => {
                         let (panel, _) = this.chatters.as_ref()?;
                         Some(anchored().position(place.anchor + gpui_kit::point(px(-20.), px(14.))).snap_to_window_with_margin(px(8.)).child(panel.clone()).into_any_element())
+                    }
+                    PanePopup::Points(_) => {
+                        let (panel, _) = this.points.as_ref()?;
+                        Some(anchored().anchor(gpui_kit::Anchor::BottomRight).position(place.anchor + gpui_kit::point(px(14.), px(-16.))).snap_to_window_with_margin(px(8.)).child(panel.clone()).into_any_element())
                     }
                     PanePopup::Moderate(_) => {
                         let (panel, _) = this.mod_panel.as_ref()?;
@@ -740,6 +755,12 @@ impl Pane {
     fn open_chatters(&mut self, at: gpui_kit::Point<gpui_kit::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room) = self.room.clone() else { return };
         self.chatters = ChattersPanel::open(&room, window, cx).map(|m| (m, at));
+        cx.notify();
+    }
+
+    fn open_points(&mut self, at: gpui_kit::Point<gpui_kit::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(room) = self.room.clone() else { return };
+        self.points = PointsPanel::open(&room, window, cx).map(|m| (m, at));
         cx.notify();
     }
 
@@ -2202,6 +2223,38 @@ impl Pane {
                 )
                 .into_any_element();
         }
+        // Only while writing on Twitch.
+        let points = points_panel::channel_of(room).filter(|_| send == Some(Platform::Twitch)).map(|ch| {
+            let balance = crate::points::balance(&ch.key.id).filter(|_| crate::points::connected());
+            let tip = match balance {
+                Some(n) => format!("{} channel points", crate::ui::compact_number(n)),
+                None => "Channel points".into(),
+            };
+            div()
+                .id("points-btn")
+                .h_full()
+                .flex()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .opacity(if self.points.is_some() { 1. } else { 0.7 })
+                .hover(|s| s.opacity(1.))
+                .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(tip.clone().into()), cx))
+                .on_mouse_down(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(|this, ev: &gpui_kit::MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.open_points(ev.position, window, cx);
+                    }),
+                )
+                .when_some(balance.filter(|_| !compact), |d, n| d.child(div().text_size(px(11.5)).text_color(c(p.muted)).child(crate::ui::compact_number(n))))
+                .child(icon("coins", 15., p.muted))
+        });
+        let points_room = match &points {
+            Some(_) if !compact && points_panel::channel_of(room).is_some_and(|ch| crate::points::balance(&ch.key.id).is_some()) => 62.,
+            Some(_) => 22.,
+            None => 0.,
+        };
         if !self.uploads.read(cx).is_empty() {
             col = col.child(self.uploads.clone());
         }
@@ -2239,31 +2292,39 @@ impl Pane {
                         .relative()
                         .children(self.render_suggest(cx))
                         // Room on the right for the emote button laid over the box.
-                        .child(Input::new(&self.composer).suffix(div().w(px(18.))).on_paste({
+                        .child(Input::new(&self.composer).suffix(div().w(px(18. + points_room))).on_paste({
                             let uploads = self.uploads.clone();
                             move |item, _, cx| uploads::take(&uploads, item, cx)
                         }))
                         .child(
                             div()
-                                .id("emote-picker-btn")
                                 .absolute()
                                 .right(px(8.))
                                 .top_0()
                                 .bottom_0()
                                 .flex()
                                 .items_center()
-                                .cursor_pointer()
-                                .opacity(if self.picker.is_some() { 1. } else { 0.7 })
-                                .hover(|s| s.opacity(1.))
-                                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Emotes (Ctrl+E)".into()), cx))
-                                .on_mouse_down(
-                                    gpui_kit::MouseButton::Left,
-                                    cx.listener(|this, ev: &gpui_kit::MouseDownEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        this.toggle_picker(ev.position, window, cx);
-                                    }),
-                                )
-                                .child(icon("face-slightly-smiling", 16., p.muted)),
+                                .gap_2()
+                                .children(points)
+                                .child(
+                                    div()
+                                        .id("emote-picker-btn")
+                                        .h_full()
+                                        .flex()
+                                        .items_center()
+                                        .cursor_pointer()
+                                        .opacity(if self.picker.is_some() { 1. } else { 0.7 })
+                                        .hover(|s| s.opacity(1.))
+                                        .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Emotes (Ctrl+E)".into()), cx))
+                                        .on_mouse_down(
+                                            gpui_kit::MouseButton::Left,
+                                            cx.listener(|this, ev: &gpui_kit::MouseDownEvent, window, cx| {
+                                                cx.stop_propagation();
+                                                this.toggle_picker(ev.position, window, cx);
+                                            }),
+                                        )
+                                        .child(icon("face-slightly-smiling", 16., p.muted)),
+                                ),
                         ),
                 )
                 .when(!compact, |d| {
