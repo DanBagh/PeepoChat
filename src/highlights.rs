@@ -6,16 +6,69 @@ use parking_lot::RwLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::model::ChatMessage;
+use crate::model::{Author, ChatMessage, EmoteProvider, MessageKind, Segment};
+use crate::sounds::Sound;
 
 /// Colours offered for highlights, as RRGGBB.
 pub const COLORS: [&str; 7] = ["F04747", "F0A030", "E8D44D", "43B581", "4A90E2", "9B59B6", "E91E8C"];
 
+/// What a highlight looks at.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    #[default]
+    Text,
+    User,
+    /// A badge the chatter has, by its name, its Twitch id, or the app it's from.
+    Badge,
+    /// An emote in the message, by name.
+    Emote,
+    /// One of `EVENTS`.
+    Event,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 5] = [Kind::Text, Kind::User, Kind::Badge, Kind::Emote, Kind::Event];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Text => "Phrase",
+            Kind::User => "Chatter",
+            Kind::Badge => "Badge",
+            Kind::Emote => "Emote",
+            Kind::Event => "Event",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Kind::Text => "message-square",
+            Kind::User => "user",
+            Kind::Badge => "badge-check",
+            Kind::Emote => "face-slightly-smiling",
+            Kind::Event => "party-popper",
+        }
+    }
+
+    /// Names to pick from, where there are usual ones.
+    pub fn choices(self) -> &'static [&'static str] {
+        match self {
+            Kind::Badge => &["Broadcaster", "Moderator", "VIP", "Subscriber", "Founder", "Verified", "Staff"],
+            Kind::Event => EVENTS,
+            _ => &[],
+        }
+    }
+}
+
+pub const EVENTS: &[&str] = &["First message", "Sub", "Gift", "Raid", "Cheer", "Channel points", "Announcement"];
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HighlightRule {
+    /// For everything but phrases, several can be given with commas between them.
     pub pattern: String,
-    /// Match the chatter's name instead of the message text.
+    pub kind: Kind,
+    /// Older settings had only phrases and, with this on, chatters.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub user: bool,
     /// The pattern is a regular expression.
     pub regex: bool,
@@ -27,22 +80,42 @@ pub struct HighlightRule {
     /// Shows a desktop notification while the app isn't in front.
     pub notify: bool,
     pub enabled: bool,
+    /// Its own sound when it notifies. None is the one for mentions.
+    pub sound: Option<Sound>,
     /// Only in these chats (channel names); empty means every chat.
     pub channels: Vec<String>,
+    /// In every chat but those.
+    pub except: bool,
+}
+
+impl HighlightRule {
+    pub fn new(kind: Kind) -> Self {
+        Self { kind, ..Default::default() }
+    }
+
+    pub fn kind(&self) -> Kind {
+        if self.user { Kind::User } else { self.kind }
+    }
+
+    /// The names given, for the kinds that take several.
+    pub fn names(&self) -> Vec<String> {
+        self.pattern.split(',').map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect()
+    }
 }
 
 impl Default for HighlightRule {
     fn default() -> Self {
-        Self { pattern: String::new(), user: false, regex: false, case_sensitive: false, color: Some(COLORS[1].into()), mention: false, notify: false, enabled: true, channels: Vec::new() }
+        Self { pattern: String::new(), kind: Kind::Text, user: false, regex: false, case_sensitive: false, color: Some(COLORS[1].into()), mention: false, notify: false, sound: None, enabled: true, channels: Vec::new(), except: false }
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hit {
     /// RGBA; None means the mention colours.
     pub color: Option<u32>,
     pub mention: bool,
     pub notify: bool,
+    pub sound: Option<Sound>,
 }
 
 struct Compiled {
@@ -57,10 +130,11 @@ struct Compiled {
 
 struct Rule {
     re: Regex,
-    user: bool,
+    kind: Kind,
     hit: Hit,
     /// Lower-case channel names; empty means every chat.
     channels: Vec<String>,
+    except: bool,
 }
 
 static VERSION: AtomicU64 = AtomicU64::new(1);
@@ -78,8 +152,12 @@ fn compile_rule(r: &HighlightRule) -> Option<Regex> {
     }
     let body = if r.regex {
         p.to_string()
-    } else if r.user {
-        format!("^{}$", regex::escape(p.trim_start_matches('@')))
+    } else if r.kind() != Kind::Text {
+        let names: Vec<String> = r.names().iter().map(|n| regex::escape(if r.kind() == Kind::User { n.trim_start_matches('@') } else { n })).collect();
+        if names.is_empty() {
+            return None;
+        }
+        format!("^(?:{})$", names.join("|"))
     } else {
         // A plain phrase matches whole words where it starts or ends with one.
         let word = |ch: Option<char>| ch.is_some_and(|c| c.is_alphanumeric() || c == '_');
@@ -103,7 +181,8 @@ fn with<R>(f: impl FnOnce(&Compiled) -> R) -> R {
         .filter_map(|r| {
             let color = r.color.as_deref().and_then(crate::ui::theme::hex::parse);
             let channels = r.channels.iter().map(|c| c.trim().trim_start_matches('#').to_lowercase()).filter(|c| !c.is_empty()).collect();
-            compile_rule(r).map(|re| Rule { re, user: r.user, hit: Hit { color, mention: r.mention, notify: r.notify }, channels })
+            let sound = r.sound.filter(|_| r.notify);
+            compile_rule(r).map(|re| Rule { re, kind: r.kind(), hit: Hit { color, mention: r.mention, notify: r.notify, sound }, channels, except: r.except })
         })
         .collect();
     let names = |list: &[String]| -> Vec<String> { list.iter().map(|u| u.trim().trim_start_matches('@').to_lowercase()).filter(|u| !u.is_empty()).collect() };
@@ -126,25 +205,102 @@ pub fn is_valid(r: &HighlightRule) -> bool {
     !r.regex || r.pattern.trim().is_empty() || Regex::new(r.pattern.trim()).is_ok()
 }
 
-/// The first rule that matches a chatter's message.
+/// What the rules say about a message. The first one that matches gives the colour; the others can still add a mention, a notification or a sound.
 pub fn check(msg: &ChatMessage) -> Option<Hit> {
-    let a = msg.author.as_ref()?;
-    if is_quiet(msg) {
+    // Our own notes aren't from anyone. Raids and the like aren't always either.
+    if (msg.author.is_none() && !matches!(msg.kind, MessageKind::Event { .. })) || is_quiet(msg) {
         return None;
     }
     with(|c| {
-        // The chat's names, looked up only when a rule is limited to some chats.
+        // Looked up only when a rule asks for them.
         let mut names: Option<Vec<String>> = None;
-        c.rules.iter().find_map(|r| {
+        let mut badges: Option<Vec<String>> = None;
+        let mut total: Option<Hit> = None;
+        for r in &c.rules {
             if !r.channels.is_empty() {
                 let names = names.get_or_insert_with(|| channel_names(&msg.channel));
-                if !r.channels.iter().any(|ch| names.contains(ch)) {
-                    return None;
+                if r.channels.iter().any(|ch| names.contains(ch)) == r.except {
+                    continue;
                 }
             }
-            let m = if r.user { r.re.is_match(&a.login) || r.re.is_match(&a.display_name) } else { r.re.is_match(&msg.plain_text) };
-            m.then_some(r.hit)
-        })
+            let author = msg.author.as_ref();
+            let hit = match r.kind {
+                Kind::Text => author.is_some() && r.re.is_match(&msg.plain_text),
+                Kind::User => author.is_some_and(|a| r.re.is_match(&a.login) || r.re.is_match(&a.display_name)),
+                Kind::Badge => badges.get_or_insert_with(|| author.map(badge_names).unwrap_or_default()).iter().any(|b| r.re.is_match(b)),
+                Kind::Emote => msg.segments.iter().any(|s| match s {
+                    Segment::Emote { base, overlays } => base.iter().chain(overlays).any(|e| r.re.is_match(&e.name)),
+                    _ => false,
+                }),
+                Kind::Event => event_name(msg).is_some_and(|e| r.re.is_match(e)),
+            };
+            if !hit {
+                continue;
+            }
+            match &mut total {
+                None => total = Some(r.hit),
+                Some(t) => {
+                    t.mention |= r.hit.mention;
+                    t.notify |= r.hit.notify;
+                    t.sound = t.sound.or(r.hit.sound);
+                }
+            }
+        }
+        total
+    })
+}
+
+/// Everything a chatter's badges can be called in a rule.
+fn badge_names(a: &Author) -> Vec<String> {
+    let mut names = Vec::new();
+    for b in crate::emotes::badges::of(a) {
+        names.push(b.title.to_string());
+        names.push(b.id.clone());
+        match b.provider {
+            EmoteProvider::Twitch | EmoteProvider::Kick | EmoteProvider::YouTube | EmoteProvider::TikTok => {
+                // Twitch ids are `moderator/1`, the others `builtin:kick/moderator`.
+                let role = if b.provider == EmoteProvider::Twitch { b.id.split('/').next() } else { b.id.rsplit('/').next() }.unwrap_or_default();
+                names.push(role.to_string());
+                // The name people know it by.
+                let known = match role {
+                    "owner" => "Broadcaster",
+                    "lead_moderator" => "Moderator",
+                    "member" => "Subscriber",
+                    "partner" => "Verified",
+                    "admin" | "global_mod" => "Staff",
+                    _ => continue,
+                };
+                names.push(known.to_string());
+            }
+            other => names.push(other.label().to_string()),
+        }
+    }
+    names
+}
+
+/// Which of `EVENTS` a message is.
+fn event_name(msg: &ChatMessage) -> Option<&'static str> {
+    match msg.kind {
+        MessageKind::FirstMessage => return Some("First message"),
+        MessageKind::Event { .. } => {}
+        _ => return None,
+    }
+    let text = msg.system_text.as_ref()?.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    Some(if has(&["raid"]) {
+        "Raid"
+    } else if has(&["gift"]) {
+        "Gift"
+    } else if has(&["cheered", "hype chat", "super chat", "super sticker"]) {
+        "Cheer"
+    } else if has(&["channel points"]) {
+        "Channel points"
+    } else if has(&["announcement"]) {
+        "Announcement"
+    } else if has(&["subscri", "member"]) {
+        "Sub"
+    } else {
+        return None;
     })
 }
 
@@ -275,8 +431,8 @@ mod tests {
 
     #[test]
     fn users_match_exactly() {
-        let re = compile_rule(&HighlightRule { user: true, ..rule("@xQc") }).unwrap();
-        assert!(re.is_match("xqc"));
+        let re = compile_rule(&HighlightRule { kind: Kind::User, ..rule("@xQc, forsen") }).unwrap();
+        assert!(re.is_match("xqc") && re.is_match("Forsen"));
         assert!(!re.is_match("xqcfan"));
     }
 
@@ -298,8 +454,42 @@ mod tests {
         };
         assert!(check(&msg("901")).is_some_and(|h| h.mention));
         assert!(check(&msg("902")).is_none());
+        crate::config::config().write().settings.highlights[0].except = true;
+        changed();
+        assert!(check(&msg("901")).is_none());
+        assert!(check(&msg("902")).is_some());
+
+        // Several that match add up, and the first gives the colour.
+        let emote = crate::emotes::twitch::native_emote("1", "Kappa");
+        let badge = |provider, id: &str, title: &str| std::sync::Arc::new(crate::model::Badge { id: id.into(), title: title.to_string().into(), url: String::new(), preview_url: String::new(), provider });
+        let mut m = msg("901");
+        m.segments = vec![Segment::Emote { base: Some(emote), overlays: Vec::new() }];
+        let a = m.author.as_mut().unwrap();
+        a.badges = vec![badge(EmoteProvider::Twitch, "subscriber/12", "1-Year Subscriber"), badge(EmoteProvider::Kick, "builtin:kick/moderator", "Moderator")];
+        let hit = |rules: Vec<HighlightRule>, m: &ChatMessage| {
+            crate::config::config().write().settings.highlights = rules;
+            changed();
+            check(m)
+        };
+        let of = |kind, p: &str| HighlightRule { kind, ..rule(p) };
+        let both = hit(vec![HighlightRule { color: Some("4A90E2".into()), ..of(Kind::Badge, "VIP, moderator") }, HighlightRule { notify: true, sound: Some(Sound::Pop), ..of(Kind::Emote, "kappa") }], &m);
+        assert_eq!(both, Some(Hit { color: Some(0x4A90E2FF), mention: false, notify: true, sound: Some(Sound::Pop) }));
+        assert!(hit(vec![of(Kind::Badge, "subscriber/12")], &m).is_some());
+        assert!(hit(vec![of(Kind::Badge, "subscriber/1")], &m).is_none());
+        assert!(hit(vec![HighlightRule { case_sensitive: true, ..of(Kind::Emote, "kappa") }], &m).is_none());
+        m.kind = MessageKind::Event { accent: crate::model::rgba_u32(0xFF) };
+        m.system_text = Some("someone gifted 5 subs".into());
+        assert!(hit(vec![of(Kind::Event, "Raid, Gift")], &m).is_some());
+        assert!(hit(vec![of(Kind::Event, "Sub")], &m).is_none());
+
         crate::config::config().write().settings.highlights.clear();
         changed();
+    }
+
+    #[test]
+    fn older_rules_still_load() {
+        let r: HighlightRule = serde_json::from_value(serde_json::json!({"pattern": "xqc", "user": true, "enabled": true})).unwrap();
+        assert_eq!((r.kind(), r.except, r.sound), (Kind::User, false, None));
     }
 
     #[test]

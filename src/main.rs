@@ -11,6 +11,7 @@ mod background;
 mod changelog;
 mod channel;
 mod clock;
+mod commands;
 mod config;
 #[cfg(target_family = "wasm")]
 #[path = "web/crash.rs"]

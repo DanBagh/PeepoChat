@@ -668,21 +668,38 @@ impl Pane {
         }
         let Some(room) = self.room.clone() else { return };
         self.history.push(text.clone());
-        if !self.run_command(&text, window, cx) {
-            let text = replace_shortcodes(&text);
-            let in_thread = self.search.as_ref().is_some_and(|s| s.thread.is_some());
-            room.update(cx, |room, cx| {
-                // With a conversation open, every message goes to it.
-                let target = room.reply_to.clone().filter(|_| in_thread);
-                room.send(text, cx);
-                room.reply_to = target;
-            });
+        let text = {
+            let cfg = config::config().read();
+            let own = crate::commands::find(&cfg.settings.commands, &text);
+            own.map(|(cmd, words)| {
+                let mut context = room.read(cx).command_context();
+                context.set("input.text", words);
+                crate::commands::expand(&cmd.text, words, &context)
+            })
         }
+        .unwrap_or(text);
+        self.run_or_send(&text, window, cx);
         if !keep {
             self.composer.update(cx, |input, cx| input.set_value("", window, cx));
         }
         self.suggest = None;
         cx.notify();
+    }
+
+    /// Do what a command says, or send the text as a message.
+    fn run_or_send(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(room) = self.room.clone() else { return };
+        if text.is_empty() || self.run_command(text, window, cx) {
+            return;
+        }
+        let text = replace_shortcodes(text);
+        let in_thread = self.search.as_ref().is_some_and(|s| s.thread.is_some());
+        room.update(cx, |room, cx| {
+            // With a conversation open, every message goes to it.
+            let target = room.reply_to.clone().filter(|_| in_thread);
+            room.send(text, cx);
+            room.reply_to = target;
+        });
     }
 
     fn open_mod_panel(&mut self, phrase: &str, at: gpui_kit::Point<gpui_kit::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -711,6 +728,10 @@ impl Pane {
             "help" | "commands" => {
                 for (name, what) in COMMANDS {
                     note(format!("{name} · {what}"), cx);
+                }
+                let own = config::config().read().settings.commands.clone();
+                for c in own.iter().filter(|c| !c.trigger.is_empty()) {
+                    note(format!("{} · {}", c.trigger, c.text), cx);
                 }
             }
             "clear" => room.update(cx, |r, cx| r.clear_local(cx)),
@@ -915,7 +936,9 @@ impl Pane {
                 found.extend(users(word, false));
                 if start == 0 {
                     let q = word.to_lowercase();
-                    found.extend(COMMANDS.iter().map(|(n, help)| (n.split(' ').next().unwrap_or_default(), *help)).filter(|(n, _)| n.starts_with(&q)).map(|(n, help)| SuggestItem::Command(n, help)));
+                    found.extend(COMMANDS.iter().map(|(n, help)| (n.split(' ').next().unwrap_or_default(), *help)).filter(|(n, _)| n.starts_with(&q)).map(|(n, help)| SuggestItem::Command(n.into(), help.into())));
+                    let cfg = config::config().read();
+                    found.extend(cfg.settings.commands.iter().filter(|c| !c.trigger.is_empty() && c.trigger.to_lowercase().starts_with(&q)).map(|c| SuggestItem::Command(c.trigger.clone().into(), c.text.clone().into())));
                 }
                 found.extend(rest);
                 found
@@ -1113,14 +1136,14 @@ impl Pane {
                         cell.child(crate::images::lazy_image(e.url.clone(), (e.width * scale).max(8.), e.height * scale))
                     }
                     SuggestItem::Emoji(e, _) => cell.text_size(px(22.)).child(*e),
-                    SuggestItem::Command(name, _) => cell.font_weight(FontWeight::SEMIBOLD).text_color(c(p.text)).whitespace_nowrap().child(*name),
+                    SuggestItem::Command(name, _) => cell.font_weight(FontWeight::SEMIBOLD).text_color(c(p.text)).whitespace_nowrap().child(name.clone()),
                     SuggestItem::User(name, color, _) => cell.font_weight(FontWeight::SEMIBOLD).text_color(gpui_kit::Hsla::from(*color)).whitespace_nowrap().child(name.clone()),
                 }
             });
             let (name, note): (SharedString, SharedString) = match sg.items.get(sg.sel)? {
                 SuggestItem::Emote(e) => (e.name.clone(), e.provider.label().into()),
                 SuggestItem::Emoji(_, code) => (format!(":{code}:").into(), "Emoji".into()),
-                SuggestItem::Command(name, help) => ((*name).into(), (*help).into()),
+                SuggestItem::Command(name, help) => (name.clone(), help.clone()),
                 SuggestItem::User(name, ..) => (name.clone(), "".into()),
             };
             return Some(
@@ -2140,6 +2163,9 @@ impl Render for Pane {
                 // Shown on the next frame, once the menu that asked for it is gone.
                 cx.defer_in(window, |_, _, cx| cx.notify());
             }
+            if let Some(text) = room.update(cx, |r, _| r.pending_command.take()) {
+                cx.defer_in(window, move |this, window, cx| this.run_or_send(&text, window, cx));
+            }
             if let Some(text) = room.update(cx, |r, _| r.pending_insert.take()) {
                 self.composer.update(cx, |input, cx| {
                     let current = input.value().to_string();
@@ -2394,7 +2420,7 @@ enum SuggestItem {
     /// A chatter's display name and name colour, and whether to put an @ before it.
     User(SharedString, gpui_kit::Rgba, bool),
     /// A command and what it does.
-    Command(&'static str, &'static str),
+    Command(SharedString, SharedString),
     /// An emoji and its name.
     Emoji(&'static str, &'static str),
 }

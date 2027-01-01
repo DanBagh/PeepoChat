@@ -48,6 +48,8 @@ pub struct Room {
     /// Text to add to the message box of the pane showing this room (e.g. a
     /// mention from a user card window).
     pub pending_insert: Option<String>,
+    /// A command of yours was picked for a message: the pane showing this room runs or sends this.
+    pub pending_command: Option<String>,
     /// A reply line was clicked: the pane showing this room opens its thread.
     pub pending_thread: Option<Arc<ChatMessage>>,
     /// An emote whose new name should be asked for.
@@ -58,7 +60,7 @@ pub struct Room {
     pub flash: Option<(Arc<ChatMessage>, crate::rt::Instant)>,
     flash_task: Option<Task<()>>,
     /// A mention waiting to be shown as a desktop notification, and when the last one was.
-    to_notify: Option<crate::mentions::Mention>,
+    to_notify: Option<(crate::mentions::Mention, Option<crate::sounds::Sound>)>,
     notified: Option<crate::rt::Instant>,
     /// Channels on other platforms that probably belong to the same streamer,
     /// offered in the sidebar's right-click menu.
@@ -128,6 +130,7 @@ impl Room {
             older: OlderHistory::default(),
             reply_to: None,
             pending_insert: None,
+            pending_command: None,
             pending_thread: None,
             pending_emote: None,
             pushed: 0,
@@ -396,6 +399,25 @@ impl Room {
         cx.notify();
     }
 
+    /// What your own commands can fill in here.
+    pub fn command_context(&self) -> crate::commands::Context {
+        let mut c = crate::commands::Context::default();
+        let Some(platform) = self.send_platform.or_else(|| self.platforms().first().copied()) else { return c };
+        if let Some(a) = config::account(platform) {
+            c.set("my.name", a.login);
+            c.set("my.id", a.user_id);
+        }
+        if let Some(info) = self.channels.iter().find(|c| c.key.platform == platform).map(|c| c.info()) {
+            c.set("channel.name", info.login.trim_start_matches('@'));
+            c.set("channel.id", info.id.clone());
+            if let Some(live) = &info.live {
+                c.set("stream.title", live.title.clone());
+                c.set("stream.game", live.category.clone().unwrap_or_default());
+            }
+        }
+        c
+    }
+
     pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
         let Some(platform) = self.send_platform else { return };
         let Some(channel) = self.channels.iter().find(|c| c.key.platform == platform) else { return };
@@ -472,11 +494,11 @@ impl Room {
             }
         }
         // One per batch, and a few seconds apart, so a burst of mentions doesn't bury the screen.
-        if let Some(m) = self.to_notify.take() {
+        if let Some((m, sound)) = self.to_notify.take() {
             let due = self.notified.is_none_or(|t| t.elapsed() > Duration::from_secs(4));
             if due && !crate::streamer::active() {
                 self.notified = Some(crate::rt::Instant::now());
-                crate::notify::mention(m, super::in_front(cx));
+                crate::notify::mention(m, sound, super::in_front(cx));
             }
         }
         cx.notify();
@@ -489,14 +511,14 @@ impl Room {
         // A highlight rule can make a message count as a mention too.
         let covered = crate::highlights::blurred(&msg);
         let named = msg.mentions_me && !covered && !crate::highlights::is_quiet(&msg);
-        let hit = msg.author.as_ref().filter(|_| !covered).and_then(|_| crate::highlights::check(&msg));
+        let hit = if covered { None } else { crate::highlights::check(&msg) };
         let mention = named || hit.is_some_and(|h| h.mention);
         let notify = (named && config::config().read().settings.mention_notifications) || hit.is_some_and(|h| h.notify);
         if (mention || notify) && !msg.historical {
             let name = self.channels.iter().find(|c| c.key == msg.channel).map(|c| c.info().display_name.clone()).unwrap_or_else(|| self.name.clone());
             if let Some(m) = crate::mentions::Mention::from_message(&msg, &name) {
                 if notify && !m.whisper {
-                    self.to_notify = Some(m.clone());
+                    self.to_notify = Some((m.clone(), hit.and_then(|h| h.sound)));
                 }
                 if mention {
                     crate::mentions::record(m);

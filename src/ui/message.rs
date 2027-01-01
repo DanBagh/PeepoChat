@@ -356,16 +356,17 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
         .child(col);
 
     let about_me = msg.mentions_me && ctx.tint_mentions && !crate::highlights::is_quiet(msg);
+    let hit = if about_me { None } else { crate::highlights::check(msg) };
     outer = match &msg.kind {
-        MessageKind::FirstMessage if !about_me => outer.bg(c(pal().first_msg_bg)).border_color(c(pal().first_msg_bar)),
-        MessageKind::Event { accent } => {
+        MessageKind::FirstMessage if !about_me && hit.is_none() => outer.bg(c(pal().first_msg_bg)).border_color(c(pal().first_msg_bar)),
+        MessageKind::Event { accent } if hit.is_none() => {
             let mut bg = *accent;
             bg.a = 0.10;
             outer.bg(gpui_kit::Hsla::from(bg)).border_color(gpui_kit::Hsla::from(*accent)).py(px(5.))
         }
         _ if ctx.flash.as_ref().is_some_and(|f| Arc::ptr_eq(f, msg)) => outer.bg(c(pal().accent_soft)).border_color(c(pal().accent)),
         _ if about_me => outer.bg(c(pal().mention_bg)).border_color(c(pal().mention_bar)),
-        _ if let Some(hit) = crate::highlights::check(msg) => match hit.color {
+        _ if let Some(hit) = hit => match hit.color {
             Some(rgba) => outer.bg(c((rgba & 0xFFFFFF00) | 0x4D)).border_color(c(rgba)),
             None => outer.bg(c(pal().mention_bg)).border_color(c(pal().mention_bar)),
         },

@@ -92,11 +92,18 @@ static PLAYING: AtomicBool = AtomicBool::new(false);
 #[cfg(not(target_family = "wasm"))]
 /// Play the sound chosen for `alert`, unless the system plays it or it's off.
 pub fn play(alert: Alert) {
-    let (sound, file, volume) = {
+    let (sound, file) = {
         let cfg = crate::config::config().read();
-        let s = &cfg.settings;
-        (alert.sound(s), alert.file(s).to_string(), s.sound_volume.min(100) as f32 / 100.)
+        (alert.sound(&cfg.settings), alert.file(&cfg.settings).to_string())
     };
+    play_one(sound, file);
+}
+
+/// Play this sound, unless the system plays it or it's off.
+#[cfg(not(target_family = "wasm"))]
+pub fn play_one(sound: Sound, file: String) {
+    let sound = sound.here();
+    let volume = crate::config::config().read().settings.sound_volume.min(100) as f32 / 100.;
     if !sound.ours() || PLAYING.swap(true, Ordering::Relaxed) {
         return;
     }
@@ -155,10 +162,15 @@ thread_local! {
 /// Play the sound chosen for `alert`, unless it's off. Browsers only allow it once the page has been clicked.
 #[cfg(target_family = "wasm")]
 pub fn play(alert: Alert) {
-    let (sound, volume) = {
-        let cfg = crate::config::config().read();
-        (alert.sound(&cfg.settings), cfg.settings.sound_volume.min(100) as f64 / 100.)
-    };
+    let sound = alert.sound(&crate::config::config().read().settings);
+    play_one(sound, String::new());
+}
+
+/// Play this sound, unless it's off. There are no files of your own here.
+#[cfg(target_family = "wasm")]
+pub fn play_one(sound: Sound, _: String) {
+    let sound = sound.here();
+    let volume = crate::config::config().read().settings.sound_volume.min(100) as f64 / 100.;
     if !sound.ours() || ELEMENT.with(|e| e.borrow().as_ref().is_some_and(|el| !el.paused() && !el.ended())) {
         return;
     }

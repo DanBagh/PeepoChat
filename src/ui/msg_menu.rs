@@ -299,6 +299,8 @@ pub fn render(msg: Arc<ChatMessage>, selected: Option<String>, at: Point<Pixels>
         body = body.child(div().my_1().h(px(1.)).bg(c(p.border_soft)));
     }
 
+    let commands: Vec<_> = crate::config::config().read().settings.commands.iter().filter(|c| c.menu && !c.trigger.is_empty() && !c.text.is_empty()).cloned().collect();
+    let chosen = selected.clone().unwrap_or_else(|| msg.plain_text.clone());
     if let Some(text) = selected {
         body = body.child(item("mm-copy-selected", "text-cursor", "Copy selection".into(), false, Box::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(text.clone())))));
     }
@@ -329,6 +331,25 @@ pub fn render(msg: Arc<ChatMessage>, selected: Option<String>, at: Point<Pixels>
         }
         let name = author.display_name.to_string();
         body = body.child(item("mm-copy-name", "at-sign", "Copy username".into(), false, Box::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(name.clone())))));
+
+        if !commands.is_empty() {
+            let rows = commands.into_iter().enumerate().map(|(i, command)| {
+                let (room, msg, author, chosen) = (room.clone(), msg.clone(), author.clone(), chosen.clone());
+                row(&format!("mm-cmd-{i}"), "terminal", command.trigger.clone(), false, close.clone(), move |_, cx| {
+                    let _ = room.update(cx, |r, cx| {
+                        let mut context = r.command_context();
+                        context.set("user.name", author.login.clone());
+                        context.set("msg.id", msg.id.clone());
+                        context.set("msg.text", msg.plain_text.clone());
+                        context.set("input.text", chosen.clone());
+                        r.pending_command = Some(crate::commands::expand(&command.text, &chosen, &context));
+                        cx.notify();
+                    });
+                })
+            });
+            let rows = rows.collect();
+            body = body.child(sub("mm-commands", "terminal", "Commands", rows));
+        }
 
         // Only when you moderate here, and them.
         let role = crate::platforms::users::Role::of(&author);
