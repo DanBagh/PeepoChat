@@ -12,9 +12,10 @@ use gpui_kit::{Rgba, SharedString};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio_tungstenite::tungstenite::Message;
+use crate::rt::ws::tungstenite::Message;
 
 use crate::channel::ChannelState;
+use crate::rt::BrowserUa;
 
 /// How long a result stays up.
 const RESULT_SECS: i64 = 60;
@@ -306,7 +307,7 @@ fn kick_pin(v: &Value, now: DateTime<Utc>) -> Option<Pin> {
 /// What's up on a Kick channel when it's opened. `room` is its chatroom, as the site's API gives it.
 pub async fn kick_now(channel: &ChannelState, login: &str, room: Option<&Value>) {
     let ask = |path: String| async move {
-        let resp = crate::rt::http().get(format!("https://kick.com/api/v2/channels/{path}")).header("User-Agent", crate::rt::BROWSER_USER_AGENT).header("Accept", "application/json").send().await.ok()?;
+        let resp = crate::rt::http().get(crate::rt::kick_url(format!("https://kick.com/api/v2/channels/{path}"))).browser_ua().header("Accept", "application/json").send().await.ok()?;
         serde_json::from_str::<Value>(&resp.text().await.ok()?).ok()
     };
     let (latest, poll) = futures::join!(ask(format!("{login}/predictions/latest")), ask(format!("{login}/polls")));
@@ -383,14 +384,14 @@ async fn run(channels: Watched, mut added: UnboundedReceiver<String>) {
             }
             continue;
         }
-        let started = std::time::Instant::now();
+        let started = crate::rt::Instant::now();
         if let Err(err) = session(&channels, &mut added).await {
             log::info!("twitch banners: {err:#}");
         }
         if started.elapsed() > Duration::from_secs(60) {
             wait = 2;
         }
-        tokio::time::sleep(Duration::from_secs(wait)).await;
+        crate::rt::sleep(Duration::from_secs(wait)).await;
         wait = (wait * 2).min(120);
     }
 }
@@ -408,7 +409,7 @@ fn request(kind: &str, channel: &str) -> Vec<Message> {
 }
 
 async fn session(channels: &Watched, added: &mut UnboundedReceiver<String>) -> anyhow::Result<()> {
-    let (ws, _) = tokio_tungstenite::connect_async(format!("wss://hermes.twitch.tv/v1?clientId={CLIENT_ID}")).await?;
+    let ws = crate::rt::ws::connect(&format!("wss://hermes.twitch.tv/v1?clientId={CLIENT_ID}")).await?;
     let (mut sink, mut stream) = ws.split();
     while added.try_recv().is_ok() {}
     let mut here = open_ids(channels);
@@ -418,7 +419,8 @@ async fn session(channels: &Watched, added: &mut UnboundedReceiver<String>) -> a
         }
     }
     crate::rt::spawn(load(channels.clone(), here.clone()));
-    let mut tidy = tokio::time::interval(Duration::from_secs(30));
+    let mut tidy = crate::rt::Instant::now();
+    let mut heard = crate::rt::Instant::now();
     loop {
         tokio::select! {
             id = added.recv() => {
@@ -431,7 +433,10 @@ async fn session(channels: &Watched, added: &mut UnboundedReceiver<String>) -> a
                 }
                 crate::rt::spawn(load(channels.clone(), vec![id]));
             }
-            _ = tidy.tick() => {
+            // It says something at least every 15 seconds.
+            _ = crate::rt::sleep((heard + Duration::from_secs(40)).saturating_duration_since(crate::rt::Instant::now())) => anyhow::bail!("gone quiet"),
+            _ = crate::rt::sleep((tidy + Duration::from_secs(30)).saturating_duration_since(crate::rt::Instant::now())) => {
+                tidy = crate::rt::Instant::now();
                 let open = open_ids(channels);
                 for id in here.iter().filter(|id| !open.contains(id)) {
                     for m in request("unsubscribe", id) {
@@ -443,9 +448,9 @@ async fn session(channels: &Watched, added: &mut UnboundedReceiver<String>) -> a
                     return Ok(());
                 }
             }
-            // It says something at least every 15 seconds.
-            msg = tokio::time::timeout(Duration::from_secs(40), stream.next()) => {
-                let text = match msg?.ok_or_else(|| anyhow::anyhow!("closed"))?? {
+            msg = stream.next() => {
+                heard = crate::rt::Instant::now();
+                let text = match msg.ok_or_else(|| anyhow::anyhow!("closed"))?? {
                     Message::Text(t) => t,
                     Message::Close(_) => anyhow::bail!("closed by Twitch"),
                     _ => continue,
@@ -562,7 +567,7 @@ mod tests {
     async fn banners_live() {
         let channel = ChannelState::new(crate::model::ChannelInfo { platform: crate::model::Platform::Twitch, id: std::env::var("CHANNEL").unwrap_or("472066926".into()), ..serde_json::from_value(json!({"platform": "Twitch", "id": "", "login": "", "display_name": "", "avatar_url": null, "live": null})).unwrap() });
         watch(&channel);
-        tokio::time::sleep(Duration::from_secs(8)).await;
+        crate::rt::sleep(Duration::from_secs(8)).await;
         println!("{:#?}", channel.banners.read());
     }
 }

@@ -2,10 +2,12 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use parking_lot::Mutex;
 use serde::Deserialize;
+
+use crate::rt::Instant;
 
 /// Where the list comes from, as shown with it.
 pub const SOURCE: &str = "tackling.cc";

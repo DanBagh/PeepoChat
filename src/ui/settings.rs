@@ -1059,7 +1059,7 @@ impl SettingsPanel {
                                     .child(chip(("hl-case", ix), "", "case-sensitive", r.case_sensitive, "Match case").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.case_sensitive = !r.case_sensitive, cx)))
                             })
                             .child(chip(("hl-mention", ix), "Mention", "at-sign", r.mention, "Count as a mention").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.mention = !r.mention, cx)))
-                            .when(!WEB, |d| d.child(chip(("hl-notify", ix), "", if r.notify { "bell" } else { "bell-off" }, r.notify, "Desktop notification").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.notify = !r.notify, cx)))
+                            .when(!WEB, |d| d.child(chip(("hl-notify", ix), "", if r.notify { "bell" } else { "bell-off" }, r.notify, "Desktop notification").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.notify = !r.notify, cx))))
                             .when(r.notify && !WEB, |d| {
                                 // Your own file goes with the alert it was picked for, not with one highlight.
                                 let mut sounds: Vec<(Option<Sound>, &'static str)> = vec![(None, "Mention sound")];
@@ -1401,7 +1401,7 @@ impl SettingsPanel {
     }
 
     /// Read or change your 7TV looks. What you had stays on screen if it fails.
-    fn change_looks(&mut self, work: impl Future<Output = anyhow::Result<wardrobe::SevenTv>> + Send + 'static, cx: &mut Context<Self>) {
+    fn change_looks(&mut self, work: impl Future<Output = anyhow::Result<wardrobe::SevenTv>> + crate::rt::MaybeSend + 'static, cx: &mut Context<Self>) {
         self.looks_task = Some(cx.spawn(async move |this, cx| {
             let res = crate::rt::run(work).await;
             let _ = this.update(cx, |this, cx| {
@@ -1480,7 +1480,7 @@ impl SettingsPanel {
                 if own.owned.is_empty() {
                     let none = matches!(self.own_badges, Some(Ok(_)));
                     return d.when(none, |d| d.child(div().flex().items_center().gap_3().child(note("You have none yet.")).child(button("bhq-get", "Get one", false).on_click(|_, _, _| {
-                        let _ = open::that("https://www.badgehq.xyz");
+                        crate::rt::open_url("https://www.badgehq.xyz");
                     }))));
                 }
                 d.child(
@@ -1509,7 +1509,7 @@ impl SettingsPanel {
             })
     }
 
-    fn change_own_badge(&mut self, work: impl Future<Output = anyhow::Result<wardrobe::BadgeHq>> + Send + 'static, cx: &mut Context<Self>) {
+    fn change_own_badge(&mut self, work: impl Future<Output = anyhow::Result<wardrobe::BadgeHq>> + crate::rt::MaybeSend + 'static, cx: &mut Context<Self>) {
         self.own_badges_task = Some(cx.spawn(async move |this, cx| {
             let res = crate::rt::run(work).await;
             let _ = this.update(cx, |this, cx| {

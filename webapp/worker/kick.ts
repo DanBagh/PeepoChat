@@ -4,6 +4,8 @@
 //
 //   GET  /api/kick/v2/channels/<slug>               channel lookup, live status
 //   GET  /api/kick/v2/channels/<slug>/chatroom      slow, followers-only and other modes
+//   GET  /api/kick/v2/channels/<slug>/predictions/latest
+//   GET  /api/kick/v2/channels/<slug>/polls         the poll that's up
 //   GET  /api/kick/v2/channels/<slug>/videos        last stream's title
 //   GET  /api/kick/v2/channels/<id>/messages        recent chat history
 //   GET  /api/kick/v2/channels/<slug>/users/<name>  a user card
@@ -17,6 +19,8 @@ const NAME = "[A-Za-z0-9_-]{1,64}";
 const ROUTES: { method: string; path: RegExp; upstream: (m: RegExpMatchArray) => string; maxAge: number }[] = [
   { method: "GET", path: new RegExp(`^/api/kick/v2/channels/(${NAME})$`), upstream: (m) => `https://kick.com/api/v2/channels/${m[1]}`, maxAge: 20 },
   { method: "GET", path: new RegExp(`^/api/kick/v2/channels/(${NAME})/chatroom$`), upstream: (m) => `https://kick.com/api/v2/channels/${m[1]}/chatroom`, maxAge: 20 },
+  { method: "GET", path: new RegExp(`^/api/kick/v2/channels/(${NAME})/predictions/latest$`), upstream: (m) => `https://kick.com/api/v2/channels/${m[1]}/predictions/latest`, maxAge: 10 },
+  { method: "GET", path: new RegExp(`^/api/kick/v2/channels/(${NAME})/polls$`), upstream: (m) => `https://kick.com/api/v2/channels/${m[1]}/polls`, maxAge: 10 },
   { method: "GET", path: new RegExp(`^/api/kick/v2/channels/(${NAME})/videos$`), upstream: (m) => `https://kick.com/api/v2/channels/${m[1]}/videos`, maxAge: 300 },
   { method: "GET", path: /^\/api\/kick\/v2\/channels\/(\d{1,12})\/messages$/, upstream: (m) => `https://kick.com/api/v2/channels/${m[1]}/messages`, maxAge: 5 },
   { method: "GET", path: new RegExp(`^/api/kick/v2/channels/(${NAME})/users/(${NAME})$`), upstream: (m) => `https://kick.com/api/v2/channels/${m[1]}/users/${m[2]}`, maxAge: 60 },

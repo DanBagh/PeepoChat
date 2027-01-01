@@ -176,7 +176,7 @@ pub async fn load() -> anyhow::Result<()> {
     crate::rt::spawn(async move {
         let mut seen = seen;
         loop {
-            tokio::time::sleep(REFRESH).await;
+            crate::rt::sleep(REFRESH).await;
             if crate::config::config().read().settings.third_party_badges {
                 seen = refresh(seen).await;
             }
