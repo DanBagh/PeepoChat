@@ -74,6 +74,84 @@ impl Page {
     }
 }
 
+/// What the search box finds: where it is, its name there, and other words for it.
+const INDEX: &[(Page, &str, &str)] = &[
+    (Page::Accounts, "Sign in", "login log out account twitch kick youtube"),
+    (Page::Appearance, "Theme", "color colour dark light midnight"),
+    (Page::Appearance, "Theme editor", "custom font size compact spacing"),
+    (Page::Appearance, "Sidebar position", "left right top bottom tabs"),
+    (Page::Appearance, "Show chats as", "names icons tabs sidebar"),
+    (Page::Chat, "Timestamps", "time"),
+    (Page::Chat, "Clock", "time 12 24 hour am pm"),
+    (Page::Chat, "Seconds in times", "timestamps clock"),
+    (Page::Chat, "Platform icons", "merged"),
+    (Page::Chat, "Smooth chat", "animation scroll glide"),
+    (Page::Chat, "Dim older messages", "history fade grey gray recent"),
+    (Page::Chat, "Polls, predictions and pins", "banner pinned"),
+    (Page::Chat, "Animated emotes", "gif motion"),
+    (Page::Chat, "Link previews", "embed url image"),
+    (Page::Chat, "Inline audio player", "sound mp3"),
+    (Page::Chat, "Translate into", "language translation"),
+    (Page::Chat, "Streamer mode", "hide obs privacy"),
+    (Page::Chat, "Anonymous mode", "viewer list hidden privacy"),
+    (Page::Chat, "Streamer mode while OBS runs", ""),
+    (Page::Chat, "Mentions", "notifications sound ping alert"),
+    (Page::Chat, "Channels going live", "notifications sound alert"),
+    (Page::Chat, "Sound volume", "notifications loud"),
+    (Page::Chat, "Mention sound while in PeepoChat", "notifications ping"),
+    (Page::Chat, "Keep running when closed", "background tray notifications"),
+    #[cfg(windows)]
+    (Page::Chat, "Start with Windows", "startup boot tray"),
+    (Page::Mentions, "Mention words", "ping keyword name"),
+    (Page::Highlights, "Highlights", "color colour keyword user badge ping"),
+    (Page::Ignored, "Ignored chatters", "block mute hide user"),
+    (Page::Ignored, "Ignored phrases", "block mute hide word filter"),
+    (Page::Ignored, "Never highlighted", "bot quiet"),
+    (Page::Ignored, "Blur instead of hiding", "ignored"),
+    (Page::Ignored, "Blurred emotes", "hide"),
+    (Page::Commands, "Commands", "custom shortcut slash macro"),
+    (Page::Badges, "Badges from other apps", "badgehq chatterino"),
+    (Page::SevenTv, "Name paints", "7tv color colour cosmetics"),
+    (Page::SevenTv, "Live emote updates", "7tv"),
+    (Page::SevenTv, "Emote sets", "7tv add remove emotes token"),
+    (Page::News, "Cosmetic news", "paint badge emote new"),
+    (Page::About, "Preview updates", "beta version"),
+    (Page::About, "Check for updates", "version"),
+    (Page::About, "What's new", "changelog changes version"),
+];
+
+/// Settings with every word of `query` in their name, page or other words. Names come first.
+fn find(query: &str) -> Vec<(Page, &'static str)> {
+    let query = query.trim().to_lowercase();
+    let words: Vec<&str> = query.split_whitespace().collect();
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<_> = INDEX
+        .iter()
+        .filter(|(page, name, more)| {
+            let all = format!("{} {name} {more}", page.label()).to_lowercase();
+            words.iter().all(|w| all.contains(w))
+        })
+        .map(|(page, name, _)| (*page, *name))
+        .collect();
+    out.sort_by_key(|(_, name)| !name.to_lowercase().contains(&query));
+    out
+}
+
+thread_local! {
+    /// The setting picked in the search, marked on its page.
+    static FOUND: std::cell::RefCell<Option<(&'static str, gpui_kit::ScrollAnchor)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Mark the setting picked in the search.
+fn mark_found(row: gpui_kit::Stateful<gpui_kit::Div>, label: &str) -> gpui_kit::Stateful<gpui_kit::Div> {
+    match FOUND.with_borrow(|f| f.as_ref().filter(|f| f.0 == label).map(|f| f.1.clone())) {
+        Some(anchor) => row.bg(c(pal().accent_soft)).rounded(px(8.)).anchor_scroll(Some(anchor)),
+        None => row,
+    }
+}
+
 /// Open the settings window (or bring it forward) on `page`.
 pub fn open_window(page: Page, login: Option<Platform>, cx: &mut App) -> Task<anyhow::Result<(AnyWindowHandle, Entity<SettingsPanel>)>> {
     let (bounds, display_id) = crate::ui::place::centered(gpui_kit::size(px(920.), px(680.)), cx);
@@ -89,6 +167,8 @@ pub fn open_window(page: Page, login: Option<Platform>, cx: &mut App) -> Task<an
 
 pub struct SettingsPanel {
     page: Page,
+    search: Entity<InputState>,
+    scroll: gpui_kit::ScrollHandle,
     /// Shared mention words, comma separated.
     mention_words: Entity<InputState>,
     /// Each account's own mention words, by (platform, user id).
@@ -166,8 +246,21 @@ impl SettingsPanel {
                 }
             }));
         }
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        subs.push(cx.subscribe_in(&search, window, |this, input, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => {
+                if let Some(&(page, name)) = find(&input.read(cx).value()).first() {
+                    this.show_found(page, name, window, cx);
+                }
+            }
+            _ => {}
+        }));
+        FOUND.set(None);
         let mut this = Self {
             page,
+            search,
+            scroll: Default::default(),
             mention_words,
             account_words: HashMap::new(),
             theme_note: None,
@@ -201,8 +294,26 @@ impl SettingsPanel {
         this
     }
 
+    /// Open the page a found setting is on, scrolled to it.
+    fn show_found(&mut self, page: Page, name: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |i, cx| i.set_value("", window, cx));
+        self.set_page(page, cx);
+        FOUND.set(Some((name, gpui_kit::ScrollAnchor::for_handle(self.scroll.clone()))));
+        // Once the page has been drawn, it's known where the setting is.
+        window.on_next_frame(move |window, cx| {
+            if let Some(anchor) = FOUND.with_borrow(|f| f.as_ref().filter(|f| f.0 == name).map(|f| f.1.clone())) {
+                anchor.scroll_to(window, cx);
+                window.refresh();
+            }
+        });
+    }
+
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.save_inputs(cx);
+        FOUND.set(None);
+        if self.page != page {
+            self.scroll.set_offset(Default::default());
+        }
         self.page = page;
         cx.notify();
     }
@@ -285,8 +396,7 @@ impl SettingsPanel {
 
     fn toggle(label: &'static str, desc: &'static str, value: bool, set: fn(&mut Settings, bool), cx: &mut Context<Self>) -> impl IntoElement {
         let p = pal();
-        div()
-            .id(SharedString::from(label))
+        mark_found(div().id(SharedString::from(label)), label)
             .flex()
             .items_center()
             .justify_between()
@@ -342,7 +452,7 @@ impl SettingsPanel {
                 cx.refresh_windows();
             }))
         });
-        div()
+        mark_found(div().id(label), label)
             .flex()
             .flex_col()
             .gap(px(6.))
@@ -695,6 +805,33 @@ impl SettingsPanel {
         cx.notify();
     }
 
+    /// Settings that match the search.
+    fn page_found(&mut self, query: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal();
+        let found = find(query);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .when(found.is_empty(), |d| d.child(div().px_3().py_2().text_size(px(13.)).text_color(c(p.muted)).child("No matches")))
+            .children(found.into_iter().enumerate().map(|(i, (page, name))| {
+                div()
+                    .id(("found", i))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .py_2p5()
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(c(p.hover)))
+                    .on_click(cx.listener(move |this, _, window, cx| this.show_found(page, name, window, cx)))
+                    .child(icon(page.icon(), 15., p.muted))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(name))
+                    .child(div().flex_none().text_size(px(11.5)).text_color(c(p.muted)).child(page.label()))
+            }))
+    }
+
     fn page_chat(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let s = config::config().read().settings.clone();
         let own_sound = (s.mention_notifications && Alert::Mention.sound(&s).ours()) || (s.live_notifications && Alert::Live.sound(&s).ours());
@@ -716,6 +853,7 @@ impl SettingsPanel {
             .child(Self::toggle("Seconds in times", "", s.clock_seconds, |s, v| s.clock_seconds = v, cx))
             .child(Self::toggle("Platform icons", "In merged chats", s.show_platform_icons, |s, v| s.show_platform_icons = v, cx))
             .child(Self::toggle("Smooth chat", "New messages glide in", s.smooth_chat, |s, v| s.smooth_chat = v, cx))
+            .child(Self::toggle("Dim older messages", "From before you opened the chat", s.dim_history, |s, v| s.dim_history = v, cx))
             .child(Self::toggle("Polls, predictions and pins", "", s.chat_banners, |s, v| s.chat_banners = v, cx))
             .child(Self::toggle("Animated emotes", "", s.animate_emotes, |s, v| s.animate_emotes = v, cx))
             .child(Self::toggle("Link previews", "Contacts the linked site", s.link_previews, |s, v| s.link_previews = v, cx))
@@ -1616,8 +1754,22 @@ impl Render for SettingsPanel {
             .child(div().flex().items_center().gap_2().child(icon("settings", 14., p.muted)).child(div().text_size(px(12.5)).text_color(c(p.muted)).child("Settings")));
 
         let mut nav = div().w(px(190.)).flex_none().h_full().flex().flex_col().gap(px(2.)).p_2().bg(c(p.panel)).border_r_1().border_color(c(p.border_soft));
+        let query = self.search.read(cx).value().to_string();
+        let searching = !query.trim().is_empty();
+        nav = nav.child(
+            div()
+                .pb_1()
+                .capture_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
+                    if ev.keystroke.key == "escape" && !this.search.read(cx).value().is_empty() {
+                        cx.stop_propagation();
+                        this.search.update(cx, |i, cx| i.set_value("", window, cx));
+                        cx.notify();
+                    }
+                }))
+                .child(Input::new(&self.search).prefix(icon("search", 14., p.faint))),
+        );
         for page in Page::ALL {
-            let on = page == self.page;
+            let on = page == self.page && !searching;
             nav = nav.child(
                 div()
                     .id(page.label())
@@ -1632,14 +1784,18 @@ impl Render for SettingsPanel {
                     .text_color(c(if on { p.text } else { p.text_dim }))
                     .when(on, |d| d.bg(c(p.accent_soft)))
                     .when(!on, |d| d.hover(|s| s.bg(c(p.hover))))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_page(page, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.search.update(cx, |i, cx| i.set_value("", window, cx));
+                        this.set_page(page, cx);
+                    }))
                     .child(icon(page.icon(), 15., if on { p.accent } else { p.muted }))
                     .child(page.label()),
             );
         }
 
-        let editing = self.page == Page::Appearance && self.editor.is_some();
+        let editing = self.page == Page::Appearance && self.editor.is_some() && !searching;
         let content: gpui_kit::AnyElement = match self.page {
+            _ if searching => self.page_found(&query, cx).into_any_element(),
             Page::Accounts => self.page_accounts(window, cx).into_any_element(),
             Page::Appearance => self.page_appearance(window, cx),
             Page::Chat => self.page_chat(cx).into_any_element(),
@@ -1656,13 +1812,20 @@ impl Render for SettingsPanel {
             // The editor scrolls its own column.
             div().flex_1().min_w_0().h_full().p_5().child(content).into_any_element()
         } else {
-            div().id("settings-content").flex_1().min_w_0().h_full().overflow_y_scroll().child(div().max_w(px(720.)).p_5().pb_8().child(content)).into_any_element()
+            div().id("settings-content").flex_1().min_w_0().h_full().overflow_y_scroll().track_scroll(&self.scroll).child(div().max_w(px(720.)).p_5().pb_8().child(content)).into_any_element()
         };
 
         div()
             .id("settings-window")
             // Clicking anywhere first lets go of the focused text box; a click on a box focuses it again right after, so clicking empty space leaves nothing focused.
             .capture_any_mouse_down(|_, window, cx| window.blur(cx))
+            .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
+                let m = &ev.keystroke.modifiers;
+                if ev.keystroke.key == "f" && (m.control || m.platform) {
+                    cx.stop_propagation();
+                    this.search.update(cx, |i, cx| gpui_kit::Focusable::focus_handle(i, cx).focus(window, cx));
+                }
+            }))
             .size_full()
             .flex()
             .flex_col()
@@ -1731,4 +1894,28 @@ fn section(title: &'static str) -> impl IntoElement {
 
 fn note(text: &'static str) -> impl IntoElement {
     div().text_size(px(11.5)).text_color(c(pal().faint)).child(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn search_finds_settings() {
+        assert_eq!(find("  "), vec![]);
+        assert_eq!(find("DIM").first(), Some(&(Page::Chat, "Dim older messages")));
+        assert_eq!(find("history").first(), Some(&(Page::Chat, "Dim older messages")));
+        assert_eq!(find("sidebar left").first(), Some(&(Page::Appearance, "Sidebar position")));
+        assert!(find("zzz").is_empty());
+    }
+
+    /// A new switch has to be findable too.
+    #[test]
+    fn every_switch_is_listed() {
+        let source = include_str!("settings.rs").split("mod tests").next().unwrap();
+        for part in source.split("Self::toggle(\"").skip(1) {
+            let label = part.split('"').next().unwrap();
+            assert!(label == "Start with Windows" || INDEX.iter().any(|i| i.1 == label), "{label} isn't in INDEX");
+        }
+    }
 }

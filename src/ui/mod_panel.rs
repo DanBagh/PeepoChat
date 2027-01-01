@@ -37,6 +37,13 @@ enum Requests {
     Failed(String),
 }
 
+pub enum ModPanelEvent {
+    /// The sign-in is from before the app asked for a permission the panel needs.
+    SignInAgain(Platform),
+}
+
+impl gpui_kit::EventEmitter<ModPanelEvent> for ModPanel {}
+
 pub struct ModPanel {
     room: WeakEntity<Room>,
     /// The channel being moderated.
@@ -320,6 +327,14 @@ impl ModPanel {
         let line = |text: String, color: u32| div().text_size(px(12.)).text_color(c(color)).child(text).into_any_element();
         let body = match requests {
             Requests::Loading => line("…".into(), p.muted),
+            Requests::Failed(err) if err.to_lowercase().contains("missing scope") => div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(line("Needs a new permission".into(), p.muted))
+                .child(crate::ui::widgets::button("scope-sign-in", "Sign in again", true).flex_none().on_click(cx.listener(|this, _, _, cx| cx.emit(ModPanelEvent::SignInAgain(this.channel.platform)))))
+                .into_any_element(),
             Requests::Failed(err) => line(err.clone(), p.danger),
             Requests::Loaded(list) if list.is_empty() => line("None".into(), p.muted),
             Requests::Loaded(list) => div()

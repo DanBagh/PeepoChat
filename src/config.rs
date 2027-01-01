@@ -149,6 +149,8 @@ pub struct Settings {
     pub pane_heights: Vec<f32>,
     /// Which ones sit below the one before them.
     pub pane_below: Vec<bool>,
+    /// Where Mentions is among the splits, when it has one (it isn't in `panes`).
+    pub pane_mentions: Option<usize>,
     /// Words that count as mentioning you in every chat, on any platform (credited to the active account there). Per-account words are on each account.
     pub mention_words: Vec<String>,
     /// Messages to colour (and optionally count as mentions).
@@ -165,6 +167,8 @@ pub struct Settings {
     pub translate_to: String,
     /// Show polls, predictions and pinned messages above the chat.
     pub chat_banners: bool,
+    /// Fade the messages from before the chat was opened.
+    pub dim_history: bool,
     /// A 7TV token is kept, for editing emote sets.
     pub seventv_connected: bool,
     /// The token itself, only where there is no credential store.
@@ -287,6 +291,7 @@ impl Default for Settings {
             pane_weights: Vec::new(),
             pane_heights: Vec::new(),
             pane_below: Vec::new(),
+            pane_mentions: None,
             mention_words: Vec::new(),
             highlights: Vec::new(),
             commands: Vec::new(),
@@ -296,6 +301,7 @@ impl Default for Settings {
             smooth_chat: true,
             translate_to: "en".into(),
             chat_banners: true,
+            dim_history: true,
             seventv_connected: false,
             seventv_token: String::new(),
             streamer_mode_obs: true,

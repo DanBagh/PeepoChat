@@ -30,7 +30,20 @@ fn key(m: &Mention) -> String {
     format!("{}|{}", m.id, m.at.timestamp_millis())
 }
 
+/// How the page looks in a split.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Split {
+    pub compact: bool,
+    pub closable: bool,
+    /// Leave room at the bottom for the sidebar button.
+    pub footer: bool,
+    /// Room for it before the title, when the sidebar is on top.
+    pub gutter_top: f32,
+}
+
 pub struct MentionsPage {
+    /// Set while it's in a split instead of over all of them.
+    pub split: Option<Split>,
     /// Everything in the store, oldest first.
     all: Vec<Mention>,
     /// What the list shows: `all` filtered by account.
@@ -53,7 +66,7 @@ impl EventEmitter<MentionsEvent> for MentionsPage {}
 
 impl MentionsPage {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let mut this = Self { all: Vec::new(), items: Rc::new(Vec::new()), filter: None, version: u64::MAX, fresh: Default::default(), waiting: 0, list: ListState::new(0, ListAlignment::Bottom, px(600.)), rooms: HashMap::new(), focus: cx.focus_handle() };
+        let mut this = Self { split: None, all: Vec::new(), items: Rc::new(Vec::new()), filter: None, version: u64::MAX, fresh: Default::default(), waiting: 0, list: ListState::new(0, ListAlignment::Bottom, px(600.)), rooms: HashMap::new(), focus: cx.focus_handle() };
         select::clear();
         this.list.set_follow_mode(gpui_kit::FollowMode::Tail);
         this.refresh(true);
@@ -150,7 +163,7 @@ impl MentionsPage {
         Some(row.into_any_element())
     }
 
-    fn render_row(m: &Mention, ix: usize, fresh: bool, mut ctx: RowCtx, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(m: &Mention, ix: usize, fresh: bool, compact: bool, mut ctx: RowCtx, cx: &mut Context<Self>) -> AnyElement {
         let p = pal();
         let today = chrono::Local::now().date_naive() == m.at.date_naive();
         let when = if today { crate::clock::time(&m.at) } else { crate::clock::day_and_time(&m.at) };
@@ -200,8 +213,8 @@ impl MentionsPage {
                     .text_size(px(11.5))
                     .text_color(c(p.muted))
                     .child(platform_glyph(m.platform(), 12.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(p.text_dim)).child(if m.whisper { "Whisper".to_string() } else { m.channel_name.clone() }))
-                    .child(div().text_color(c(p.faint)).child(when))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(p.text_dim)).min_w_0().truncate().child(if m.whisper { "Whisper".to_string() } else { m.channel_name.clone() }))
+                    .child(div().flex_none().text_color(c(p.faint)).child(when))
                     .when(m.source == MentionSource::Server, |d| d.child(div().text_color(c(p.faint)).child("· while closed")))
                     .child(div().flex_1())
                     .when(can_jump, |d| {
@@ -209,6 +222,7 @@ impl MentionsPage {
                             div()
                                 .id(("mention-jump", ix))
                                 .flex()
+                                .flex_none()
                                 .items_center()
                                 .gap_1()
                                 .px_2()
@@ -221,7 +235,8 @@ impl MentionsPage {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(c(p.accent_soft)).text_color(c(p.text)))
                                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(MentionsEvent::Jump(jump.clone()))))
-                                .child("Go to message")
+                                .when(compact, |d| d.tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Go to message".into()), cx)))
+                                .when(!compact, |d| d.child("Go to message"))
                                 .child(icon("arrow-right", 11., p.muted)),
                         )
                     }),
@@ -244,20 +259,33 @@ impl Render for MentionsPage {
         let count = self.all.len();
         let rooms = self.rooms.clone();
         let chat_font: SharedString = th().fonts.chat.clone().into();
+        let split = self.split;
+        let compact = split.is_some_and(|s| s.compact);
         let header = div()
             .flex()
             .flex_none()
             .items_center()
             .gap_2()
-            .h(px(HEADER))
+            .h(px(if split.is_some() { lay().header_height } else { HEADER }))
             .px_3()
-            // The sidebar button sits here, on the sidebar's side.
-            .map(|d| if crate::ui::side() == crate::config::SidebarSide::Right { d.pr(px(32.)) } else { d.pl(px(32.)) })
+            .map(|d| match split {
+                Some(s) => d.pl(px(12. + s.gutter_top)),
+                // The sidebar button sits here, on the sidebar's side.
+                None if crate::ui::side() == crate::config::SidebarSide::Right => d.pr(px(32.)),
+                None => d.pl(px(32.)),
+            })
             .border_b_1()
             .border_color(c(p.border_soft))
             .child(icon("at-sign", 16., p.accent))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Mentions"))
-            .child(div().text_size(px(12.)).text_color(c(p.faint)).child(if count == 1 { "1 message".to_string() } else { format!("{count} messages") }))
+            .child(
+                div()
+                    .id("mentions-title")
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(split.is_some(), |d| d.cursor_grab().on_drag(crate::ui::pane::DraggedMentions, |d, _, _, cx| cx.new(|_| d.clone())))
+                    .child("Mentions"),
+            )
+            .child(div().min_w_0().truncate().text_size(px(12.)).text_color(c(p.faint)).child(if count == 1 { "1 message".to_string() } else { format!("{count} messages") }))
             .child(div().flex_1())
             .when(count > 0, |d| {
                 d.child(
@@ -270,11 +298,13 @@ impl Render for MentionsPage {
                         })),
                 )
             })
-            .child(
-                icon_button("mentions-close", "x", 15.)
-                    .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Close".into()), cx))
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(MentionsEvent::Close))),
-            );
+            .when(split.is_none_or(|s| s.closable), |d| {
+                d.child(
+                    icon_button("mentions-close", "x", 15.)
+                        .tooltip(move |_, cx| TooltipView::build(TooltipContent::Text(if split.is_some() { "Close this split".into() } else { "Close".into() }), cx))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(MentionsEvent::Close))),
+                )
+            });
         let body = if count == 0 {
             div()
                 .flex_1()
@@ -314,7 +344,7 @@ impl Render for MentionsPage {
                     select: None,
                     on_reply: None,
                 };
-                weak.update(cx, |_, cx| MentionsPage::render_row(m, ix, fresh.contains(&key(m)), ctx, cx)).unwrap_or_else(|_| div().into_any_element())
+                weak.update(cx, |_, cx| MentionsPage::render_row(m, ix, fresh.contains(&key(m)), compact, ctx, cx)).unwrap_or_else(|_| div().into_any_element())
             })
             .size_full();
             let waiting = self.waiting;
@@ -360,5 +390,6 @@ impl Render for MentionsPage {
                 }
             }))
             .flex().flex_col().flex_1().min_w_0().h_full().bg(c(p.bg)).child(header).children(filters).child(body)
+            .when(split.is_some_and(|s| s.footer), |d| d.child(div().flex_none().h(px(42.)).border_t_1().border_color(c(p.border_soft))))
     }
 }

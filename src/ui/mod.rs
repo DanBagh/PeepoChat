@@ -41,7 +41,7 @@ use crate::config::{self, RoomSort, SavedRoom};
 use crate::model::Platform;
 use crate::model::ChannelInfo;
 use add_channel::{AddChannel, AddChannelEvent};
-use pane::{DraggedRoom, DropSide, Pane, PaneEvent};
+use pane::{DraggedMentions, DraggedRoom, DropSide, Pane, PaneEvent};
 use splits::Slot;
 use room::Room;
 use settings::{Page as SettingsPage, SettingsEvent, SettingsPanel};
@@ -284,9 +284,9 @@ impl Workspace {
         }
 
         place::remember(window, cx);
-        let (saved, saved_panes, saved_slots) = {
+        let (saved, saved_panes, saved_mentions, saved_slots) = {
             let cfg = config::config().read();
-            (cfg.rooms.clone(), cfg.settings.panes.clone(), slots_from(&cfg.settings.pane_weights, &cfg.settings.pane_heights, &cfg.settings.pane_below))
+            (cfg.rooms.clone(), cfg.settings.panes.clone(), cfg.settings.pane_mentions, slots_from(&cfg.settings.pane_weights, &cfg.settings.pane_heights, &cfg.settings.pane_below))
         };
         let ws = cx.entity();
         let sidebar = cx.new(|cx| {
@@ -332,13 +332,18 @@ impl Workspace {
             this.observe_room(&room, cx);
             this.rooms.push(room);
         }
-        let mut layout: Vec<Option<usize>> = saved_panes.into_iter().filter(|i| *i < this.rooms.len()).map(Some).collect();
-        if layout.is_empty() {
-            layout.push((!this.rooms.is_empty()).then_some(0));
+        let mut layout: Vec<Shown> = saved_panes.into_iter().filter_map(|i| this.rooms.get(i).cloned().map(Shown::Chat)).collect();
+        if let Some(at) = saved_mentions.filter(|_| !this.rooms.is_empty()) {
+            layout.insert(at.min(layout.len()), Shown::Mentions);
         }
-        for ix in layout {
-            let room = ix.map(|i| this.rooms[i].clone());
-            this.add_pane(room, this.panes.len(), DropSide::Right, window, cx);
+        if layout.is_empty() {
+            match this.rooms.first().cloned() {
+                Some(room) => layout.push(Shown::Chat(room)),
+                None => _ = this.add_pane(None, 0, DropSide::Right, window, cx),
+            }
+        }
+        for what in layout {
+            this.append_pane(what, window, cx);
         }
         if saved_slots.len() == this.panes.len() {
             this.set_slots(&saved_slots, cx);
@@ -382,9 +387,14 @@ impl Workspace {
             if mv != this.mention_version {
                 this.mention_version = mv;
                 redraw = true;
-                if let Some((page, _)) = &this.mentions_page {
-                    page.update(cx, |_, cx| cx.notify());
+                for page in this.mention_pages(cx) {
+                    page.update(cx, |pg, cx| {
+                        // Seen right away, so an open list doesn't leave a count on the button.
+                        pg.refresh(false);
+                        cx.notify();
+                    });
                 }
+                this.mention_version = crate::mentions::version();
             }
             if redraw {
                 cx.notify();
@@ -419,8 +429,12 @@ impl Workspace {
         let sub = cx.subscribe_in(&pane, window, |this, pane, ev: &PaneEvent, window, cx| {
             let Some(ix) = this.panes.iter().position(|(p, _)| p == pane) else { return };
             match ev {
+                // Typing and picking a chat stay with the chat you were in.
+                PaneEvent::Focus if pane.read(cx).mentions.is_some() && this.panes.len() > 1 => {}
                 PaneEvent::Focus => this.focused = ix,
                 PaneEvent::Drop { room, side } => this.drop_room(*room, ix, *side, window, cx),
+                PaneEvent::DropMentions(side) => this.drop_mentions(ix, *side, window, cx),
+                PaneEvent::SignInAgain(platform) => this.open_settings(SettingsPage::Accounts, Some(*platform), cx),
                 PaneEvent::SignIn(at) => {
                     this.menu = None;
                     this.open_menu(SideMenu::Account, *at, gpui_kit::Anchor::BottomLeft, cx);
@@ -444,6 +458,45 @@ impl Workspace {
         at
     }
 
+    /// Open a split after the others.
+    fn append_pane(&mut self, what: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        let end = self.panes.len();
+        match what {
+            Shown::Chat(room) => _ = self.add_pane(Some(room), end, DropSide::Right, window, cx),
+            Shown::Mentions => {
+                let at = self.add_pane(None, end, DropSide::Right, window, cx);
+                let page = self.new_mentions_split(cx);
+                self.panes[at].0.update(cx, |p, cx| p.set_mentions(page, cx));
+            }
+        }
+    }
+
+    /// A Mentions page for a split.
+    fn new_mentions_split(&mut self, cx: &mut Context<Self>) -> (Entity<mentions::MentionsPage>, Subscription) {
+        let page = cx.new(mentions::MentionsPage::new);
+        let sub = cx.subscribe(&page, |this, _, ev: &mentions::MentionsEvent, cx| match ev {
+            mentions::MentionsEvent::Close => {
+                if let Some(ix) = this.mentions_split(cx) {
+                    this.close_pane(ix, cx);
+                    cx.notify();
+                }
+            }
+            mentions::MentionsEvent::Jump(m) => this.jump_to_mention(m, cx),
+        });
+        (page, sub)
+    }
+
+    /// The split showing Mentions, if one does.
+    fn mentions_split(&self, cx: &App) -> Option<usize> {
+        self.panes.iter().position(|(p, _)| p.read(cx).mentions.is_some())
+    }
+
+    /// Every open Mentions page: the one over the chats, and the one in a split.
+    fn mention_pages(&self, cx: &App) -> Vec<Entity<mentions::MentionsPage>> {
+        let split = self.panes.iter().filter_map(|(p, _)| p.read(cx).mentions.as_ref().map(|m| m.0.clone()));
+        self.mentions_page.iter().map(|m| m.0.clone()).chain(split).collect()
+    }
+
     fn take_pane(&mut self, ix: usize, cx: &mut Context<Self>) {
         let mut slots = self.slots(cx);
         splits::remove(&mut slots, ix);
@@ -456,6 +509,9 @@ impl Workspace {
             return;
         }
         self.take_pane(ix, cx);
+        if ix < self.focused {
+            self.focused -= 1;
+        }
         self.focused = self.focused.min(self.panes.len() - 1);
         self.sync_active(cx);
         self.persist(cx);
@@ -560,6 +616,13 @@ impl Workspace {
                     this.sync_active(cx);
                     cx.notify();
                 });
+                let pane = view.read(cx).pane.clone();
+                cx.subscribe(&pane, |this, _, ev: &PaneEvent, cx| {
+                    if let PaneEvent::SignInAgain(platform) = ev {
+                        this.open_settings(SettingsPage::Accounts, Some(*platform), cx);
+                    }
+                })
+                .detach();
                 this.popouts.push((weak, handle, sub));
                 this.sync_active(cx);
                 cx.notify();
@@ -612,16 +675,9 @@ impl Workspace {
     fn drop_room(&mut self, room_ix: usize, mut target: usize, side: DropSide, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room) = self.rooms.get(room_ix).cloned() else { return };
         if let Some(existing) = self.panes.iter().position(|(p, _)| p.read(cx).room.as_ref() == Some(&room)) {
-            let column = splits::column_of(&self.slots(cx), existing);
-            // Dropped on itself, only leaving a stack means something.
-            if self.panes.len() == 1 || (existing == target && (column.len() == 1 || !matches!(side, DropSide::Left | DropSide::Right))) {
-                return;
-            }
-            self.take_pane(existing, cx);
-            if existing == target {
-                target = column.start;
-            } else if existing < target {
-                target -= 1;
+            match self.lift_pane(existing, target, side, cx) {
+                Some(t) => target = t,
+                None => return,
             }
         }
         if side == DropSide::Center {
@@ -637,8 +693,56 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Take out the split being moved, and return where `target` is now. None if the move changes nothing.
+    fn lift_pane(&mut self, existing: usize, target: usize, side: DropSide, cx: &mut Context<Self>) -> Option<usize> {
+        let column = splits::column_of(&self.slots(cx), existing);
+        // Dropped on itself, only leaving a stack means something.
+        if self.panes.len() == 1 || (existing == target && (column.len() == 1 || !matches!(side, DropSide::Left | DropSide::Right))) {
+            return None;
+        }
+        self.take_pane(existing, cx);
+        Some(if existing == target {
+            column.start
+        } else if existing < target {
+            target - 1
+        } else {
+            target
+        })
+    }
+
+    /// Mentions was dragged onto pane `target`: it gets a split like a chat would, or moves there.
+    fn drop_mentions(&mut self, mut target: usize, side: DropSide, window: &mut Window, cx: &mut Context<Self>) {
+        let chat = self.panes.get(self.focused).map(|(p, _)| p.clone());
+        let mut page = None;
+        if let Some(existing) = self.mentions_split(cx) {
+            let pane = self.panes[existing].0.clone();
+            match self.lift_pane(existing, target, side, cx) {
+                Some(t) => target = t,
+                None => return,
+            }
+            page = pane.update(cx, |p, _| p.mentions.take());
+        }
+        let page = match page {
+            Some(page) => page,
+            None => self.new_mentions_split(cx),
+        };
+        let at = if side == DropSide::Center { target } else { self.add_pane(None, target, side, window, cx) };
+        if let Some((pane, _)) = self.panes.get(at) {
+            pane.update(cx, |p, cx| p.set_mentions(page, cx));
+        }
+        // The chat you were in keeps the focus.
+        self.focused = self.panes.iter().position(|(p, _)| Some(p) == chat.as_ref()).unwrap_or(at);
+        self.sync_active(cx);
+        self.persist(cx);
+        cx.notify();
+    }
+
     /// Rooms visible in any pane count as read.
     fn sync_active(&mut self, cx: &mut Context<Self>) {
+        // Mentions only has the focus when there's nothing else.
+        if self.mentions_split(cx) == Some(self.focused) {
+            self.focused = (0..self.panes.len()).filter(|i| *i != self.focused).min_by_key(|i| i.abs_diff(self.focused)).unwrap_or(self.focused);
+        }
         let mut visible: Vec<Entity<Room>> = self.panes.iter().filter_map(|(p, _)| p.read(cx).room.clone()).collect();
         visible.extend(self.popouts.iter().filter_map(|(r, _, _)| r.upgrade()));
         for room in &self.rooms {
@@ -666,11 +770,13 @@ impl Workspace {
     pub fn persist(&self, cx: &App) {
         let rooms: Vec<SavedRoom> = self.rooms.iter().map(|r| r.read(cx).to_saved()).collect();
         let (shown, slots) = self.arrangement(cx);
-        let panes = shown.iter().filter_map(|r| self.room_ix(r)).collect();
+        let mentions = shown.iter().position(|s| matches!(s, Shown::Mentions));
+        let panes = shown.iter().filter_map(|s| s.room().and_then(|r| self.room_ix(r))).collect();
         {
             let mut cfg = config::config().write();
             cfg.rooms = rooms;
             cfg.settings.panes = panes;
+            cfg.settings.pane_mentions = mentions;
             (cfg.settings.pane_weights, cfg.settings.pane_heights, cfg.settings.pane_below) = slots_apart(&slots);
         }
         config::save();
@@ -710,17 +816,19 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The chats in the splits and how they're laid out, without empty splits.
-    fn arrangement(&self, cx: &App) -> (Vec<Entity<Room>>, Vec<Slot>) {
+    /// What's in the splits and how they're laid out, without empty splits.
+    fn arrangement(&self, cx: &App) -> (Vec<Shown>, Vec<Slot>) {
         let mut slots = self.slots(cx);
-        let mut rooms: Vec<Option<Entity<Room>>> = self.panes.iter().map(|(p, _)| p.read(cx).room.clone()).collect();
-        for i in (0..rooms.len()).rev() {
-            if rooms[i].as_ref().is_none_or(|r| self.room_ix(r).is_none()) {
-                splits::remove(&mut slots, i);
-                rooms.remove(i);
+        let mut shown = Vec::new();
+        for (i, (pane, _)) in self.panes.iter().enumerate().rev() {
+            let pane = pane.read(cx);
+            match &pane.room {
+                _ if pane.mentions.is_some() => shown.insert(0, Shown::Mentions),
+                Some(room) if self.room_ix(room).is_some() => shown.insert(0, Shown::Chat(room.clone())),
+                _ => splits::remove(&mut slots, i),
             }
         }
-        (rooms.into_iter().flatten().collect(), slots)
+        (shown, slots)
     }
 
     // -----------------------------------------------------------------------
@@ -729,12 +837,12 @@ impl Workspace {
 
     fn save_layout(&mut self, cx: &mut Context<Self>) {
         let (shown, slots) = self.arrangement(cx);
-        let rooms: Vec<String> = shown.iter().map(|r| r.read(cx).key()).collect();
+        let rooms: Vec<String> = shown.iter().map(|s| s.key(cx)).collect();
         let (weights, heights, below) = slots_apart(&slots);
         if rooms.is_empty() {
             return;
         }
-        let names: Vec<String> = self.panes.iter().filter_map(|(p, _)| p.read(cx).room.as_ref().map(|r| r.read(cx).name.clone())).collect();
+        let names: Vec<String> = shown.iter().map(|s| s.room().map_or("Mentions".into(), |r| r.read(cx).name.clone())).collect();
         let base = names.join(" + ");
         {
             let mut cfg = config::config().write();
@@ -1046,10 +1154,11 @@ impl Workspace {
         let Some(layout) = config::config().read().layouts.get(ix).cloned() else { return };
         let mut slots = slots_from(&layout.weights, &layout.heights, &layout.below);
         slots.resize(layout.rooms.len(), Slot::default());
-        let mut found: Vec<Entity<Room>> = Vec::new();
+        let mut found: Vec<Shown> = Vec::new();
         for (i, key) in layout.rooms.iter().enumerate().rev() {
             match self.rooms.iter().find(|r| &r.read(cx).key() == key) {
-                Some(r) => found.insert(0, r.clone()),
+                _ if key == MENTIONS_KEY => found.insert(0, Shown::Mentions),
+                Some(r) => found.insert(0, Shown::Chat(r.clone())),
                 // Its chat is gone.
                 None => splits::remove(&mut slots, i),
             }
@@ -1058,8 +1167,8 @@ impl Workspace {
             return;
         }
         self.panes.clear();
-        for room in found {
-            self.add_pane(Some(room), self.panes.len(), DropSide::Right, window, cx);
+        for what in found {
+            self.append_pane(what, window, cx);
         }
         self.set_slots(&slots, cx);
         self.focused = 0;
@@ -2010,6 +2119,18 @@ impl Workspace {
                         TooltipView::build(TooltipContent::Text(text.into()), cx)
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_mentions(cx)))
+                    // Dragged onto a chat, it gets a split of its own.
+                    .on_drag(DraggedMentions, {
+                        let ws = cx.entity().downgrade();
+                        move |d, _, _, cx| {
+                            // The page would cover the chats it can be dropped on.
+                            let _ = ws.update(cx, |this, cx| {
+                                this.mentions_page = None;
+                                cx.notify();
+                            });
+                            cx.new(|_| d.clone())
+                        }
+                    })
                     .child(icon("at-sign", 18., if open || unread > 0 { p.accent } else { p.muted }))
                     .when(unread > 0, |d| {
                         d.child(
@@ -2599,12 +2720,12 @@ impl Workspace {
         let l = lay();
         let width = bar_size();
         let layouts = config::config().read().layouts.clone();
-        let multi = self.panes.iter().filter(|(pn, _)| pn.read(cx).room.is_some()).count() > 1;
+        let (shown, slots) = self.arrangement(cx);
+        let multi = shown.len() > 1;
         if layouts.is_empty() && !multi {
             return None;
         }
-        let (shown, slots) = self.arrangement(cx);
-        let current: Vec<String> = shown.iter().map(|r| r.read(cx).key()).collect();
+        let current: Vec<String> = shown.iter().map(|s| s.key(cx)).collect();
         let below = slots_apart(&slots).2;
         let across = side().horizontal();
         let mut col = div().flex().flex_none().items_center().gap(px(2.)).border_color(c(p.border_soft));
@@ -2612,7 +2733,10 @@ impl Workspace {
         for (i, layout) in layouts.iter().enumerate() {
             let stacked = slots_from(&layout.weights, &layout.heights, &layout.below);
             let active = layout.rooms == current && slots_apart(&stacked).2 == below;
-            let tip: SharedString = format!("{} · {} chats", layout.name, layout.rooms.len()).into();
+            let tip: SharedString = match layout.rooms.iter().filter(|k| *k != MENTIONS_KEY).count() {
+                1 => format!("{} · 1 chat", layout.name).into(),
+                n => format!("{} · {n} chats", layout.name).into(),
+            };
             col = col.child(
                 div()
                     .id(("layout", i))
@@ -2757,10 +2881,15 @@ impl Render for Workspace {
         });
         let handle = self.render_sidebar_handle(sidebar_w, full_sidebar, cx);
         self.sync_popup(window, cx);
-        let main: AnyElement = if let Some((page, _)) = &self.mentions_page {
+        let pages = self.mention_pages(cx);
+        if !pages.is_empty() {
             let rooms: std::collections::HashMap<crate::model::ChannelKey, WeakEntity<Room>> =
                 self.rooms.iter().flat_map(|r| r.read(cx).channels.iter().map(|c| (c.key.clone(), r.downgrade())).collect::<Vec<_>>()).collect();
-            page.update(cx, |pg, _| pg.rooms = rooms);
+            for page in pages {
+                page.update(cx, |pg, _| pg.rooms = rooms.clone());
+            }
+        }
+        let main: AnyElement = if let Some((page, _)) = &self.mentions_page {
             div().flex().flex_1().min_w_0().h_full().child(page.clone()).into_any_element()
         } else if self.rooms.is_empty() && n == 1 {
             self.render_welcome(cx)
@@ -3016,6 +3145,28 @@ enum DropPos {
 }
 
 /// Saved shares as places. What's missing (older settings had only widths) is filled in.
+/// What a split shows.
+enum Shown {
+    Chat(Entity<Room>),
+    Mentions,
+}
+
+/// Mentions among a saved layout's room keys.
+const MENTIONS_KEY: &str = "mentions";
+
+impl Shown {
+    fn room(&self) -> Option<&Entity<Room>> {
+        match self {
+            Shown::Chat(room) => Some(room),
+            Shown::Mentions => None,
+        }
+    }
+
+    fn key(&self, cx: &App) -> String {
+        self.room().map_or(MENTIONS_KEY.into(), |r| r.read(cx).key())
+    }
+}
+
 fn slots_from(widths: &[f32], heights: &[f32], below: &[bool]) -> Vec<Slot> {
     let at = |i: usize| Slot { width: widths[i].max(0.05), height: heights.get(i).copied().unwrap_or(1.).max(0.05), below: i > 0 && below.get(i).copied().unwrap_or(false) };
     (0..widths.len()).map(at).collect()

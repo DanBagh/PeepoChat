@@ -101,7 +101,7 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
         .gap_y(px(1.))
         .min_h(px(fs * l.line_height))
         // History loaded on open is faded, like Chatterino.
-        .when(msg.historical, |d| d.opacity(0.6));
+        .when(msg.historical && ctx.settings.dim_history, |d| d.opacity(0.6));
 
     if ctx.settings.show_timestamps {
         row = row.child(
