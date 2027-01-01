@@ -442,7 +442,7 @@ mod tests {
         let info = |id: &str, login: &str| serde_json::from_value::<crate::model::ChannelInfo>(serde_json::json!({"platform": "Twitch", "id": id, "login": login, "display_name": login, "avatar_url": null})).unwrap();
         {
             let mut cfg = crate::config::config().write();
-            cfg.rooms.push(crate::config::SavedRoom { name: "test".into(), channels: vec![info("901", "hlscopea"), info("902", "hlscopeb")], pinned: false, folder: None, live_alert: true });
+            cfg.rooms.push(crate::config::SavedRoom { name: "test".into(), channels: vec![info("901", "hlscopea"), info("902", "hlscopeb")], pinned: false, folder: None, live_alert: true, translation: Default::default() });
             cfg.settings.highlights = vec![HighlightRule { mention: true, channels: split_channels("#HLScopeA"), ..rule("dan") }];
         }
         changed();

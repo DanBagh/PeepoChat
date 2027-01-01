@@ -244,7 +244,7 @@ impl AddChannel {
     }
 }
 
-fn tick_box(on: bool) -> gpui_kit::Div {
+pub fn tick_box(on: bool) -> gpui_kit::Div {
     div()
         .size(px(18.))
         .flex_none()

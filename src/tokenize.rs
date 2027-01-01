@@ -172,6 +172,11 @@ fn push_emote(segments: &mut Vec<Segment>, emote: Arc<Emote>) {
 }
 
 /// Returns a normalized URL if `word` looks like a link.
+/// Whether the word is a link.
+pub fn is_link(word: &str) -> bool {
+    as_link(word).is_some()
+}
+
 fn as_link(word: &str) -> Option<String> {
     let trimmed = word.trim_end_matches([',', '.', ')', '!', '?', ';']);
     let mut finder = linkify::LinkFinder::new();

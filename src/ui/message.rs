@@ -169,8 +169,9 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
             Segment::Text(t) => {
                 for word in t.split(' ').filter(|w| !w.is_empty()) {
                     row = row.child(match &ctx.select {
-                        Some(s) => div().text_color(text_color).child(s.word(word)),
-                        None => div().text_color(text_color).child(SharedString::from(word.to_string())),
+                        // Japanese has no spaces to break at, so a whole sentence can be one word, wider than the chat.
+                        Some(s) => div().max_w_full().text_color(text_color).child(s.word(word)),
+                        None => div().max_w_full().text_color(text_color).child(SharedString::from(word.to_string())),
                     });
                 }
             }
@@ -300,6 +301,7 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
             Translation::Done(text) => text.into(),
             Translation::Same => "Already in your language".into(),
             Translation::Failed => "Couldn't translate".into(),
+            Translation::Nothing => "".into(),
         };
         col = col.child(
             div().flex().items_start().gap_1p5().text_size(px(fs * 0.92)).text_color(c(pal().text_dim)).child(div().flex_none().pt(px(fs * 0.3)).child(icon("languages", fs * 0.9, pal().faint))).child(

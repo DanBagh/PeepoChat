@@ -723,7 +723,7 @@ impl SettingsPanel {
             .child(Self::choice(
                 "translate",
                 "Translate into",
-                "Right-click a message to translate it",
+                "Right-click a message, or a chat's header for the whole chat",
                 crate::translate::LANGUAGES.to_vec(),
                 crate::translate::LANGUAGES.iter().map(|l| l.0).find(|l| *l == s.translate_to).unwrap_or("en"),
                 |s, v| s.translate_to = v.into(),

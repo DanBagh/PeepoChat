@@ -72,6 +72,18 @@ pub struct SavedRoom {
     /// Notify when one of its channels goes live.
     #[serde(default = "yes")]
     pub live_alert: bool,
+    #[serde(default)]
+    pub translation: ChatTranslation,
+}
+
+/// Translating a whole chat, both off unless turned on for it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatTranslation {
+    /// Translate every message that comes in.
+    pub read: bool,
+    /// Language what you write is sent in.
+    pub write: Option<String>,
 }
 
 impl Folder {

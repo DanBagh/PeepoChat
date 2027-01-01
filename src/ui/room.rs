@@ -23,6 +23,15 @@ pub struct EmoteChange {
     pub edit: crate::emotes::edit::Edit,
 }
 
+/// A message of yours on its way out.
+struct Draft {
+    text: String,
+    reply: Option<Arc<ChatMessage>>,
+    platform: Platform,
+    /// The text made ready for the translator, and the language.
+    translate: Option<(String, String)>,
+}
+
 pub struct Room {
     pub name: String,
     pub pinned: bool,
@@ -30,6 +39,14 @@ pub struct Room {
     pub folder: Option<String>,
     /// Notify when one of its channels goes live.
     pub live_alert: bool,
+    /// Set with `set_translation`.
+    pub translation: config::ChatTranslation,
+    /// Messages to translate with the next request.
+    to_translate: Vec<Arc<ChatMessage>>,
+    translate_task: Option<Task<()>>,
+    /// Messages of yours being translated, or waiting for one that is so they go out in order.
+    outbox: VecDeque<Draft>,
+    outbox_task: Option<Task<()>>,
     pub channels: Vec<Arc<ChannelState>>,
     pub status: HashMap<ChannelKey, ConnStatus>,
     pub messages: VecDeque<Arc<ChatMessage>>,
@@ -120,6 +137,11 @@ impl Room {
             pinned: saved.pinned,
             folder: saved.folder,
             live_alert: saved.live_alert,
+            translation: saved.translation,
+            to_translate: Vec::new(),
+            translate_task: None,
+            outbox: VecDeque::new(),
+            outbox_task: None,
             channels: Vec::new(),
             status: HashMap::new(),
             messages: VecDeque::new(),
@@ -173,7 +195,7 @@ impl Room {
     }
 
     pub fn to_saved(&self) -> SavedRoom {
-        SavedRoom { name: self.name.clone(), channels: self.channels.iter().map(|c| c.info()).collect(), pinned: self.pinned, folder: self.folder.clone(), live_alert: self.live_alert }
+        SavedRoom { name: self.name.clone(), channels: self.channels.iter().map(|c| c.info()).collect(), pinned: self.pinned, folder: self.folder.clone(), live_alert: self.live_alert, translation: self.translation.clone() }
     }
 
     pub fn platforms(&self) -> Vec<Platform> {
@@ -424,8 +446,110 @@ impl Room {
 
     pub fn send(&mut self, text: String, cx: &mut Context<Self>) {
         let Some(platform) = self.send_platform else { return };
+        if !self.channels.iter().any(|c| c.key.platform == platform) {
+            return;
+        }
+        let reply = self.reply_to.take();
+        let translate = self.translation.write.clone().and_then(|to| {
+            let marked = crate::translate::mark_yours(&text, |w| crate::emotes::typed_emote(&self.channels, w).is_some())?;
+            Some((marked, to))
+        });
+        if translate.is_none() && self.outbox_task.is_none() {
+            return self.deliver(text, reply, platform, cx);
+        }
+        self.outbox.push_back(Draft { text, reply, platform, translate });
+        if self.outbox_task.is_none() {
+            self.outbox_task = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    let next = this.update(cx, |r, _| {
+                        let next = r.outbox.pop_front();
+                        if next.is_none() {
+                            r.outbox_task = None;
+                        }
+                        next
+                    });
+                    let Ok(Some(d)) = next else { break };
+                    let result = match d.translate {
+                        Some((marked, to)) => crate::rt::run(crate::translate::yours(marked, to)).await,
+                        None => Ok(None),
+                    };
+                    let sent = this.update(cx, |r, cx| match result {
+                        Ok(translated) => r.deliver(translated.unwrap_or(d.text), d.reply, d.platform, cx),
+                        Err(err) => {
+                            log::warn!("translate: {err:#}");
+                            // Back in the message box, rather than out in the wrong language.
+                            r.pending_insert = Some(d.text);
+                            r.reply_to = r.reply_to.take().or(d.reply);
+                            r.note("Couldn't translate your message, so it wasn't sent.", cx);
+                        }
+                    });
+                    if sent.is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
+        cx.notify();
+    }
+
+    pub fn set_translation(&mut self, translation: config::ChatTranslation, cx: &mut Context<Self>) {
+        self.translation = translation;
+        // Saved from here, as the chat may be open in a window of its own.
+        let key = self.channels.first().map(|c| c.key.clone());
+        if let Some(saved) = config::config().write().rooms.iter_mut().find(|s| s.channels.first().map(|c| c.key()) == key) {
+            saved.translation = self.translation.clone();
+        }
+        config::save();
+        self.translate_recent(cx);
+        cx.notify();
+    }
+
+    /// Translate the last few messages, which came in before the chat was on screen or translating was turned on.
+    pub fn translate_recent(&mut self, cx: &mut Context<Self>) {
+        if !self.translation.read {
+            self.to_translate.clear();
+            return;
+        }
+        let mut recent: Vec<_> = self.messages.iter().rev().take(40).filter(|m| crate::translate::is_new(m)).take(20).cloned().collect();
+        recent.reverse();
+        self.to_translate = recent;
+        self.translate_waiting(cx);
+    }
+
+    /// Send what's waiting to the translator, in one request at a time.
+    fn translate_waiting(&mut self, cx: &mut Context<Self>) {
+        if self.to_translate.is_empty() || self.translate_task.is_some() {
+            return;
+        }
+        self.translate_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(700)).await;
+                let batch = this.update(cx, |r, _| {
+                    let batch = std::mem::take(&mut r.to_translate);
+                    if batch.is_empty() {
+                        r.translate_task = None;
+                    }
+                    batch
+                });
+                let Ok(batch) = batch else { break };
+                if batch.is_empty() {
+                    break;
+                }
+                if let Err(err) = crate::rt::run(crate::translate::all(batch)).await {
+                    log::warn!("translate: {err:#}");
+                    // Probably too many requests: leave it alone for a while.
+                    cx.background_executor().timer(Duration::from_secs(30)).await;
+                }
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn deliver(&mut self, text: String, reply: Option<Arc<ChatMessage>>, platform: Platform, cx: &mut Context<Self>) {
         let Some(channel) = self.channels.iter().find(|c| c.key.platform == platform) else { return };
-        let out = say(text, self.reply_to.take().as_deref(), platform);
+        let out = say(text, reply.as_deref(), platform);
         if let Some(conn) = self.connections.get(&channel.key) {
             let _ = conn.outgoing.send(out);
             if config::config().read().settings.seventv_paints {
@@ -497,6 +621,7 @@ impl Room {
                 ChatEvent::EmotesLoaded { channel } => self.fill_emotes(&channel),
             }
         }
+        self.translate_waiting(cx);
         // One per batch, and a few seconds apart, so a burst of mentions doesn't bury the screen.
         if let Some((m, sound)) = self.to_notify.take() {
             let due = self.notified.is_none_or(|t| t.elapsed() > Duration::from_secs(4));
@@ -534,6 +659,13 @@ impl Room {
             if mention {
                 self.unread_mention = true;
             }
+        }
+        if self.translation.read && self.is_active && !msg.historical && crate::translate::is_new(&msg) {
+            // In a chat too fast to keep up with, the newest ones.
+            if self.to_translate.len() >= 40 {
+                self.to_translate.remove(0);
+            }
+            self.to_translate.push(msg.clone());
         }
         let len = self.messages.len();
         self.messages.push_back(msg);
@@ -598,6 +730,9 @@ impl Room {
         self.list.reset(self.messages.len());
         if following {
             self.list.scroll_to_end();
+        }
+        if self.is_active {
+            self.translate_recent(cx);
         }
         cx.notify();
     }
