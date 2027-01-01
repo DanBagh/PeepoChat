@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Drag the Mentions button onto a chat to keep mentions open in a split of their own.
+- Pin a split to keep its chat in view. Picking another chat then replaces one that isn't pinned.
+- Search in Settings, also with Ctrl+F.
+- Any colour for a highlight, from a colour picker.
+- An option to stop dimming older messages, in Settings > Chat.
+- Select all and Select defaults in Settings > Badges.
+
+### Changed
+
+- Of the badges from other apps, only those from 7TV, FrankerFaceZ and BetterTTV show until you turn on more.
+- A thread opens just above the message box instead of covering the whole chat.
+- Selected text is one even highlight, without gaps between words.
+- A highlight for a chatter gives its colour before one for their badge.
+- Saving splits as a layout moved from the sidebar to the title bar.
+- Settings line up along one edge, with more even spacing.
+
+### Fixed
+
+- PeepoChat uses less memory: pictures you haven't seen for a while are let go.
+- Chats reconnect when the computer wakes up, and fetch what was said in the meantime.
+- After a ban on Twitch the chat can still be read, and an unban no longer leaves it silent.
+- The moderator panel has a button to sign in again when a permission is missing.
+
 ## [0.1.0-preview.11] - 2026-12-31
 
 ### Added

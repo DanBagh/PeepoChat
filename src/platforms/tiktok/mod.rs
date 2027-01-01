@@ -693,7 +693,7 @@ async fn watch(
     headers.insert("Cookie", HeaderValue::from_str(cookie)?);
     headers.insert("Origin", HeaderValue::from_static(SITE));
     headers.insert("Referer", HeaderValue::from_static("https://www.tiktok.com/"));
-    let socket = match tokio_tungstenite::connect_async(request).await {
+    let socket = match crate::rt::connect_ws(request).await {
         Ok((socket, _)) => socket,
         Err(WsError::Http(resp)) => {
             let status = resp.status().as_u16();

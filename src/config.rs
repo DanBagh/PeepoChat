@@ -57,6 +57,9 @@ pub struct SavedLayout {
     /// Which ones sit below the one before them.
     #[serde(default)]
     pub below: Vec<bool>,
+    /// Which ones are pinned.
+    #[serde(default)]
+    pub pinned: Vec<usize>,
 }
 
 /// A room is one chat view; it can merge channels from several platforms.
@@ -126,6 +129,8 @@ pub struct Settings {
     pub third_party_badges: bool,
     /// The badge sources left out, by id.
     pub badges_off: Vec<String>,
+    /// Badge sources picked by hand. None: the usual ones, or all but `badges_off` from older versions.
+    pub badges_on: Option<Vec<String>>,
     /// BadgeHQ may check your Twitch sign-in when you change your badge there.
     pub badgehq_allowed: bool,
     pub max_messages: usize,
@@ -151,6 +156,8 @@ pub struct Settings {
     pub pane_below: Vec<bool>,
     /// Where Mentions is among the splits, when it has one (it isn't in `panes`).
     pub pane_mentions: Option<usize>,
+    /// Which splits are pinned.
+    pub pane_pinned: Vec<usize>,
     /// Words that count as mentioning you in every chat, on any platform (credited to the active account there). Per-account words are on each account.
     pub mention_words: Vec<String>,
     /// Messages to colour (and optionally count as mentions).
@@ -264,6 +271,19 @@ impl RoomSort {
     }
 }
 
+/// Badge sources shown until you pick your own.
+pub const USUAL_BADGES: [&str; 3] = ["7tv", "ffz", "bttv"];
+
+impl Settings {
+    pub fn shows_badges_of(&self, source: &str) -> bool {
+        match &self.badges_on {
+            Some(on) => on.iter().any(|o| o == source),
+            None if !self.badges_off.is_empty() => !self.badges_off.iter().any(|o| o == source),
+            None => USUAL_BADGES.contains(&source),
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -278,6 +298,7 @@ impl Default for Settings {
             seventv_live_updates: true,
             third_party_badges: true,
             badges_off: Vec::new(),
+            badges_on: None,
             badgehq_allowed: false,
             max_messages: 1000,
             emote_scale: 1.0,
@@ -292,6 +313,7 @@ impl Default for Settings {
             pane_heights: Vec::new(),
             pane_below: Vec::new(),
             pane_mentions: None,
+            pane_pinned: Vec::new(),
             mention_words: Vec::new(),
             highlights: Vec::new(),
             commands: Vec::new(),
@@ -502,5 +524,22 @@ pub fn save() {
             }
         }
         Err(err) => log::error!("could not serialize config: {err}"),
+    }
+}
+
+#[cfg(test)]
+mod badge_tests {
+    use super::*;
+
+    #[test]
+    fn badges_shown() {
+        let shows = |s: &Settings| ["7tv", "bttv", "chatterino"].map(|b| s.shows_badges_of(b));
+        let mut s = Settings::default();
+        assert_eq!(shows(&s), [true, true, false]);
+        // Picked in an older version, by what's off.
+        s.badges_off = vec!["bttv".into()];
+        assert_eq!(shows(&s), [true, false, true]);
+        s.badges_on = Some(vec!["chatterino".into()]);
+        assert_eq!(shows(&s), [false, false, true]);
     }
 }

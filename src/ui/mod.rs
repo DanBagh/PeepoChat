@@ -135,6 +135,9 @@ pub struct Workspace {
     rooms: Vec<Entity<Room>>,
     panes: Vec<(Entity<Pane>, Subscription)>,
     focused: usize,
+    /// The unpinned split last used, where picked chats go while a pinned one has the focus.
+    last_open: Option<WeakEntity<Pane>>,
+    window: gpui_kit::AnyWindowHandle,
     add_dialog: Option<(Entity<AddChannel>, Subscription)>,
     /// The settings window, while open.
     settings: Option<(gpui_kit::WeakEntity<SettingsPanel>, gpui_kit::AnyWindowHandle, Subscription)>,
@@ -262,6 +265,20 @@ impl Workspace {
         crate::emotes::edit::start();
         crate::platforms::eventsub::restart();
 
+        // Connections don't survive the computer sleeping, but can look alive for minutes after.
+        let waker = cx.spawn(async move |this, cx| {
+            const EVERY: Duration = Duration::from_secs(5);
+            let mut last = std::time::SystemTime::now();
+            loop {
+                cx.background_executor().timer(EVERY).await;
+                let now = std::time::SystemTime::now();
+                let slept = crate::rt::slept(std::mem::replace(&mut last, now), now, EVERY);
+                if slept && this.update(cx, |this, cx| this.woke(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+
         // Follow the OS light/dark setting when the theme is "System".
         let appearance_dark = |w: &Window| matches!(w.appearance(), gpui_kit::WindowAppearance::Dark | gpui_kit::WindowAppearance::VibrantDark);
         if theme::set_system_dark(appearance_dark(window)) {
@@ -284,9 +301,9 @@ impl Workspace {
         }
 
         place::remember(window, cx);
-        let (saved, saved_panes, saved_mentions, saved_slots) = {
+        let (saved, saved_panes, saved_mentions, saved_pins, saved_slots) = {
             let cfg = config::config().read();
-            (cfg.rooms.clone(), cfg.settings.panes.clone(), cfg.settings.pane_mentions, slots_from(&cfg.settings.pane_weights, &cfg.settings.pane_heights, &cfg.settings.pane_below))
+            (cfg.rooms.clone(), cfg.settings.panes.clone(), cfg.settings.pane_mentions, cfg.settings.pane_pinned.clone(), slots_from(&cfg.settings.pane_weights, &cfg.settings.pane_heights, &cfg.settings.pane_below))
         };
         let ws = cx.entity();
         let sidebar = cx.new(|cx| {
@@ -300,6 +317,8 @@ impl Workspace {
             rooms: Vec::new(),
             panes: Vec::new(),
             focused: 0,
+            last_open: None,
+            window: window.window_handle(),
             add_dialog: None,
             shown_popup: None,
             settings: None,
@@ -320,7 +339,7 @@ impl Workspace {
                 }),
                 cx.observe_window_bounds(window, |_, window, cx| place::remember(window, cx)),
             ],
-            _tasks: vec![redraw, ticker],
+            _tasks: vec![redraw, ticker, waker],
         };
         for (i, room) in saved.into_iter().enumerate() {
             let room = cx.new(|cx| {
@@ -347,6 +366,7 @@ impl Workspace {
         }
         if saved_slots.len() == this.panes.len() {
             this.set_slots(&saved_slots, cx);
+            this.set_pins(&saved_pins, cx);
         }
         this.sync_active(cx);
 
@@ -431,10 +451,20 @@ impl Workspace {
             match ev {
                 // Typing and picking a chat stay with the chat you were in.
                 PaneEvent::Focus if pane.read(cx).mentions.is_some() && this.panes.len() > 1 => {}
-                PaneEvent::Focus => this.focused = ix,
+                PaneEvent::Focus => {
+                    this.focused = ix;
+                    this.remember_open(cx);
+                }
                 PaneEvent::Drop { room, side } => this.drop_room(*room, ix, *side, window, cx),
                 PaneEvent::DropMentions(side) => this.drop_mentions(ix, *side, window, cx),
                 PaneEvent::SignInAgain(platform) => this.open_settings(SettingsPage::Accounts, Some(*platform), cx),
+                PaneEvent::Pin => {
+                    pane.update(cx, |p, cx| {
+                        p.pinned = !p.pinned;
+                        cx.notify();
+                    });
+                    this.persist(cx);
+                }
                 PaneEvent::SignIn(at) => {
                     this.menu = None;
                     this.open_menu(SideMenu::Account, *at, gpui_kit::Anchor::BottomLeft, cx);
@@ -637,7 +667,50 @@ impl Workspace {
         handle.update(cx, |_, window, _| window.activate_window()).is_ok()
     }
 
-    /// Show a room in the focused pane, or focus the pane already showing it.
+    /// The computer was asleep: connect everything again.
+    fn woke(&mut self, cx: &mut Context<Self>) {
+        log::info!("back from sleep, reconnecting");
+        crate::platforms::eventsub::restart();
+        for room in self.rooms.clone() {
+            room.update(cx, |r, cx| r.reconnect(cx));
+        }
+    }
+
+    /// Whether a picked chat may replace what's in split `ix`.
+    fn is_open(&self, ix: usize, cx: &App) -> bool {
+        self.panes.get(ix).is_some_and(|(p, _)| {
+            let p = p.read(cx);
+            !p.pinned && p.mentions.is_none()
+        })
+    }
+
+    fn remember_open(&mut self, cx: &App) {
+        if self.is_open(self.focused, cx) {
+            self.last_open = Some(self.panes[self.focused].0.downgrade());
+        }
+    }
+
+    /// The split a picked chat goes in: the one you're in, or another that isn't pinned. None if they all are.
+    fn open_split(&self, cx: &App) -> Option<usize> {
+        let last = self.last_open.as_ref().and_then(|l| self.panes.iter().position(|(p, _)| p == l));
+        let nearest = (0..self.panes.len()).filter(|i| self.is_open(*i, cx)).min_by_key(|i| i.abs_diff(self.focused));
+        // Mentions gives way when there's nothing else.
+        let only = (self.panes.len() == 1 && !self.panes[0].0.read(cx).pinned).then_some(0);
+        Some(self.focused).filter(|i| self.is_open(*i, cx)).or(last.filter(|i| self.is_open(*i, cx))).or(nearest).or(only)
+    }
+
+    fn pins(&self, cx: &App) -> Vec<usize> {
+        let kept = self.panes.iter().map(|(p, _)| p.read(cx)).filter(|p| p.mentions.is_some() || p.room.as_ref().is_some_and(|r| self.room_ix(r).is_some()));
+        kept.enumerate().filter(|(_, p)| p.pinned).map(|(i, _)| i).collect()
+    }
+
+    fn set_pins(&self, pins: &[usize], cx: &mut App) {
+        for (i, (pane, _)) in self.panes.iter().enumerate() {
+            pane.update(cx, |p, _| p.pinned = pins.contains(&i) && p.room.is_some());
+        }
+    }
+
+    /// Show a room in the focused pane, or focus the pane already showing it. Pinned panes keep their chat.
     fn show_room(&mut self, room_ix: usize, cx: &mut Context<Self>) {
         let Some(room) = self.rooms.get(room_ix).cloned() else { return };
         if self.focus_popout(&room, cx) {
@@ -647,8 +720,22 @@ impl Workspace {
         self.mentions_page = None;
         if let Some(i) = self.panes.iter().position(|(p, _)| p.read(cx).room.as_ref() == Some(&room)) {
             self.focused = i;
-        } else if let Some((pane, _)) = self.panes.get(self.focused) {
-            pane.update(cx, |p, cx| p.set_room(Some(room), cx));
+        } else if let Some(ix) = self.open_split(cx) {
+            self.focused = ix;
+            self.panes[ix].0.update(cx, |p, cx| p.set_room(Some(room), cx));
+        } else {
+            // Every split is pinned: it gets one of its own.
+            let (window, this) = (self.window, cx.entity());
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        if let Some(ix) = this.room_ix(&room) {
+                            this.show_room_in_split(ix, DropSide::Right, window, cx);
+                        }
+                    })
+                });
+            });
+            return;
         }
         self.sync_active(cx);
         self.persist(cx);
@@ -674,7 +761,9 @@ impl Workspace {
     /// A chat already open elsewhere moves, so splits can be rearranged.
     fn drop_room(&mut self, room_ix: usize, mut target: usize, side: DropSide, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room) = self.rooms.get(room_ix).cloned() else { return };
+        let mut pinned = false;
         if let Some(existing) = self.panes.iter().position(|(p, _)| p.read(cx).room.as_ref() == Some(&room)) {
+            pinned = self.panes[existing].0.read(cx).pinned;
             match self.lift_pane(existing, target, side, cx) {
                 Some(t) => target = t,
                 None => return,
@@ -687,6 +776,9 @@ impl Workspace {
             self.focused = target;
         } else {
             self.focused = self.add_pane(Some(room), target, side, window, cx);
+        }
+        if pinned {
+            self.panes[self.focused].0.update(cx, |p, _| p.pinned = true);
         }
         self.sync_active(cx);
         self.persist(cx);
@@ -743,6 +835,7 @@ impl Workspace {
         if self.mentions_split(cx) == Some(self.focused) {
             self.focused = (0..self.panes.len()).filter(|i| *i != self.focused).min_by_key(|i| i.abs_diff(self.focused)).unwrap_or(self.focused);
         }
+        self.remember_open(cx);
         let mut visible: Vec<Entity<Room>> = self.panes.iter().filter_map(|(p, _)| p.read(cx).room.clone()).collect();
         visible.extend(self.popouts.iter().filter_map(|(r, _, _)| r.upgrade()));
         for room in &self.rooms {
@@ -771,12 +864,14 @@ impl Workspace {
         let rooms: Vec<SavedRoom> = self.rooms.iter().map(|r| r.read(cx).to_saved()).collect();
         let (shown, slots) = self.arrangement(cx);
         let mentions = shown.iter().position(|s| matches!(s, Shown::Mentions));
+        let pins = self.pins(cx);
         let panes = shown.iter().filter_map(|s| s.room().and_then(|r| self.room_ix(r))).collect();
         {
             let mut cfg = config::config().write();
             cfg.rooms = rooms;
             cfg.settings.panes = panes;
             cfg.settings.pane_mentions = mentions;
+            cfg.settings.pane_pinned = pins;
             (cfg.settings.pane_weights, cfg.settings.pane_heights, cfg.settings.pane_below) = slots_apart(&slots);
         }
         config::save();
@@ -839,6 +934,7 @@ impl Workspace {
         let (shown, slots) = self.arrangement(cx);
         let rooms: Vec<String> = shown.iter().map(|s| s.key(cx)).collect();
         let (weights, heights, below) = slots_apart(&slots);
+        let pinned = self.pins(cx);
         if rooms.is_empty() {
             return;
         }
@@ -848,7 +944,7 @@ impl Workspace {
             let mut cfg = config::config().write();
             let taken = |n: &str| cfg.layouts.iter().any(|l| l.name == n);
             let name = if !taken(&base) { base.clone() } else { (2..).map(|i| format!("{base} ({i})")).find(|n| !taken(n)).unwrap() };
-            cfg.layouts.push(config::SavedLayout { name, rooms, weights, heights, below });
+            cfg.layouts.push(config::SavedLayout { name, rooms, weights, heights, below, pinned });
         }
         config::save();
         cx.notify();
@@ -1167,10 +1263,13 @@ impl Workspace {
             return;
         }
         self.panes.clear();
+        // If one of its chats is gone, the places no longer match.
+        let pins = if found.len() == layout.rooms.len() { layout.pinned.clone() } else { Vec::new() };
         for what in found {
             self.append_pane(what, window, cx);
         }
         self.set_slots(&slots, cx);
+        self.set_pins(&pins, cx);
         self.focused = 0;
         self.sync_active(cx);
         self.persist(cx);
@@ -1423,7 +1522,14 @@ impl Workspace {
                     }),
             )
             .child(
-                div().flex().items_center().gap_1().pr_1().children(self.render_update_button(cx)).child(
+                div().flex().items_center().gap_1().pr_1().children(self.render_update_button(cx)).when(self.can_save_layout(cx), |d| {
+                    d.child(
+                        icon_button("save-layout", "bookmark-plus", 15.)
+                            .on_mouse_down(MouseButton::Left, stop)
+                            .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Save these splits as a layout".into()), cx))
+                            .on_click(cx.listener(|this, _, _, cx| this.save_layout(cx))),
+                    )
+                }).child(
                     icon_button("tb-stack", "rows-2", 15.)
                         .on_mouse_down(MouseButton::Left, stop)
                         .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Add a split below".into()), cx))
@@ -2715,14 +2821,20 @@ impl Workspace {
         Some(gpui_kit::anchored().position(at).anchor(anchor).snap_to_window_with_margin(px(8.)).child(panel).into_any_element())
     }
 
+    /// Whether there are splits that aren't a saved layout yet.
+    fn can_save_layout(&self, cx: &App) -> bool {
+        let (shown, _) = self.arrangement(cx);
+        let current: Vec<String> = shown.iter().map(|s| s.key(cx)).collect();
+        current.len() > 1 && !config::config().read().layouts.iter().any(|ly| ly.rooms == current)
+    }
+
     fn render_layouts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = pal();
         let l = lay();
         let width = bar_size();
         let layouts = config::config().read().layouts.clone();
         let (shown, slots) = self.arrangement(cx);
-        let multi = shown.len() > 1;
-        if layouts.is_empty() && !multi {
+        if layouts.is_empty() {
             return None;
         }
         let current: Vec<String> = shown.iter().map(|s| s.key(cx)).collect();
@@ -2759,13 +2871,6 @@ impl Workspace {
                         }),
                     )
                     .child(icon("columns-3", 16., if active { p.accent } else { p.muted })),
-            );
-        }
-        if multi && !layouts.iter().any(|ly| ly.rooms == current) {
-            col = col.child(
-                icon_button("save-layout", "bookmark-plus", 15.)
-                    .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Save as a layout".into()), cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.save_layout(cx))),
             );
         }
         Some(col.into_any_element())

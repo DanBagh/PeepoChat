@@ -150,7 +150,7 @@ async fn subscribe(account: &Account, session_id: &str, kind: &str, version: &st
 }
 
 async fn session(generation: u64, account: &Account, whispers: bool, automod: bool) -> anyhow::Result<()> {
-    let (mut ws, _) = tokio_tungstenite::connect_async(WS_URL).await?;
+    let (mut ws, _) = crate::rt::connect_ws(WS_URL).await?;
     let mut session_id = String::new();
     let mut keepalive = Duration::from_secs(10);
     // Wait for the welcome, which carries the session id.

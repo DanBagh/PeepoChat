@@ -45,6 +45,22 @@ where
     spawn(fut).await?
 }
 
+/// Open a WebSocket, or give up: on a network that just went away the attempt can hang for good.
+pub async fn connect_ws<R>(request: R) -> Result<(tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>, tokio_tungstenite::tungstenite::handshake::client::Response), tokio_tungstenite::tungstenite::Error>
+where
+    R: tokio_tungstenite::tungstenite::client::IntoClientRequest + Unpin,
+{
+    match tokio::time::timeout(Duration::from_secs(20), tokio_tungstenite::connect_async(request)).await {
+        Ok(res) => res,
+        Err(_) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "connecting took too long").into()),
+    }
+}
+
+/// Whether the computer slept between two looks at the clock, `waited` apart as far as the app knows.
+pub fn slept(since: std::time::SystemTime, now: std::time::SystemTime, waited: Duration) -> bool {
+    now.duration_since(since).is_ok_and(|gone| gone > waited + Duration::from_secs(45))
+}
+
 /// Shared HTTP client (connection pooling, gzip, sane timeouts).
 pub fn http() -> &'static reqwest::Client {
     HTTP.get_or_init(|| {
@@ -86,4 +102,18 @@ pub async fn get_json<T: serde::de::DeserializeOwned>(url: &str) -> anyhow::Resu
         anyhow::bail!("GET {url} -> {status}");
     }
     Ok(resp.json::<T>().await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notices_sleep() {
+        let (t, s) = (std::time::SystemTime::UNIX_EPOCH, Duration::from_secs);
+        assert!(!slept(t, t + s(6), s(5)));
+        assert!(slept(t, t + s(600), s(5)));
+        // The clock was set back.
+        assert!(!slept(t + s(600), t, s(5)));
+    }
 }

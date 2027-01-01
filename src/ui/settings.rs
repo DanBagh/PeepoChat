@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 
 use gpui_kit::component::TitleBar;
+use gpui_kit::component::Sizable;
+use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AnyWindowHandle, App, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement, ParentElement,
@@ -185,6 +187,8 @@ pub struct SettingsPanel {
     hl_inputs: Vec<Entity<InputState>>,
     /// One "only in these chats" box per highlight rule.
     hl_channels: Vec<Entity<InputState>>,
+    /// The picker for a colour of your own, per highlight rule.
+    hl_colors: Vec<Entity<ColorPickerState>>,
     hl_subs: Vec<Subscription>,
     /// The trigger and text boxes of each command (rebuilt when some are added or removed).
     cmd_inputs: Vec<(Entity<InputState>, Entity<InputState>)>,
@@ -270,6 +274,7 @@ impl SettingsPanel {
             login_state: None,
             hl_inputs: Vec::new(),
             hl_channels: Vec::new(),
+            hl_colors: Vec::new(),
             hl_subs: Vec::new(),
             cmd_inputs: Vec::new(),
             cmd_subs: Vec::new(),
@@ -395,8 +400,14 @@ impl SettingsPanel {
     }
 
     fn toggle(label: &'static str, desc: &'static str, value: bool, set: fn(&mut Settings, bool), cx: &mut Context<Self>) -> impl IntoElement {
+        // Its text lines up with the page's edge; only the hover colour goes past it.
+        mark_found(Self::switch(label, desc, value, set, cx), label).mx_neg_3()
+    }
+
+    fn switch(label: &'static str, desc: &'static str, value: bool, set: fn(&mut Settings, bool), cx: &mut Context<Self>) -> gpui_kit::Stateful<gpui_kit::Div> {
         let p = pal();
-        mark_found(div().id(SharedString::from(label)), label)
+        div()
+            .id(SharedString::from(label))
             .flex()
             .items_center()
             .justify_between()
@@ -455,7 +466,8 @@ impl SettingsPanel {
         mark_found(div().id(label), label)
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(8.))
+            .mx_neg_3()
             .px_3()
             .py_2p5()
             .child(
@@ -910,7 +922,7 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .px_3()
+            .pt_1()
             .pb_2()
             .child(div().flex().flex_wrap().items_center().gap_1p5().child(icon("volume-2", 14., p.muted)).children(pills))
             .children(error.map(|e| div().text_size(px(11.5)).text_color(c(p.danger)).child(e)))
@@ -1029,6 +1041,21 @@ impl SettingsPanel {
         let rules = config::config().read().settings.highlights.clone();
         if self.hl_inputs.len() != rules.len() {
             self.hl_subs.clear();
+            self.hl_colors = rules
+                .iter()
+                .enumerate()
+                .map(|(ix, r)| {
+                    let start = r.color.as_deref().and_then(crate::ui::theme::hex::parse).unwrap_or(p.mention_bar);
+                    let state = cx.new(|cx| ColorPickerState::new(window, cx).default_value(c(start)));
+                    self.hl_subs.push(cx.subscribe(&state, move |_, _, ev: &ColorPickerEvent, cx| {
+                        let ColorPickerEvent::Change(Some(color)) = ev else { return };
+                        let rgb = gpui_kit::Rgba::from(*color);
+                        let [r, g, b] = [rgb.r, rgb.g, rgb.b].map(|v| (v.clamp(0., 1.) * 255.).round() as u8);
+                        Self::edit_rule(ix, |rule| rule.color = Some(format!("{r:02X}{g:02X}{b:02X}")), cx);
+                    }));
+                    state
+                })
+                .collect();
             self.hl_channels = rules
                 .iter()
                 .enumerate()
@@ -1107,6 +1134,16 @@ impl SettingsPanel {
             for (i, col) in COLORS.iter().enumerate() {
                 colors = colors.child(swatch(i + 1, Some(col), &r.color));
             }
+            let own = r.color.as_deref().filter(|col| !COLORS.contains(col)).and_then(crate::ui::theme::hex::parse);
+            colors = colors
+                .children(own.map(|col| div().size(px(18.)).rounded_full().bg(c(col)).border_2().border_color(c(p.text))))
+                .children(self.hl_colors.get(ix).map(|state| {
+                    ColorPicker::new(state)
+                        .large()
+                        .icon(gpui_kit::component::Icon::empty().path("icons/palette.svg"))
+                        .accessibility_label("Your own color")
+                        .featured_colors(COLORS.iter().filter_map(|col| crate::ui::theme::hex::parse(col)).map(|col| gpui_kit::Hsla::from(c(col))).collect())
+                }));
             list = list.child(
                 card()
                     .flex()
@@ -1209,7 +1246,7 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap_3()
-            .child(page_title("Highlights", "The first match gives the colour."))
+            .child(page_title("Highlights", "The first match gives the colour, chatters before badges."))
             .when(rules.is_empty(), |d| d.child(note("No highlights yet.")))
             .child(list)
             .child(
@@ -1427,7 +1464,6 @@ impl SettingsPanel {
             .child(
                 div()
                     .id("releases-link")
-                    .px_3()
                     .py_2()
                     .text_size(px(12.5))
                     .text_color(c(p.link))
@@ -1527,18 +1563,34 @@ impl SettingsPanel {
 
     fn page_badges(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let s = config::config().read().settings.clone();
+        let all: Vec<String> = crate::emotes::badges::sources().iter().map(|b| b.id.to_string()).collect();
+        let shown: Vec<String> = all.iter().filter(|id| s.shows_badges_of(id)).cloned().collect();
+        let set = |on: Option<Vec<String>>, cx: &mut App| {
+            {
+                let s = &mut config::config().write().settings;
+                s.badges_on = on;
+                s.badges_off.clear();
+            }
+            config::save();
+            cx.refresh_windows();
+        };
+        let is_all = shown.len() == all.len();
+        let is_usual = all.iter().all(|id| shown.contains(id) == config::USUAL_BADGES.contains(&id.as_str()));
+        let picks = div()
+            .flex()
+            .gap_1p5()
+            .child(button("badges-all", "Select all", false).when(is_all, |d| d.opacity(0.5)).on_click(move |_, _, cx| set(Some(all.clone()), cx)))
+            .child(button("badges-usual", "Select defaults", false).when(is_usual, |d| d.opacity(0.5)).on_click(move |_, _, cx| set(None, cx)));
         let sources = crate::emotes::badges::sources().into_iter().enumerate().map(|(i, source)| {
-            let on = !s.badges_off.iter().any(|o| o == source.id);
+            let on = s.shows_badges_of(source.id);
+            let shown = shown.clone();
             pill(("badge-source", i), source.name, on).on_click(move |_, _, cx| {
-                {
-                    let off = &mut config::config().write().settings.badges_off;
-                    off.retain(|o| o != source.id);
-                    if on {
-                        off.push(source.id.to_string());
-                    }
+                let mut shown = shown.clone();
+                shown.retain(|o| o != source.id);
+                if !on {
+                    shown.push(source.id.to_string());
                 }
-                config::save();
-                cx.refresh_windows();
+                set(Some(shown), cx);
             })
         });
         div()
@@ -1546,8 +1598,12 @@ impl SettingsPanel {
             .flex_col()
             .gap_1()
             .child(page_title("Badges", ""))
-            .child(Self::toggle("Badges from other apps", "Collected by BadgeHQ", s.third_party_badges, |s, v| s.third_party_badges = v, cx))
-            .when(s.third_party_badges, |d| d.child(div().flex().flex_wrap().gap_1p5().px_3().pb_2().children(sources)))
+            .child(
+                mark_found(card().id("badge-sources"), "Badges from other apps")
+                    .p_0()
+                    .child(Self::switch("Badges from other apps", "Collected by BadgeHQ", s.third_party_badges, |s, v| s.third_party_badges = v, cx))
+                    .when(s.third_party_badges, |d| d.child(div().flex().flex_col().gap_3().px_3().pt_1().pb_3().child(div().flex().flex_wrap().gap_1p5().children(sources)).child(picks))),
+            )
             .children(config::account(Platform::Twitch).map(|_| self.badgehq_badge(s.badgehq_allowed, cx)))
     }
 

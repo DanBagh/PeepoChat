@@ -22,9 +22,10 @@ use crate::model::{
 use crate::tokenize::{NativeEmote, tokenize};
 
 const IRC_URL: &str = "wss://irc-ws.chat.twitch.tv:443";
-/// Twitch PINGs roughly every 5 minutes; if we hear nothing for longer, the
-/// socket is dead.
-const READ_TIMEOUT: Duration = Duration::from_secs(6 * 60);
+/// Twitch only PINGs about every 5 minutes, so after a quiet spell we ask if it's still there.
+const PING_AFTER: Duration = Duration::from_secs(45);
+/// With no answer either, the socket is dead.
+const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 // ---------------------------------------------------------------------------
 // IRCv3 parser
@@ -191,12 +192,16 @@ async fn run(
     let mut attempt: u32 = 0;
     let mut force_anonymous = false;
     let mut auth_retried = false;
+    let mut banned = false;
     loop {
         if !emit_status(&tx, &key, ConnStatus::Connecting) {
             return;
         }
         let mut connected = false;
-        let end = session(&channel, &tx, &mut rx, &mut connected, &mut force_anonymous, &mut auth_retried).await;
+        let was_banned = banned;
+        let end = session(&channel, &tx, &mut rx, &mut connected, &mut force_anonymous, &mut auth_retried, &mut banned).await;
+        // A later connection tries as yourself again.
+        banned = banned && !was_banned;
         let reason = match end {
             Ok(SessionEnd::Stop) => return,
             Ok(SessionEnd::Reconnect(r)) => r,
@@ -235,6 +240,7 @@ async fn session(
     connected: &mut bool,
     force_anonymous: &mut bool,
     auth_retried: &mut bool,
+    banned: &mut bool,
 ) -> anyhow::Result<SessionEnd> {
     let key = channel.key.clone();
     let login = channel.info.read().login.to_lowercase();
@@ -246,11 +252,12 @@ async fn session(
         crate::rt::spawn(crate::emotes::load_user_emotes());
     }
 
-    let (ws, _) = tokio_tungstenite::connect_async(IRC_URL).await?;
+    let (ws, _) = crate::rt::connect_ws(IRC_URL).await?;
     let (mut sink, mut stream) = ws.split();
 
-    // Anonymous mode joins without an account and sends through the API instead.
-    let hidden = account.is_some() && anonymous_mode();
+    // Anonymous mode joins without an account and sends through the API instead. So does a chat you're banned from, which can still be read that way.
+    let anonymous = anonymous_mode();
+    let hidden = account.is_some() && (anonymous || *banned);
     let joined = account.as_ref().filter(|_| !hidden);
     let nick = match joined {
         Some(a) => a.login.to_lowercase(),
@@ -286,6 +293,7 @@ async fn session(
     let mut me = SelfState::default();
     let mut pending: VecDeque<Pending> = VecDeque::new();
     let mut deadline = tokio::time::Instant::now() + READ_TIMEOUT;
+    let mut asked = false;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
 
     loop {
@@ -298,6 +306,7 @@ async fn session(
                     Ok(Some(Ok(f))) => f,
                 };
                 deadline = tokio::time::Instant::now() + READ_TIMEOUT;
+                asked = false;
                 let text = match frame {
                     Message::Text(t) => t.to_string(),
                     Message::Close(_) => return Ok(SessionEnd::Reconnect("Connection closed by server".into())),
@@ -317,6 +326,11 @@ async fn session(
                                     return Ok(SessionEnd::Stop);
                                 }
                             }
+                        }
+                        // Twitch takes you out of a chat that bans you, and doesn't put you back after an unban.
+                        "PART" if !hidden && msg.nick().is_some_and(|n| n.eq_ignore_ascii_case(&nick)) => {
+                            *banned = account.is_some();
+                            return Ok(SessionEnd::Reconnect("Removed from the chat".into()));
                         }
                         "USERSTATE" | "GLOBALUSERSTATE" => {
                             if let Some(c) = msg.tag("color") { me.color = Some(c.to_string()); }
@@ -357,6 +371,10 @@ async fn session(
                                 pending.pop_front();
                             }
                             if !emit_system(tx, &key, text) { return Ok(SessionEnd::Stop); }
+                            if !hidden && account.is_some() && msg.tag("msg-id") == Some("msg_banned") {
+                                *banned = true;
+                                return Ok(SessionEnd::Reconnect("Banned from the chat".into()));
+                            }
                         }
                         _ => {
                             for ev in handle_message(channel, &msg, &my_logins) {
@@ -407,7 +425,11 @@ async fn session(
                     }
                 }
                 if tx.is_closed() { return Ok(SessionEnd::Stop); }
-                if account.is_some() && anonymous_mode() != hidden {
+                if !asked && deadline.saturating_duration_since(tokio::time::Instant::now()) < READ_TIMEOUT - PING_AFTER {
+                    asked = true;
+                    sink.send(Message::Text("PING :peepochat".into())).await?;
+                }
+                if account.is_some() && anonymous_mode() != anonymous {
                     return Ok(SessionEnd::Reconnect("Anonymous mode changed".into()));
                 }
             }

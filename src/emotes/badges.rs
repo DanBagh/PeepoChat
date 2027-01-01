@@ -123,11 +123,7 @@ pub fn of(author: &Author) -> Vec<Arc<Badge>> {
     if let Some(b) = crate::emotes::seventv_badge_for(author.platform, &author.id) {
         all.push(b);
     }
-    let (off, every) = {
-        let cfg = crate::config::config().read();
-        (cfg.settings.badges_off.clone(), cfg.settings.third_party_badges)
-    };
-    if !every {
+    if !crate::config::config().read().settings.third_party_badges {
         all.truncate(author.badges.len());
         return all;
     }
@@ -150,10 +146,12 @@ pub fn of(author: &Author) -> Vec<Arc<Badge>> {
         return all;
     }
     let mut with: Vec<(&'static str, Arc<Badge>)> = all.into_iter().map(|b| (source_of(&b), b)).collect();
+    let cfg = crate::config::config().read();
     with.retain(|(src, _)| {
         let main = if *src == "homies-sup" { "homies" } else { src };
-        main == "twitch" || !(off.iter().any(|o| o == main) || hidden.contains(src) || hidden.contains(&main) || (*src == "homies" && hidden.contains(&"homies-custom")))
+        main == "twitch" || !(!cfg.settings.shows_badges_of(main) || hidden.contains(src) || hidden.contains(&main) || (*src == "homies" && hidden.contains(&"homies-custom")))
     });
+    drop(cfg);
     if let Some(order) = order {
         let place = |src: &str| order.iter().position(|o| *o == src).unwrap_or(usize::MAX);
         with.sort_by_key(|(src, _)| place(src));

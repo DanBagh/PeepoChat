@@ -408,7 +408,7 @@ fn request(kind: &str, channel: &str) -> Vec<Message> {
 }
 
 async fn session(channels: &Watched, added: &mut UnboundedReceiver<String>) -> anyhow::Result<()> {
-    let (ws, _) = tokio_tungstenite::connect_async(format!("wss://hermes.twitch.tv/v1?clientId={CLIENT_ID}")).await?;
+    let (ws, _) = crate::rt::connect_ws(format!("wss://hermes.twitch.tv/v1?clientId={CLIENT_ID}")).await?;
     let (mut sink, mut stream) = ws.split();
     while added.try_recv().is_ok() {}
     let mut here = open_ids(channels);

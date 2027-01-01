@@ -557,7 +557,7 @@ pub mod events {
     }
 
     async fn connection(cmd_rx: &mut mpsc::UnboundedReceiver<Cmd>) -> anyhow::Result<()> {
-        let (ws, _) = tokio_tungstenite::connect_async(URL).await?;
+        let (ws, _) = crate::rt::connect_ws(URL).await?;
         let (mut sink, mut stream) = ws.split();
         log::info!("7tv eventapi: connected");
 

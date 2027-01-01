@@ -88,6 +88,8 @@ pub struct Room {
     pub detecting: bool,
     detect_task: Option<Task<()>>,
     connections: HashMap<ChannelKey, Connection>,
+    /// Channels that have been connected, with when they last were: a new connection fetches what was missed.
+    joined: HashMap<ChannelKey, std::time::Instant>,
     tx: futures::channel::mpsc::UnboundedSender<ChatEvent>,
     _tasks: Vec<Task<()>>,
 }
@@ -143,6 +145,7 @@ impl Room {
             outbox: VecDeque::new(),
             outbox_task: None,
             channels: Vec::new(),
+            joined: HashMap::new(),
             status: HashMap::new(),
             messages: VecDeque::new(),
             list: ListState::new(0, ListAlignment::Bottom, px(600.)),
@@ -595,8 +598,13 @@ impl Room {
     fn handle_batch(&mut self, batch: Vec<ChatEvent>, cx: &mut Context<Self>) {
         for ev in batch {
             match ev {
+                // Some platforms send the latest messages again after a reconnect.
+                ChatEvent::Message(msg) if self.repeated(&msg) => {}
                 ChatEvent::Message(msg) => self.push(msg),
                 ChatEvent::Status { channel, status } => {
+                    if matches!(status, ConnStatus::Connected) && !matches!(self.status.get(&channel), Some(ConnStatus::Connected)) && self.joined.insert(channel.clone(), std::time::Instant::now()).is_some() {
+                        self.catch_up(&channel, cx);
+                    }
                     self.status.insert(channel, status);
                 }
                 ChatEvent::ClearUser { channel, user_id } => {
@@ -699,6 +707,32 @@ impl Room {
         }
     }
 
+    /// Whether a message that came right after reconnecting is one already shown.
+    fn repeated(&self, msg: &ChatMessage) -> bool {
+        !msg.id.is_empty()
+            && self.joined.get(&msg.channel).is_some_and(|t| t.elapsed() < Duration::from_secs(30))
+            && self.messages.iter().rev().any(|m| m.id == msg.id && m.channel == msg.channel)
+    }
+
+    /// Fetch what was said while a channel was disconnected.
+    fn catch_up(&mut self, key: &ChannelKey, cx: &mut Context<Self>) {
+        let Some(channel) = self.channel(key).cloned() else { return };
+        let since = self.messages.iter().rev().find(|m| &m.channel == key && m.author.is_some()).map(|m| m.received_at);
+        cx.spawn(async move |this, cx| {
+            let Ok(mut missed) = crate::rt::run(async move { anyhow::Ok(platforms::history(channel).await) }).await else { return };
+            for m in &mut missed {
+                // Not old messages, just late ones.
+                if since.is_some_and(|t| m.received_at > t) {
+                    if let Some(m) = Arc::get_mut(m) {
+                        m.historical = false;
+                    }
+                }
+            }
+            let _ = this.update(cx, |room, cx| room.insert_history(missed, cx));
+        })
+        .detach();
+    }
+
     /// Merge loaded history into the timeline. Messages already shown are swapped for the history's copy, which was read with the channel's badges and emotes loaded.
     fn insert_history(&mut self, mut history: Vec<Arc<ChatMessage>>, cx: &mut Context<Self>) {
         let shown: HashMap<String, usize> = self.messages.iter().enumerate().filter(|(_, m)| !m.id.is_empty() && !m.historical).map(|(ix, m)| (m.id.clone(), ix)).collect();
@@ -719,6 +753,9 @@ impl Room {
             cx.notify();
             return;
         }
+        // What's at the top of the view stays there.
+        let top = self.list.logical_scroll_top();
+        let anchor = self.messages.get(top.item_ix).cloned();
         let mut all: Vec<Arc<ChatMessage>> = fresh.into_iter().chain(self.messages.drain(..)).collect();
         all.sort_by_key(|m| m.received_at);
         let max = config::config().read().settings.max_messages.max(100);
@@ -730,6 +767,8 @@ impl Room {
         self.list.reset(self.messages.len());
         if following {
             self.list.scroll_to_end();
+        } else if let Some(ix) = anchor.and_then(|a| self.messages.iter().position(|m| Arc::ptr_eq(m, &a))) {
+            self.list.scroll_to(gpui_kit::ListOffset { item_ix: ix, offset_in_item: top.offset_in_item });
         }
         if self.is_active {
             self.translate_recent(cx);
