@@ -9,6 +9,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Translate a whole chat as it comes in, or have your own messages sent in another language. Both are per chat: right-click its header and pick Translation.
+- Cosmetic news also covers Twitch emotes, BadgeHQ, BetterTTV and FrankerFaceZ, with the real dates for Twitch badges. Click one to open its page.
+
+### Changed
+
+- Emotes, badges, paints and avatars are kept between runs, so they show right away after a restart.
+- With names on and the sidebar on top or bottom, chats go onto more rows instead of scrolling sideways.
+- Mentions and your account take up less of the sidebar.
 
 ### Fixed
 
