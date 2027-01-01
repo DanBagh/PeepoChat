@@ -294,6 +294,7 @@ async fn session(
     let mut pending: VecDeque<Pending> = VecDeque::new();
     let mut deadline = tokio::time::Instant::now() + READ_TIMEOUT;
     let mut asked = false;
+    let mut last_sent = String::new();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
 
     loop {
@@ -392,19 +393,21 @@ async fn session(
                 }
                 let text = text.replace(['\r', '\n'], " ").trim().to_string();
                 if text.is_empty() { continue; }
+                let sent = if crate::config::config().read().settings.allow_repeats { unlike(&text, &last_sent) } else { text.clone() };
+                last_sent.clone_from(&sent);
                 if let Some(a) = account.clone().filter(|_| hidden) {
                     // The sent message comes back through chat like everyone else's.
                     let (tx, key) = (tx.clone(), key.clone());
                     crate::rt::spawn(async move {
-                        if let Err(err) = send_by_api(&a, &key.id, &text, reply_to.as_deref()).await {
+                        if let Err(err) = send_by_api(&a, &key.id, &sent, reply_to.as_deref()).await {
                             emit_system(&tx, &key, format!("Message not sent: {err:#}"));
                         }
                     });
                     continue;
                 }
-                let (body, action) = match text.strip_prefix("/me ") {
+                let (body, action) = match sent.strip_prefix("/me ") {
                     Some(rest) => (format!("\u{1}ACTION {rest}\u{1}"), true),
-                    None => (text.clone(), false),
+                    None => (sent.clone(), false),
                 };
                 let line = match reply_to.filter(|r| !r.is_empty()) {
                     Some(id) => format!("@reply-parent-msg-id={id} PRIVMSG {room} :{body}"),
@@ -439,6 +442,15 @@ async fn session(
 
 fn anonymous_mode() -> bool {
     crate::config::config().read().settings.anonymous_mode
+}
+
+/// What other apps add too, to make a repeated message different without it showing.
+const INVISIBLE: char = '\u{E0000}';
+
+/// `text`, made different if it's what was sent last: Twitch doesn't take the same message twice within 30 seconds.
+fn unlike(text: &str, last: &str) -> String {
+    // Twitch takes 500 characters.
+    if text == last && text.chars().count() <= 498 { format!("{text} {INVISIBLE}") } else { text.to_string() }
 }
 
 async fn send_by_api(account: &Account, channel: &str, text: &str, reply_to: Option<&str>) -> anyhow::Result<()> {
@@ -664,6 +676,9 @@ pub fn handle_message(channel: &ChannelState, msg: &IrcMessage, my_logins: &[Str
             if let Some(inner) = text.strip_prefix("\u{1}ACTION ") {
                 text = inner.trim_end_matches('\u{1}').to_string();
                 kind = MessageKind::Action;
+            }
+            if text.ends_with(INVISIBLE) {
+                text.truncate(text.trim_end_matches([' ', INVISIBLE]).len());
             }
             let mut natives = msg.tag("emotes").map(|t| parse_emotes_tag(t, &text)).unwrap_or_default();
 
@@ -1064,6 +1079,18 @@ pub async fn refresh_live(info: &ChannelInfo) -> anyhow::Result<Option<LiveInfo>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeats_are_told_apart() {
+        let first = unlike("yo", "");
+        let second = unlike("yo", &first);
+        let third = unlike("yo", &second);
+        assert_eq!((first.as_str(), third.as_str()), ("yo", "yo"));
+        assert_ne!(first, second);
+        assert_eq!(second.trim_end_matches([' ', INVISIBLE]), "yo");
+        let long = "a".repeat(500);
+        assert_eq!(unlike(&long, &long), long);
+    }
 
     #[test]
     fn finds_our_own_emotes() {

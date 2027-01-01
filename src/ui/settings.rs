@@ -88,6 +88,7 @@ const INDEX: &[(Page, &str, &str)] = &[
     (Page::Chat, "Seconds in times", "timestamps clock"),
     (Page::Chat, "Platform icons", "merged"),
     (Page::Chat, "Smooth chat", "animation scroll glide"),
+    (Page::Chat, "Send the same message twice", "identical duplicate repeat filter bypass spam 30 seconds"),
     (Page::Chat, "Dim older messages", "history fade grey gray recent"),
     (Page::Chat, "Polls, predictions and pins", "banner pinned"),
     (Page::Chat, "Animated emotes", "gif motion"),
@@ -880,6 +881,7 @@ impl SettingsPanel {
                 cx,
             ))
             .child(Self::toggle("Streamer mode", "Hides link previews, stream images and notifications", s.streamer_mode, |s, v| s.streamer_mode = v, cx))
+            .child(Self::toggle("Send the same message twice", "Twitch blocks repeats within 30 seconds", s.allow_repeats, |s, v| s.allow_repeats = v, cx))
             .child(Self::toggle("Anonymous mode", "Keeps you out of the viewer list on Twitch", s.anonymous_mode, |s, v| s.anonymous_mode = v, cx))
             .child(Self::toggle("Streamer mode while OBS runs", "", s.streamer_mode_obs, |s, v| s.streamer_mode_obs = v, cx))
             .child(section("Notifications"))
