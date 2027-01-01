@@ -1,5 +1,6 @@
 //! Putting pasted pictures and videos on a file host, for a link to send.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,6 +21,7 @@ pub enum Host {
     #[default]
     Catbox,
     Litterbox,
+    Zipline,
     Custom,
 }
 
@@ -32,6 +34,10 @@ pub struct Uploads {
     pub url: String,
     pub field: String,
     pub link: String,
+    /// Where your Zipline is.
+    pub zipline: String,
+    /// Tokens by the address they're for. Empty here when the credential store has it.
+    pub tokens: HashMap<String, String>,
     /// The site you said files may go to. Another one asks again.
     pub agreed: String,
 }
@@ -43,8 +49,38 @@ impl Uploads {
             Host::Off => String::new(),
             Host::Catbox => "catbox.moe".into(),
             Host::Litterbox => "litterbox.catbox.moe".into(),
-            Host::Custom => url::Url::parse(self.url.trim()).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default(),
+            Host::Zipline | Host::Custom => self.address().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default(),
         }
+    }
+
+    /// The address of a host you gave, which may be written without https://.
+    fn address(&self) -> Option<url::Url> {
+        let text = if self.host == Host::Zipline { self.zipline.trim() } else { self.url.trim() };
+        if text.is_empty() {
+            return None;
+        }
+        if text.contains("://") {
+            return url::Url::parse(text).ok().filter(|u| matches!(u.scheme(), "http" | "https"));
+        }
+        let url = url::Url::parse(&format!("https://{text}")).ok()?;
+        // At home there's rarely a certificate.
+        let at_home = !matches!(url.host(), Some(url::Host::Domain(name)) if name != "localhost");
+        if at_home { url::Url::parse(&format!("http://{text}")).ok() } else { Some(url) }
+    }
+
+    /// What a token is kept under, so it's never sent anywhere but where it's for.
+    pub fn token_for(&self) -> Option<String> {
+        matches!(self.host, Host::Zipline | Host::Custom).then(|| self.address()).flatten().map(|u| u.origin().ascii_serialization())
+    }
+
+    pub fn has_token(&self) -> bool {
+        self.token_for().is_some_and(|k| self.tokens.contains_key(&k))
+    }
+
+    fn token(&self) -> Option<String> {
+        let site = self.token_for()?;
+        let kept = self.tokens.get(&site)?;
+        if kept.is_empty() { crate::secrets::upload(&site) } else { Some(kept.clone()) }
     }
 
     pub fn is_agreed(&self) -> bool {
@@ -58,7 +94,7 @@ impl Uploads {
             Host::Catbox if gif => 20 << 20,
             Host::Catbox => 200 << 20,
             Host::Litterbox => 1 << 30,
-            Host::Off | Host::Custom => u64::MAX,
+            Host::Off | Host::Zipline | Host::Custom => u64::MAX,
         }
     }
 
@@ -67,11 +103,42 @@ impl Uploads {
             Host::Litterbox => ("https://litterbox.catbox.moe/resources/internals/api.php".into(), "fileToUpload".into(), vec![("reqtype", "fileupload"), ("time", "72h")]),
             Host::Custom => {
                 let field = self.field.trim();
-                (self.url.trim().into(), if field.is_empty() { "file".into() } else { field.into() }, Vec::new())
+                (self.address().map(String::from).unwrap_or_default(), if field.is_empty() { "file".into() } else { field.into() }, Vec::new())
             }
+            Host::Zipline => (self.address().and_then(|u| u.join("/api/upload").ok()).map(String::from).unwrap_or_default(), "file".into(), Vec::new()),
             Host::Off | Host::Catbox => ("https://catbox.moe/user/api.php".into(), "fileToUpload".into(), vec![("reqtype", "fileupload")]),
         }
     }
+}
+
+/// Keep a pasted token for the chosen host. Zipline is asked whose it is first.
+pub async fn connect(to: Uploads, pasted: String) -> anyhow::Result<()> {
+    let token = pasted.trim();
+    let odd = |c: char| !c.is_ascii_graphic() && !(c == ' ' && to.host == Host::Custom);
+    anyhow::ensure!(!token.is_empty() && token.len() < 2000 && !token.contains(odd), "There's no token on the clipboard");
+    let site = to.token_for().ok_or_else(|| anyhow::anyhow!("Fill in the address first"))?;
+    if to.host == Host::Zipline {
+        let name = to.site();
+        let res = crate::rt::http().get(format!("{site}/api/user")).header("Authorization", token).timeout(Duration::from_secs(20)).send().await.map_err(|_| anyhow::anyhow!("Couldn't reach {name}"))?;
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            anyhow::bail!("{name} doesn't know this token");
+        }
+        let known = serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| v.pointer("/user/username").is_some());
+        anyhow::ensure!(status.is_success() && known, "{name} doesn't answer like Zipline 4");
+    }
+    crate::secrets::set_upload(&site, Some(token));
+    Ok(())
+}
+
+/// Why a host said no, in its own words.
+fn reason(answer: &str) -> String {
+    let said = serde_json::from_str::<serde_json::Value>(answer).ok().and_then(|v| ["error", "message"].iter().find_map(|k| v.get(k)?.as_str().map(str::to_string)));
+    let why = said.as_deref().unwrap_or_else(|| answer.trim().lines().next().unwrap_or_default()).trim();
+    // Zipline puts a number in front: "E2001: Invalid token".
+    let why = why.split_once(": ").filter(|(code, _)| code.strip_prefix('E').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))).map_or(why, |(_, rest)| rest);
+    if why.starts_with(['<', '{']) || why.len() >= 120 { String::new() } else { why.into() }
 }
 
 /// A pasted picture or video.
@@ -187,6 +254,8 @@ pub async fn send(file: Prepared, to: Uploads, sent: Arc<AtomicU64>) -> anyhow::
     let site = to.site();
     let limit = to.limit(file.ext == "gif");
     anyhow::ensure!(file.size <= limit, "Over {site}'s limit of {}", size_text(limit));
+    let token = to.token();
+    anyhow::ensure!(to.host != Host::Zipline || token.is_some(), "Add your Zipline token in Settings > Chat");
     let (url, field, extra) = to.form();
     let mut form = reqwest::multipart::Form::new();
     for (k, v) in extra {
@@ -206,21 +275,37 @@ pub async fn send(file: Prepared, to: Uploads, sent: Arc<AtomicU64>) -> anyhow::
         "webm" => "video/webm",
         _ => "video/mp4",
     };
-    let name = format!("{}.{kind}", if video { "video" } else { "image" });
+    let mut name = if video { "video".to_string() } else { "image".into() };
+    if to.host == Host::Zipline {
+        // It can be set to keep names, which then have to differ.
+        name += &format!("-{:08x}", rand::random::<u32>());
+    }
+    let name = format!("{name}.{kind}");
     let body = reqwest::Body::wrap_stream(chunks(file.data.clone(), sent.clone()).await?);
     form = form.part(field, reqwest::multipart::Part::stream_with_length(body, file.size).file_name(name).mime_str(mime)?);
     let request = async {
-        let res = crate::rt::http().post(url).timeout(Duration::from_secs(6 * 3600)).multipart(form).send().await.map_err(|err| {
+        let mut post = crate::rt::http().post(url).timeout(Duration::from_secs(6 * 3600)).multipart(form);
+        if let Some(token) = token {
+            post = post.header("Authorization", token);
+        }
+        let res = post.send().await.map_err(|err| {
             log::debug!("upload failed: {err:?}");
             anyhow::anyhow!(if err.is_connect() { format!("Couldn't reach {site}") } else { format!("{site} stopped the upload") })
         })?;
         let status = res.status();
         let text = res.text().await.unwrap_or_default();
         if !status.is_success() {
-            let why = text.trim().lines().next().filter(|l| !l.starts_with('<') && !l.starts_with('{') && l.len() < 120).unwrap_or_default();
+            let why = reason(&text);
+            if why.is_empty() && status == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+                anyhow::bail!("Too big for {site}");
+            }
             anyhow::bail!("{site} refused it ({}){}{why}", status.as_u16(), if why.is_empty() { "" } else { ": " });
         }
-        let pattern = if to.host == Host::Custom { to.link.trim() } else { "" };
+        let pattern = match to.host {
+            Host::Zipline => "{files.0.url}",
+            Host::Custom => to.link.trim(),
+            _ => "",
+        };
         link_in(&text, pattern).ok_or_else(|| anyhow::anyhow!("{site} gave no link"))
     };
     let stalled = async {
@@ -384,7 +469,7 @@ mod tests {
                 all.extend_from_slice(&buf[..n]);
                 let head = all.windows(4).position(|w| w == b"\r\n\r\n");
                 let len = head.and_then(|h| String::from_utf8_lossy(&all[..h]).to_lowercase().lines().find_map(|l| l.strip_prefix("content-length: ")?.parse::<usize>().ok()));
-                if n == 0 || head.zip(len).is_some_and(|(h, len)| all.len() >= h + 4 + len) {
+                if n == 0 || (head.is_some() && all.starts_with(b"GET")) || head.zip(len).is_some_and(|(h, len)| all.len() >= h + 4 + len) {
                     break;
                 }
             }
@@ -409,6 +494,79 @@ mod tests {
         assert!(head.contains("name=\"file\"; filename=\"video.mp4\"") && !head.contains("peepochat-upload"), "{head}");
         assert!(got.windows(contents.len()).any(|w| w == contents));
         assert_eq!((link.unwrap().as_str(), sent.load(Ordering::Relaxed)), ("https://i.site/a.mp4", 300_000));
+    }
+
+    #[test]
+    fn addresses_and_their_tokens() {
+        let at = |host, text: &str| Uploads { host, zipline: text.into(), url: text.into(), ..Default::default() };
+        for (typed, goes) in [
+            ("my.site", "https://my.site/api/upload"),
+            ("https://my.site/dashboard", "https://my.site/api/upload"),
+            ("10.0.0.5:3000", "http://10.0.0.5:3000/api/upload"),
+            ("localhost:3000", "http://localhost:3000/api/upload"),
+            ("http://my.site/api/upload", "http://my.site/api/upload"),
+        ] {
+            assert_eq!(at(Host::Zipline, typed).form().0, goes);
+        }
+        assert_eq!(at(Host::Custom, "my.site/up?x=1").form().0, "https://my.site/up?x=1");
+        assert_eq!((at(Host::Zipline, "").site(), at(Host::Zipline, "ftp://a.b").token_for()), (String::new(), None));
+        // A token stays with the address it was given for.
+        let mut to = Uploads { tokens: HashMap::from([("https://my.site".into(), "secret".into())]), ..at(Host::Zipline, "my.site") };
+        assert_eq!(to.token().as_deref(), Some("secret"));
+        for other in ["my.site:8443", "http://my.site", "other.site"] {
+            to.zipline = other.into();
+            assert_eq!(to.token(), None, "{other}");
+        }
+        to.host = Host::Catbox;
+        assert!(!to.has_token());
+    }
+
+    #[test]
+    fn reasons() {
+        assert_eq!(reason(r#"{"error":"E2001: Invalid token","code":2001,"statusCode":401}"#), "Invalid token");
+        assert_eq!((reason("<html>"), reason("{}"), reason("Error: full")), (String::new(), String::new(), "Error: full".into()));
+    }
+
+    #[tokio::test]
+    async fn uploads_to_zipline() {
+        // As Zipline 4.8.4 answers.
+        let (to, got) = host("HTTP/1.1 200 OK\r\nContent-Length: 97\r\nConnection: close\r\n\r\n{\"files\":[{\"id\":\"c1\",\"name\":\"aB3.png\",\"type\":\"image/png\",\"url\":\"https://my.site/u/aB3.png\"}]}    ").await;
+        let site = to.token_for().unwrap();
+        let to = Uploads { host: Host::Zipline, zipline: site.clone(), tokens: HashMap::from([(site, "abc.def".into())]), ..Default::default() };
+        let file = Prepared { ext: "png".into(), data: Data::Bytes(vec![7; 10].into()), size: 10, thumb: None };
+        assert_eq!(send(file.clone(), to, Default::default()).await.unwrap(), "https://my.site/u/aB3.png");
+        let got = String::from_utf8_lossy(&got.await.unwrap()).to_string();
+        assert!(got.starts_with("POST /api/upload ") && got.contains("authorization: abc.def\r\n") && got.contains("name=\"file\"; filename=\"image-"), "{got}");
+        let none = Uploads { host: Host::Zipline, zipline: "my.site".into(), ..Default::default() };
+        assert_eq!(send(file, none, Default::default()).await.unwrap_err().to_string(), "Add your Zipline token in Settings > Chat");
+    }
+
+    /// `ZIPLINE=<address> cargo test zipline_live -- --ignored --nocapture`: what a real Zipline says to a made-up token. Nothing is uploaded.
+    #[tokio::test]
+    #[ignore]
+    async fn zipline_live() {
+        let mut to = Uploads { host: Host::Zipline, zipline: std::env::var("ZIPLINE").unwrap(), ..Default::default() };
+        println!("connect: {:#}", connect(to.clone(), "made-up".into()).await.unwrap_err());
+        to.tokens = HashMap::from([(to.token_for().unwrap(), "made-up".into())]);
+        let file = Prepared { ext: "png".into(), data: Data::Bytes(vec![7; 10].into()), size: 10, thumb: None };
+        println!("send: {:#}", send(file, to, Default::default()).await.unwrap_err());
+    }
+
+    /// `PEEPOCHAT_CONFIG_DIR=<empty folder> cargo test keeps_token -- --ignored`: a token goes through the computer's credential store and out again.
+    #[tokio::test]
+    #[ignore]
+    async fn keeps_token() {
+        assert!(std::env::var("PEEPOCHAT_CONFIG_DIR").is_ok(), "would touch your own settings");
+        let (to, got) = host("HTTP/1.1 200 OK\r\nContent-Length: 27\r\nConnection: close\r\n\r\n{\"user\":{\"username\":\"dan\"}}").await;
+        let to = Uploads { host: Host::Zipline, zipline: to.token_for().unwrap(), ..Default::default() };
+        let site = to.token_for().unwrap();
+        connect(to.clone(), " abc.def\n".into()).await.unwrap();
+        assert!(String::from_utf8_lossy(&got.await.unwrap()).starts_with("GET /api/user "));
+        let kept = crate::config::config().read().settings.uploads.tokens.clone();
+        let back = Uploads { tokens: kept.clone(), ..to.clone() }.token();
+        crate::secrets::set_upload(&site, None);
+        assert_eq!((kept.get(&site).map(String::as_str), back.as_deref()), (Some(""), Some("abc.def")));
+        assert_eq!(crate::secrets::upload(&site), None);
     }
 
     #[tokio::test]
