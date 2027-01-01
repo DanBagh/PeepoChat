@@ -1,7 +1,7 @@
 # Bundled fonts (browser build)
 
 A web page can't use the system's fonts, so the browser build embeds these
-(see `web_fonts` in `src/main.rs`). Both are under the SIL Open Font License.
+(see `web_fonts` in `src/main.rs`). All are under the SIL Open Font License.
 
 - `InterVariable.ttf`: Inter 4 (https://github.com/rsms/inter), the UI and chat
   font. It's modified in one way: the name table has a second family-name
@@ -13,3 +13,4 @@ A web page can't use the system's fonts, so the browser build embeds these
   `fontTools`: `TTFont(p)["name"].setName("IBM Plex Sans", 1, 3, 1, 0x809)`.
 - `FiraMono-Medium.ttf`: Fira Mono, the monospace font, unmodified ("Fira" is
   a Reserved Font Name, so it can't be changed under that name).
+- `NotoSansArabic-Regular.ttf` and `NotoSansDevanagari-Regular.ttf`: Noto Sans (https://github.com/notofonts), for Arabic and Hindi. Cut from Google Fonts' variable fonts to one weight and width: `fontTools.varLib.instancer.instantiateVariableFont(font, {"wdth": 100, "wght": 400})`.

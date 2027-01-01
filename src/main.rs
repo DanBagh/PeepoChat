@@ -70,16 +70,21 @@ fn main() {
     crash::install_panic_hook();
     let _ = config::config();
     download::start();
-    run(gpui_kit::platform::single_threaded_web());
+    // Like `gpui_kit::platform::single_threaded_web`, but Chinese, Japanese and Korean, which Inter has no letters for, are drawn with the browser's fonts.
+    let platform = gpui_platform_web::WebPlatform::new_with_backend_and_font_fallback(false, gpui_platform_web::WebBackendPreference::Auto, gpui_platform_web::CanvasFontFallback::EmojiAndCjk);
+    run(gpui_kit::Application::with_platform(std::rc::Rc::new(platform)));
 }
 
 /// A web page can't use the system's fonts, so the browser build brings its own
-/// (Inter and Fira Mono, both under the SIL Open Font License; see assets/fonts).
+/// (Inter, Fira Mono and two Noto Sans, all under the SIL Open Font License; see assets/fonts).
 #[cfg(target_family = "wasm")]
 fn web_fonts(cx: &mut App) {
     let fonts = vec![
         std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/InterVariable.ttf").as_slice()),
         std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/FiraMono-Medium.ttf").as_slice()),
+        // For letters Inter doesn't have. Their letters join up, so the browser can't draw them one by one like Chinese, Japanese and Korean.
+        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/NotoSansArabic-Regular.ttf").as_slice()),
+        std::borrow::Cow::Borrowed(include_bytes!("../assets/fonts/NotoSansDevanagari-Regular.ttf").as_slice()),
     ];
     if let Err(err) = cx.text_system().add_fonts(fonts) {
         log::error!("could not load the bundled fonts: {err:#}");

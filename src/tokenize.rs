@@ -24,6 +24,18 @@ pub struct Tokenized {
     pub mentions_me: bool,
 }
 
+/// Half-width kana and full-width letters as their usual forms. The browser version can't draw them: our fonts don't have them, and the drawing code doesn't ask the browser for them.
+#[cfg(any(target_family = "wasm", test))]
+fn usual_width(ch: char) -> char {
+    const KANA: &str = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン\u{3099}\u{309a}";
+    match ch {
+        '\u{ff61}'..='\u{ff9f}' => KANA.chars().nth(ch as usize - 0xff61).unwrap_or(ch),
+        '（' | '）' | '［' | '］' | '｛' | '｝' | '，' | '．' | '！' | '？' | '：' | '；' => ch,
+        '\u{ff01}'..='\u{ff5e}' => char::from_u32(ch as u32 - 0xfee0).unwrap_or(ch),
+        _ => ch,
+    }
+}
+
 /// Tokenize `text` sent by `(platform, user_id)` in `channel`.
 /// `my_logins` are the logged-in user's names (lower-case) for mention detection.
 pub fn tokenize(
@@ -35,6 +47,8 @@ pub fn tokenize(
     my_logins: &[String],
 ) -> Tokenized {
     let chars: Vec<char> = text.chars().collect();
+    #[cfg(target_family = "wasm")]
+    let chars: Vec<char> = chars.into_iter().map(usual_width).collect();
     let mut segments: Vec<Segment> = Vec::new();
     let mut text_buf = String::new();
     let mut mentions_me = false;
@@ -201,6 +215,13 @@ fn as_link(word: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_width_kana() {
+        let s = |t: &str| t.chars().map(super::usual_width).collect::<String>();
+        assert_eq!(s("ｱｻﾙﾄ ﾃｨﾄﾞｩｽ ｡ﾝﾟ"), "アサルト ティト\u{3099}ゥス 。ン\u{309a}");
+        assert_eq!(s("ＡＢｃ１～！ abc あ"), "ABc1~！ abc あ");
+    }
 
     #[test]
     fn fills_in_emotes_that_loaded_late() {

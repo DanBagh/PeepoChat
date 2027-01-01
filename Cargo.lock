@@ -5417,6 +5417,7 @@ dependencies = [
  "getrandom 0.3.4",
  "gloo-timers",
  "gpui-kit",
+ "gpui_platform_web",
  "js-sys",
  "keyring",
  "linkify",

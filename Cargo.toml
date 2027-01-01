@@ -48,6 +48,8 @@ self-replace = "1"
 # and needs no cross-origin isolation. See web/README.md.
 [target.'cfg(target_family = "wasm")'.dependencies]
 gpui-kit = { version = "1", default-features = false, features = ["gpui-pre", "component", "assets"] }
+# The platform gpui-kit uses here, named to turn on drawing Chinese, Japanese and Korean with the browser's fonts.
+gpui_platform_web = { version = "0.3.0", default-features = false }
 tungstenite = { version = "0.27", default-features = false, features = ["handshake"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
