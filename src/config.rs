@@ -124,6 +124,8 @@ pub struct Settings {
     pub mention_words: Vec<String>,
     /// Messages to colour (and optionally count as mentions).
     pub highlights: Vec<crate::highlights::HighlightRule>,
+    /// Your own chat commands.
+    pub commands: Vec<crate::commands::Command>,
     /// Streamer mode: no link previews, stream preview images or desktop notifications.
     pub streamer_mode: bool,
     /// Read Twitch chat without joining as yourself, so you aren't in the viewer list.
@@ -252,6 +254,7 @@ impl Default for Settings {
             pane_weights: Vec::new(),
             mention_words: Vec::new(),
             highlights: Vec::new(),
+            commands: Vec::new(),
             zoom: 1.0,
             streamer_mode: false,
             anonymous_mode: false,

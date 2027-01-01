@@ -7,6 +7,7 @@ mod background;
 mod changelog;
 mod channel;
 mod clock;
+mod commands;
 mod config;
 mod embeds;
 mod emotes;

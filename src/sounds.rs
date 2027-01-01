@@ -78,11 +78,17 @@ static PLAYING: AtomicBool = AtomicBool::new(false);
 
 /// Play the sound chosen for `alert`, unless the system plays it or it's off.
 pub fn play(alert: Alert) {
-    let (sound, file, volume) = {
+    let (sound, file) = {
         let cfg = crate::config::config().read();
-        let s = &cfg.settings;
-        (alert.sound(s), alert.file(s).to_string(), s.sound_volume.min(100) as f32 / 100.)
+        (alert.sound(&cfg.settings), alert.file(&cfg.settings).to_string())
     };
+    play_one(sound, file);
+}
+
+/// Play this sound, unless the system plays it or it's off.
+pub fn play_one(sound: Sound, file: String) {
+    let sound = sound.here();
+    let volume = crate::config::config().read().settings.sound_volume.min(100) as f32 / 100.;
     if !sound.ours() || PLAYING.swap(true, Ordering::Relaxed) {
         return;
     }

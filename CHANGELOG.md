@@ -11,6 +11,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Streamers' names wear their 7TV paint in the chat's header, in the cards you get by hovering, and in the sidebar when it lists names.
 - Badges from Chatterino, Homies, BadgeHQ and two dozen more apps, each of which can be turned off in Settings > Badges.
 - Pick the 7TV paint and badge you wear in Settings > 7TV, and your BadgeHQ badge in Settings > Badges.
+- Highlights for badges, emotes, and events like raids, gifts and first messages. Each can have its own sound, leave out some chats, and several that match one message add up.
+- Your own commands, in Settings > Commands. They can fill in words you type and things like the stream's title, run built-in commands, and show when right-clicking a message.
 
 ### Changed
 

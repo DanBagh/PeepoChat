@@ -23,12 +23,15 @@ pub fn clicked() -> Vec<Target> {
     std::mem::take(&mut *CLICKED.lock())
 }
 
-/// Someone mentioned you (or a highlight with its bell on matched). While the app is in front there is at most a sound.
-pub fn mention(m: Mention, in_front: bool) {
+/// Someone mentioned you (or a highlight with its bell on matched, maybe with its own sound). While the app is in front there is at most a sound.
+pub fn mention(m: Mention, sound: Option<Sound>, in_front: bool) {
     if !in_front {
-        show(format!("{} in {}", m.author_name, m.channel_name), m.text.clone(), Some(Target::Mention(Box::new(m))), Alert::Mention);
+        show_with(format!("{} in {}", m.author_name, m.channel_name), m.text.clone(), Some(Target::Mention(Box::new(m))), Alert::Mention, sound);
     } else if config::config().read().settings.sound_in_front {
-        sounds::play(Alert::Mention);
+        match sound {
+            Some(s) => sounds::play_one(s, String::new()),
+            None => sounds::play(Alert::Mention),
+        }
     }
 }
 
@@ -42,10 +45,17 @@ pub fn went_live(name: &str, platform: &str, title: &str, chat: ChannelKey) {
     show(format!("{name} is live on {platform}"), title.to_string(), Some(Target::Chat(chat)), Alert::Live);
 }
 
-/// Shown from a background thread so a slow notification service never stalls the UI.
 fn show(title: String, body: String, target: Option<Target>, alert: Alert) {
-    sounds::play(alert);
-    let silent = alert.sound(&config::config().read().settings) != Sound::System;
+    show_with(title, body, target, alert, None);
+}
+
+/// Shown from a background thread so a slow notification service never stalls the UI.
+fn show_with(title: String, body: String, target: Option<Target>, alert: Alert, sound: Option<Sound>) {
+    match sound {
+        Some(s) => sounds::play_one(s, String::new()),
+        None => sounds::play(alert),
+    }
+    let silent = sound.map(Sound::here).unwrap_or_else(|| alert.sound(&config::config().read().settings)) != Sound::System;
     std::thread::spawn(move || {
         if let Err(err) = send(&title, &body, target, silent) {
             log::warn!("notification failed: {err}");

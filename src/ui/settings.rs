@@ -31,6 +31,7 @@ pub enum Page {
     Mentions,
     Highlights,
     Ignored,
+    Commands,
     Badges,
     SevenTv,
     News,
@@ -38,7 +39,7 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 10] = [Page::Accounts, Page::Appearance, Page::Chat, Page::Mentions, Page::Highlights, Page::Ignored, Page::Badges, Page::SevenTv, Page::News, Page::About];
+    const ALL: [Page; 11] = [Page::Accounts, Page::Appearance, Page::Chat, Page::Mentions, Page::Highlights, Page::Ignored, Page::Commands, Page::Badges, Page::SevenTv, Page::News, Page::About];
 
     fn label(self) -> &'static str {
         match self {
@@ -48,6 +49,7 @@ impl Page {
             Page::Mentions => "Mentions",
             Page::Highlights => "Highlights",
             Page::Ignored => "Ignored",
+            Page::Commands => "Commands",
             Page::Badges => "Badges",
             Page::SevenTv => "7TV",
             Page::News => "Cosmetic news",
@@ -63,6 +65,7 @@ impl Page {
             Page::Mentions => "at-sign",
             Page::Highlights => "highlighter",
             Page::Ignored => "eye-off",
+            Page::Commands => "terminal",
             Page::Badges => "badge-check",
             Page::SevenTv => "sparkles",
             Page::News => "newspaper",
@@ -103,6 +106,9 @@ pub struct SettingsPanel {
     /// One "only in these chats" box per highlight rule.
     hl_channels: Vec<Entity<InputState>>,
     hl_subs: Vec<Subscription>,
+    /// The trigger and text boxes of each command (rebuilt when some are added or removed).
+    cmd_inputs: Vec<(Entity<InputState>, Entity<InputState>)>,
+    cmd_subs: Vec<Subscription>,
     ignored_users: Entity<InputState>,
     ignored_phrases: Entity<InputState>,
     quiet_users: Entity<InputState>,
@@ -172,6 +178,8 @@ impl SettingsPanel {
             hl_inputs: Vec::new(),
             hl_channels: Vec::new(),
             hl_subs: Vec::new(),
+            cmd_inputs: Vec::new(),
+            cmd_subs: Vec::new(),
             ignored_users,
             ignored_phrases,
             quiet_users,
@@ -868,7 +876,7 @@ impl SettingsPanel {
     }
 
     fn page_highlights(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::highlights::{COLORS, HighlightRule};
+        use crate::highlights::{COLORS, HighlightRule, Kind};
         let p = pal();
         let rules = config::config().read().settings.highlights.clone();
         if self.hl_inputs.len() != rules.len() {
@@ -891,7 +899,13 @@ impl SettingsPanel {
                 .iter()
                 .enumerate()
                 .map(|(ix, r)| {
-                    let input = cx.new(|cx| InputState::new(window, cx).placeholder(if r.user { "Chatter name" } else { "Word or phrase" }).default_value(r.pattern.clone()));
+                    let input = cx.new(|cx| InputState::new(window, cx).placeholder(match r.kind() {
+                        Kind::Text => "Word or phrase",
+                        Kind::User => "Names, with commas between them",
+                        Kind::Badge => "Badge names, or an app like Chatterino",
+                        Kind::Emote => "Emote names, with commas between them",
+                        Kind::Event => "",
+                    }).default_value(r.pattern.clone()));
                     self.hl_subs.push(cx.subscribe(&input, move |_, input, ev: &InputEvent, cx| {
                         if matches!(ev, InputEvent::Change) {
                             let v = input.read(cx).value().to_string();
@@ -956,8 +970,8 @@ impl SettingsPanel {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(chip(("hl-kind", ix), if r.user { "Chatter" } else { "Text" }, if r.user { "user" } else { "message-square" }, false, "Match text or a chatter").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.user = !r.user, cx)))
-                            .child(div().flex_1().min_w_0().child(Input::new(input)))
+                            .child(div().flex().flex_none().items_center().gap_1p5().text_size(px(12.5)).child(icon(r.kind().icon(), 14., p.muted)).child(r.kind().label()))
+                            .map(|d| if r.kind() == Kind::Event { d.child(div().flex_1()) } else { d.child(div().flex_1().min_w_0().child(Input::new(input))) })
                             .child(crate::ui::widgets::icon_button(("hl-del", ix), "x", 14.).tooltip(|_, cx| crate::ui::widgets::TooltipView::build(crate::ui::widgets::TooltipContent::Text("Delete".into()), cx)).on_click(cx.listener(move |this, _, _, cx| {
                                 {
                                     let mut cfg = config::config().write();
@@ -971,6 +985,29 @@ impl SettingsPanel {
                                 cx.refresh_windows();
                             }))),
                     )
+                    .when(!r.kind().choices().is_empty() && !r.regex, |d| {
+                        let picked = r.names();
+                        d.child(div().flex().flex_wrap().gap_1p5().children(r.kind().choices().iter().enumerate().map(|(i, name)| {
+                            let on = picked.iter().any(|n| n.eq_ignore_ascii_case(name));
+                            pill(("hl-choice", ix * 16 + i), *name, on).on_click(cx.listener(move |this, _, _, cx| {
+                                Self::edit_rule(
+                                    ix,
+                                    |r| {
+                                        let mut names = r.names();
+                                        names.retain(|n| !n.eq_ignore_ascii_case(name));
+                                        if !on {
+                                            names.push(name.to_string());
+                                        }
+                                        r.pattern = names.join(", ");
+                                    },
+                                    cx,
+                                );
+                                // The box shows the new list.
+                                this.hl_inputs.clear();
+                                cx.notify();
+                            }))
+                        })))
+                    })
                     .child(
                         div()
                             .flex()
@@ -978,10 +1015,26 @@ impl SettingsPanel {
                             .items_center()
                             .gap_1p5()
                             .child(chip(("hl-on", ix), if r.enabled { "On" } else { "Off" }, "power", r.enabled, "Turn this highlight on or off").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.enabled = !r.enabled, cx)))
-                            .child(chip(("hl-re", ix), "Regex", "regex", r.regex, "Treat the pattern as a regular expression").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.regex = !r.regex, cx)))
-                            .child(chip(("hl-case", ix), "Match case", "case-sensitive", r.case_sensitive, "Only match the same upper and lower case").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.case_sensitive = !r.case_sensitive, cx)))
+                            .when(r.kind() != Kind::Event, |d| {
+                                d.child(chip(("hl-re", ix), "", "regex", r.regex, "Regular expression").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.regex = !r.regex, cx)))
+                                    .child(chip(("hl-case", ix), "", "case-sensitive", r.case_sensitive, "Match case").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.case_sensitive = !r.case_sensitive, cx)))
+                            })
                             .child(chip(("hl-mention", ix), "Mention", "at-sign", r.mention, "Count as a mention").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.mention = !r.mention, cx)))
                             .child(chip(("hl-notify", ix), "", if r.notify { "bell" } else { "bell-off" }, r.notify, "Desktop notification").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.notify = !r.notify, cx)))
+                            .when(r.notify, |d| {
+                                // Your own file goes with the alert it was picked for, not with one highlight.
+                                let mut sounds: Vec<(Option<Sound>, &'static str)> = vec![(None, "Mention sound")];
+                                sounds.extend(Sound::ALL.iter().filter(|(s, _)| *s != Sound::File).map(|(s, name)| (Some(*s), *name)));
+                                let at = sounds.iter().position(|(s, _)| *s == r.sound).unwrap_or(0);
+                                let next = sounds[(at + 1) % sounds.len()].0;
+                                d.child(chip(("hl-sound", ix), sounds[at].1, if r.sound == Some(Sound::Off) { "volume-x" } else { "volume-2" }, r.sound.is_some(), "Its sound (click for the next)").on_click(move |_, _, cx| {
+                                    Self::edit_rule(ix, |r| r.sound = next, cx);
+                                    match next {
+                                        Some(s) => crate::sounds::play_one(s, String::new()),
+                                        None => crate::sounds::play(Alert::Mention),
+                                    }
+                                }))
+                            })
                             .child(div().flex_1())
                             .child(colors),
                     )
@@ -990,15 +1043,15 @@ impl SettingsPanel {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().flex_none().text_size(px(12.)).text_color(c(p.muted)).child("Only in"))
+                            .child(chip(("hl-except", ix), if r.except { "Not in" } else { "Only in" }, if r.except { "ban" } else { "hash" }, r.except, "Only in these chats, or in all but these").on_click(move |_, _, cx| Self::edit_rule(ix, |r| r.except = !r.except, cx)))
                             .child(div().flex_1().min_w_0().child(Input::new(channels))),
                     )
                     .when(!valid, |d| d.child(div().text_size(px(11.5)).text_color(c(p.danger)).child("Invalid regex"))),
             );
         }
-        let add = |kind_user: bool| {
+        let add = |kind: Kind| {
             move |this: &mut Self, _: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
-                config::config().write().settings.highlights.push(HighlightRule { user: kind_user, ..Default::default() });
+                config::config().write().settings.highlights.push(HighlightRule::new(kind));
                 config::save();
                 this.hl_inputs.clear();
                 cx.notify();
@@ -1008,17 +1061,112 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap_3()
-            .child(page_title("Highlights", "The first match wins."))
+            .child(page_title("Highlights", "The first match gives the colour."))
             .when(rules.is_empty(), |d| d.child(note("No highlights yet.")))
             .child(list)
             .child(
                 div()
                     .flex()
                     .gap_2()
-                    .child(button("hl-add-text", "Add phrase", true).on_click(cx.listener(add(false))))
-                    .child(button("hl-add-user", "Add chatter", false).on_click(cx.listener(add(true)))),
+                    .flex_wrap()
+                    .children(Kind::ALL.iter().enumerate().map(|(i, &kind)| {
+                        button(("hl-add", i), kind.label(), false).child(icon("plus", 13., p.muted)).on_click(cx.listener(add(kind)))
+                    })),
             )
             .child(note("Phrases match whole words."))
+    }
+
+    fn edit_command(ix: usize, f: impl FnOnce(&mut crate::commands::Command)) {
+        if let Some(c) = config::config().write().settings.commands.get_mut(ix) {
+            f(c);
+        }
+        config::save();
+    }
+
+    fn page_commands(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = pal();
+        let commands = config::config().read().settings.commands.clone();
+        if self.cmd_inputs.len() != commands.len() {
+            self.cmd_subs.clear();
+            self.cmd_inputs = commands
+                .iter()
+                .enumerate()
+                .map(|(ix, command)| {
+                    let trigger = cx.new(|cx| InputState::new(window, cx).placeholder("/hug").default_value(command.trigger.clone()));
+                    let text = cx.new(|cx| InputState::new(window, cx).placeholder("hugs {1}").default_value(command.text.clone()));
+                    self.cmd_subs.push(cx.subscribe(&trigger, move |_, input, ev: &InputEvent, cx| {
+                        if matches!(ev, InputEvent::Change) {
+                            let v = input.read(cx).value().trim().to_string();
+                            Self::edit_command(ix, |c| c.trigger = v);
+                            cx.notify();
+                        }
+                    }));
+                    self.cmd_subs.push(cx.subscribe(&text, move |_, input, ev: &InputEvent, cx| {
+                        if matches!(ev, InputEvent::Change) {
+                            let v = input.read(cx).value().to_string();
+                            Self::edit_command(ix, |c| c.text = v);
+                        }
+                    }));
+                    (trigger, text)
+                })
+                .collect();
+        }
+        let tip = |text: &'static str| move |_: &mut Window, cx: &mut App| crate::ui::widgets::TooltipView::build(crate::ui::widgets::TooltipContent::Text(text.into()), cx);
+        let rows = commands.iter().enumerate().zip(&self.cmd_inputs).map(|((ix, command), (trigger, text))| {
+            let menu = command.menu;
+            card()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().w(px(130.)).flex_none().child(Input::new(trigger)))
+                        .child(div().flex_1().min_w_0().child(Input::new(text)))
+                        .child(pill(("cmd-menu", ix), "", menu).child(icon("mouse-pointer-click", 14., if menu { p.accent } else { p.muted })).tooltip(tip("Show when right-clicking a message")).on_click(cx.listener(move |_, _, _, cx| {
+                            Self::edit_command(ix, |c| c.menu = !c.menu);
+                            cx.notify();
+                        })))
+                        .child(crate::ui::widgets::icon_button(("cmd-del", ix), "x", 14.).tooltip(tip("Delete")).on_click(cx.listener(move |this, _, _, cx| {
+                            {
+                                let list = &mut config::config().write().settings.commands;
+                                if ix < list.len() {
+                                    list.remove(ix);
+                                }
+                            }
+                            config::save();
+                            this.cmd_inputs.clear();
+                            cx.notify();
+                        }))),
+                )
+                .when(crate::commands::is_duplicate(&commands, ix), |d| d.child(div().text_size(px(11.5)).text_color(c(p.danger)).child("Another command has this name")))
+        });
+        let rows: Vec<_> = rows.collect();
+        let code = |s: &'static str, what: &'static str| div().flex().gap_3().text_size(px(12.)).child(div().w(px(96.)).flex_none().text_color(c(p.text)).child(s)).child(div().text_color(c(p.muted)).child(what));
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(page_title("Commands", ""))
+            .children(rows)
+            .child(div().flex().child(button("cmd-add", "Add command", true).on_click(cx.listener(|this, _, _, cx| {
+                config::config().write().settings.commands.push(Default::default());
+                config::save();
+                this.cmd_inputs.clear();
+                cx.notify();
+            }))))
+            .child(
+                card()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(code("{1}", "First word you type after it"))
+                    .child(code("{1+}", "That word and all after it"))
+                    .child(code("{1;hi}", "“hi” if you type none"))
+                    .children(crate::commands::NAMES.chunks(4).map(|names| div().text_size(px(12.)).text_color(c(p.text)).child(names.iter().map(|n| format!("{{{n}}}")).collect::<Vec<_>>().join("   ")))),
+            )
     }
 
     fn page_ignored(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1483,6 +1631,7 @@ impl Render for SettingsPanel {
             Page::Mentions => self.page_mentions(cx).into_any_element(),
             Page::Highlights => self.page_highlights(window, cx).into_any_element(),
             Page::Ignored => self.page_ignored(cx).into_any_element(),
+            Page::Commands => self.page_commands(window, cx).into_any_element(),
             Page::Badges => self.page_badges(cx).into_any_element(),
             Page::SevenTv => self.page_seventv(cx).into_any_element(),
             Page::News => self.page_news(cx).into_any_element(),
