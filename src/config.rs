@@ -168,6 +168,8 @@ pub struct Settings {
     pub streamer_mode: bool,
     /// Read Twitch chat without joining as yourself, so you aren't in the viewer list.
     pub anonymous_mode: bool,
+    /// Get the same message past Twitch twice in a row.
+    pub allow_repeats: bool,
     /// New messages push the chat up smoothly.
     pub smooth_chat: bool,
     /// Language messages are translated into.
@@ -320,6 +322,7 @@ impl Default for Settings {
             zoom: 1.0,
             streamer_mode: false,
             anonymous_mode: false,
+            allow_repeats: false,
             smooth_chat: true,
             translate_to: "en".into(),
             chat_banners: true,

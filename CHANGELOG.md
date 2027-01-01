@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Any colour for a highlight, from a colour picker.
 - An option to stop dimming older messages, in Settings > Chat.
 - Select all and Select defaults in Settings > Badges.
+- An option to send the same message twice in a row on Twitch, in Settings > Chat.
 
 ### Changed
 
