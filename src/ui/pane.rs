@@ -5,7 +5,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, Context, Entity, EventEmitter, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, anchored, deferred, div, list, prelude::*, px, ListAlignment, ListState,
+    Window, anchored, div, list, prelude::*, px, ListAlignment, ListState,
 };
 use std::rc::Rc;
 
@@ -18,6 +18,7 @@ use crate::ui::emote_edit::EmoteEdit;
 use crate::ui::chatters::ChattersPanel;
 use crate::ui::mentions::MentionsPage;
 use crate::ui::mod_panel::{ModPanel, ModPanelEvent};
+use crate::ui::uploads::{self, Uploaded, Uploads};
 use crate::ui::room::Room;
 use crate::ui::select::{self, SelectList};
 use crate::ui::theme::*;
@@ -103,6 +104,8 @@ pub struct Pane {
     /// Shows Mentions instead of a chat.
     pub mentions: Option<(Entity<MentionsPage>, Subscription)>,
     composer: Entity<InputState>,
+    /// Pictures and videos pasted in the message box, on their way to becoming links.
+    uploads: Entity<Uploads>,
     /// Suggestions for the word being typed (`:emo` for emotes, `@na` for chatters).
     suggest: Option<Suggest>,
     /// Messages sent from this box, for the up and down arrows.
@@ -137,11 +140,8 @@ pub struct Pane {
     glide: Rc<std::cell::Cell<Glide>>,
     /// The menu or picker on screen in a pop-up.
     shown_popup: Option<PanePopup>,
-    /// Middle-button autoscroll in progress.
-    autoscroll: Option<AutoScroll>,
     /// New messages wait below while text is being selected.
     held: bool,
-    autoscroll_task: Option<gpui_kit::Task<()>>,
     /// Redraws in a second, while a poll counts down.
     banner_tick: Option<gpui_kit::Task<()>>,
     /// Picked in the header's menu: open the list of chatters here on the next draw.
@@ -157,14 +157,6 @@ pub struct Pane {
     /// Ctrl+F search in this chat.
     search: Option<ChatSearch>,
     _subs: Vec<Subscription>,
-}
-
-struct AutoScroll {
-    anchor: gpui_kit::Point<gpui_kit::Pixels>,
-    current_y: gpui_kit::Pixels,
-    started: std::time::Instant,
-    /// Started by a quick click: keeps scrolling until the next click.
-    sticky: bool,
 }
 
 struct EmotePicker {
@@ -241,6 +233,26 @@ impl Pane {
             }
             _ => {}
         });
+        let uploads = cx.new(|_| Uploads::default());
+        if let Ok(files) = std::env::var("PEEPOCHAT_DEV_PASTE") {
+            let paths = gpui_kit::ExternalPaths(files.split(';').map(Into::into).collect());
+            uploads::take(&uploads, &gpui_kit::ClipboardItem { entries: vec![gpui_kit::ClipboardEntry::ExternalPaths(paths)] }, cx);
+        }
+        let uploads_sub = cx.subscribe_in(&uploads, window, |this: &mut Self, _, Uploaded(link), window, cx| {
+            this.composer.update(cx, |input, cx| {
+                let (text, caret) = crate::upload::with_link(&input.value(), input.cursor(), link);
+                if caret == text.len() {
+                    input.set_value(text, window, cx);
+                } else {
+                    // The cursor lands at the end of a new value, which gives its position before the link.
+                    input.set_value(text[..caret].to_string(), window, cx);
+                    let caret = input.cursor_position();
+                    input.set_value(text, window, cx);
+                    input.set_cursor_position(caret, window, cx);
+                }
+            });
+            cx.notify();
+        });
         // Key bindings (Tab moves focus, Enter sends) run before key-down listeners, so the suggestion keys are caught here first, while this pane's message box has focus.
         let weak = cx.entity().downgrade();
         let keys_sub = cx.intercept_keystrokes(move |ev, window, cx| {
@@ -293,6 +305,7 @@ impl Pane {
         let mut this = Self {
             room: None,
             composer,
+            uploads,
             suggest: None,
             history: History::default(),
             compact: false,
@@ -314,9 +327,7 @@ impl Pane {
             emote_edit: None,
             glide: Default::default(),
             shown_popup: None,
-            autoscroll: None,
             held: false,
-            autoscroll_task: None,
             banner_tick: None,
             want_chatters: None,
             pick_search,
@@ -324,7 +335,7 @@ impl Pane {
             gutter_right: 0.,
             gutter_top: 0.,
             search: None,
-            _subs: vec![sub, pick_sub, keys_sub],
+            _subs: vec![sub, pick_sub, keys_sub, uploads_sub],
         };
         this.set_room(room, cx);
         this
@@ -359,35 +370,6 @@ impl Pane {
         cx.notify();
     }
 
-    fn start_autoscroll(&mut self, at: gpui_kit::Point<gpui_kit::Pixels>, cx: &mut Context<Self>) {
-        self.autoscroll = Some(AutoScroll { anchor: at, current_y: at.y, started: std::time::Instant::now(), sticky: false });
-        self.autoscroll_task = Some(cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
-            let alive = this.update(cx, |this, cx| {
-                let Some(a) = &this.autoscroll else { return false };
-                let dy = f32::from(a.current_y - a.anchor.y);
-                // A small dead zone, then speed grows faster than the distance.
-                let speed = (dy.abs() - 8.).max(0.).powf(1.35) * 0.12 * dy.signum();
-                if speed != 0. {
-                    if let Some(room) = &this.room {
-                        let list = &room.read(cx).list;
-                        if speed < 0. && list.is_following_tail() {
-                            leave_bottom(list, -speed);
-                        } else {
-                            list.scroll_by(px(speed));
-                        }
-                    }
-                    cx.notify();
-                }
-                true
-            });
-            if !matches!(alive, Ok(true)) {
-                break;
-            }
-        }));
-        cx.notify();
-    }
-
     /// The selection changed: keep the chat still while the mouse is down, so the text doesn't move away.
     fn selecting(&mut self, cx: &mut Context<Self>) {
         if select::dragging()
@@ -412,22 +394,6 @@ impl Pane {
             list.set_follow_mode(gpui_kit::FollowMode::Tail);
             cx.notify();
         }
-    }
-
-    /// Middle button released: a quick click keeps scrolling, a hold stops.
-    fn release_autoscroll(&mut self, cx: &mut Context<Self>) {
-        let Some(a) = &mut self.autoscroll else { return };
-        if !a.sticky && a.started.elapsed() < std::time::Duration::from_millis(250) && (a.current_y - a.anchor.y).abs() < px(6.) {
-            a.sticky = true;
-        } else {
-            self.stop_autoscroll(cx);
-        }
-    }
-
-    fn stop_autoscroll(&mut self, cx: &mut Context<Self>) {
-        self.autoscroll = None;
-        self.autoscroll_task = None;
-        cx.notify();
     }
 
     /// Put the cursor in the message box (Enter anywhere in the window).
@@ -1826,20 +1792,15 @@ impl Pane {
         Some(
             div()
                 .id("thread")
-                .absolute()
-                .left(px(6.))
-                .right(px(6.))
-                .bottom(px(6.))
-                .max_h(gpui_kit::relative(0.7))
+                .flex_none()
+                .w_full()
+                .max_h(gpui_kit::relative(0.5))
                 .flex()
                 .flex_col()
                 .overflow_hidden()
-                .occlude()
                 .bg(c(p.bg))
-                .border_1()
+                .border_t_1()
                 .border_color(c(p.border))
-                .rounded(px(lay().radius))
-                .shadow_lg()
                 .child(bar)
                 .child(
                     div()
@@ -2010,8 +1971,6 @@ impl Pane {
             chat_list.into_any_element()
         };
 
-        // Hold the middle button to scroll at a speed set by how far the
-        // mouse moves from where it was pressed; a quick click keeps it going.
         let mut container = div()
             .id("chat-area")
             .relative()
@@ -2019,30 +1978,10 @@ impl Pane {
             .min_h_0()
             .overflow_hidden()
             .bg(c(p.bg))
-            .on_mouse_down(gpui_kit::MouseButton::Middle, cx.listener(|this, ev: &gpui_kit::MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                if this.autoscroll.as_ref().is_some_and(|a| a.sticky) {
-                    this.stop_autoscroll(cx);
-                } else {
-                    this.start_autoscroll(ev.position, cx);
-                }
-            }))
             .on_mouse_up(gpui_kit::MouseButton::Left, cx.listener(|this, _, _, cx| this.release_chat(cx)))
             .on_mouse_up_out(gpui_kit::MouseButton::Left, cx.listener(|this, _, _, cx| this.release_chat(cx)))
             // Scrolling away while selecting stays there.
             .on_scroll(cx.listener(|this, _, _, _| this.held = false))
-            .on_mouse_down(gpui_kit::MouseButton::Left, cx.listener(|this, _, _, cx| {
-                if this.autoscroll.is_some() {
-                    this.stop_autoscroll(cx);
-                }
-            }))
-            .on_mouse_move(cx.listener(|this, ev: &gpui_kit::MouseMoveEvent, _, _| {
-                if let Some(a) = &mut this.autoscroll {
-                    a.current_y = ev.position.y;
-                }
-            }))
-            .on_mouse_up(gpui_kit::MouseButton::Middle, cx.listener(|this, _, _, cx| this.release_autoscroll(cx)))
-            .on_mouse_up_out(gpui_kit::MouseButton::Middle, cx.listener(|this, _, _, cx| this.release_autoscroll(cx)))
             .child(chat_list);
 
         if empty {
@@ -2090,11 +2029,6 @@ impl Pane {
         }
 
         container = container.child(crate::ui::scrollbar::marked_scrollbar(format!("chat-{}", cx.entity_id()), &state, marks));
-        if let Some(a) = &self.autoscroll {
-            container = container.child(deferred(anchored().position(a.anchor - gpui_kit::point(px(11.), px(11.))).child(
-                div().size(px(22.)).rounded_full().bg(c(p.elevated)).border_1().border_color(c(p.border)).flex().items_center().justify_center().child(icon("chevrons-up-down", 13., p.text_dim)),
-            )));
-        }
         container.into_any_element()
     }
 
@@ -2173,7 +2107,9 @@ impl Pane {
         });
 
         let mut col = div().flex().flex_none().flex_col().gap_1p5().px_2().pl(px(8. + self.gutter)).pr(px(8. + self.gutter_right)).py_2().bg(c(p.bg)).border_t_1().border_color(c(p.border_soft));
-        if let Some(r) = reply {
+        // An open thread already shows what's being answered.
+        let in_thread = |r: &crate::model::ChatMessage| self.search.as_ref().is_some_and(|s| s.thread.is_some() && s.results.iter().any(|m| m.id == r.id));
+        if let Some(r) = reply.filter(|r| !in_thread(r) || send.is_some_and(|pl| !crate::ui::room::can_reply(r, pl))) {
             let who = r.author.as_ref().map(|a| a.display_name.to_string()).unwrap_or_default();
             let as_mention = send.is_some_and(|pl| !crate::ui::room::can_reply(&r, pl));
             col = col.child(
@@ -2264,6 +2200,9 @@ impl Pane {
                 )
                 .into_any_element();
         }
+        if !self.uploads.read(cx).is_empty() {
+            col = col.child(self.uploads.clone());
+        }
         col.child(
             div()
                 .flex()
@@ -2298,7 +2237,10 @@ impl Pane {
                         .relative()
                         .children(self.render_suggest(cx))
                         // Room on the right for the emote button laid over the box.
-                        .child(Input::new(&self.composer).suffix(div().w(px(18.))))
+                        .child(Input::new(&self.composer).suffix(div().w(px(18.))).on_paste({
+                            let uploads = self.uploads.clone();
+                            move |item, _, cx| uploads::take(&uploads, item, cx)
+                        }))
                         .child(
                             div()
                                 .id("emote-picker-btn")
@@ -2434,7 +2376,7 @@ impl Render for Pane {
                 let header = self.render_header(&room, cx);
                 let thread = self.render_thread(&room, cx);
                 let chat = match self.render_search(&room, cx) {
-                    _ if thread.is_some() => vec![div().relative().flex().flex_col().flex_1().min_h_0().child(self.render_chat(&room, cx)).children(thread).into_any_element()],
+                    _ if thread.is_some() => vec![div().flex().flex_col().flex_1().min_h_0().child(self.render_chat(&room, cx)).children(thread).into_any_element()],
                     // Searching: the bar, then the matches in place of the chat.
                     Some((bar, Some(results))) => vec![bar, results],
                     Some((bar, None)) => vec![bar, self.render_chat(&room, cx)],

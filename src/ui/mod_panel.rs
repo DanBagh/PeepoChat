@@ -153,26 +153,16 @@ impl ModPanel {
             return;
         }
         self.busy.push(req.id.clone());
-        let (key, room) = (self.channel.clone(), self.room.clone());
+        let key = self.channel.clone();
+        let Ok(answer) = self.room.update(cx, |r, cx| r.answer_unban(&key, &req, approve, cx)) else { return };
         cx.spawn(async move |this, cx| {
-            let (k, id) = (key.clone(), req.id.clone());
-            let res = crate::rt::run(async move { moderation::answer_unban(&k, &id, approve).await }).await;
+            let done = answer.await.is_ok();
             let _ = this.update(cx, |this, cx| {
                 this.busy.retain(|b| *b != req.id);
-                if let (Ok(()), Some(Requests::Loaded(list))) = (&res, this.requests.get_mut(&key)) {
+                if let (true, Some(Requests::Loaded(list))) = (done, this.requests.get_mut(&key)) {
                     list.retain(|r| r.id != req.id);
                 }
                 cx.notify();
-            });
-            let _ = room.update(cx, |r, cx| {
-                r.note(
-                    match res {
-                        Ok(()) if approve => format!("Unbanned {}", req.name),
-                        Ok(()) => format!("Denied {}'s unban request", req.name),
-                        Err(err) => format!("Couldn't answer {}'s unban request: {err:#}", req.name),
-                    },
-                    cx,
-                )
             });
         })
         .detach();
@@ -357,6 +347,14 @@ impl ModPanel {
                         .when(busy, |d| d.opacity(0.5))
                         .child(
                             div()
+                                .id(("unban-who", i))
+                                .cursor_pointer()
+                                .hover(|s| s.opacity(0.8))
+                                .tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Their messages in this chat".into()), cx))
+                                .on_click({
+                                    let (room, channel, list) = (self.room.clone(), self.channel.clone(), list.clone());
+                                    move |ev: &gpui_kit::ClickEvent, window, cx| crate::ui::usercard::open_unban_requests(room.clone(), channel.clone(), list.clone(), i, window, ev.position(), cx)
+                                })
                                 .flex_1()
                                 .min_w_0()
                                 .flex()

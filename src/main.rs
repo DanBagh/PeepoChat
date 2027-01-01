@@ -30,6 +30,7 @@ mod tokenize;
 mod translate;
 mod ui;
 mod update;
+mod upload;
 
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;

@@ -5403,6 +5403,7 @@ dependencies = [
  "flate2",
  "futures",
  "gpui-kit",
+ "image",
  "keyring",
  "linkify",
  "log",

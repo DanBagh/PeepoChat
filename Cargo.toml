@@ -9,9 +9,10 @@ license = "PolyForm-Noncommercial-1.0.0"
 gpui-kit = "1"
 anyhow = "1"
 futures = "0.3"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util", "fs"] }
 tokio-tungstenite = { version = "0.27", features = ["rustls-tls-webpki-roots"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "brotli", "http2"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip", "brotli", "http2", "multipart", "stream"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 url = "2"

@@ -984,6 +984,21 @@ impl Room {
         })
     }
 
+    /// Let someone back in or not, and say so in the chat.
+    pub fn answer_unban(&mut self, channel: &ChannelKey, req: &platforms::moderation::UnbanRequest, approve: bool, cx: &mut Context<Self>) -> Task<Result<String, String>> {
+        let (key, id, name) = (channel.clone(), req.id.clone(), req.name.clone());
+        cx.spawn(async move |this, cx| {
+            let out = match crate::rt::run(async move { platforms::moderation::answer_unban(&key, &id, approve).await }).await {
+                Ok(()) if approve => Ok(format!("Unbanned {name}")),
+                Ok(()) => Ok(format!("Denied {name}'s unban request")),
+                Err(err) => Err(format!("Couldn't answer {name}'s unban request: {err:#}")),
+            };
+            let (Ok(text) | Err(text)) = out.clone();
+            let _ = this.update(cx, |room, cx| room.note(text, cx));
+            out
+        })
+    }
+
     /// The channels here that the account you chat as moderates.
     pub fn moderated(&self) -> Vec<Arc<ChannelState>> {
         self.channels.iter().filter(|c| c.i_moderate()).cloned().collect()
