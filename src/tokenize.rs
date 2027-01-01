@@ -103,6 +103,30 @@ pub fn tokenize(
     Tokenized { segments, mentions_me }
 }
 
+/// Text known only as words, with its links and @mentions picked out.
+pub fn plain(text: &str) -> Vec<Segment> {
+    let mut out: Vec<Segment> = Vec::new();
+    let mut buf: Vec<&str> = Vec::new();
+    for word in text.split_whitespace() {
+        let special = match as_link(word) {
+            Some(url) => Segment::Link(url.into()),
+            None if word.len() > 1 && word.starts_with('@') => Segment::Mention(word.to_string().into()),
+            None => {
+                buf.push(word);
+                continue;
+            }
+        };
+        if !buf.is_empty() {
+            out.push(Segment::Text(std::mem::take(&mut buf).join(" ").into()));
+        }
+        out.push(special);
+    }
+    if !buf.is_empty() {
+        out.push(Segment::Text(buf.join(" ").into()));
+    }
+    out
+}
+
 /// Turn words that `find` now knows into emotes, for messages read before the emotes had loaded. `None` when nothing changes.
 pub fn fill_emotes(segments: &[Segment], find: impl Fn(&str) -> Option<Arc<Emote>>) -> Option<Vec<Segment>> {
     let mut out = Vec::with_capacity(segments.len());

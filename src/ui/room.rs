@@ -48,6 +48,8 @@ pub struct Room {
     /// Text to add to the message box of the pane showing this room (e.g. a
     /// mention from a user card window).
     pub pending_insert: Option<String>,
+    /// Put the cursor in the message box.
+    pub pending_focus: bool,
     /// A command of yours was picked for a message: the pane showing this room runs or sends this.
     pub pending_command: Option<String>,
     /// A reply line was clicked: the pane showing this room opens its thread.
@@ -130,6 +132,7 @@ impl Room {
             older: OlderHistory::default(),
             reply_to: None,
             pending_insert: None,
+            pending_focus: false,
             pending_command: None,
             pending_thread: None,
             pending_emote: None,
@@ -396,6 +399,7 @@ impl Room {
             self.send_platform = Some(on);
         }
         self.reply_to = Some(msg);
+        self.pending_focus = true;
         cx.notify();
     }
 
@@ -717,15 +721,7 @@ impl Room {
             .filter_map(|m| m.author.as_ref())
             .find(|a| a.platform == platform && (a.login.eq_ignore_ascii_case(&login) || a.display_name.to_lowercase() == login))
             .cloned();
-        known.unwrap_or_else(|| crate::model::Author {
-            platform,
-            id: String::new(),
-            login: login.clone(),
-            display_name: name.trim_start_matches('@').trim_end_matches([',', '.', ':', '!', '?']).to_string().into(),
-            color: None,
-            badges: Vec::new(),
-            paint: None,
-        })
+        known.unwrap_or_else(|| crate::model::Author::named(platform, name))
     }
 
     /// The thread a message belongs to: its first message's id, and every loaded message in it, oldest first.

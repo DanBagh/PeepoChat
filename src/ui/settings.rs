@@ -716,6 +716,7 @@ impl SettingsPanel {
             .child(Self::toggle("Seconds in times", "", s.clock_seconds, |s, v| s.clock_seconds = v, cx))
             .child(Self::toggle("Platform icons", "In merged chats", s.show_platform_icons, |s, v| s.show_platform_icons = v, cx))
             .child(Self::toggle("Smooth chat", "New messages glide in", s.smooth_chat, |s, v| s.smooth_chat = v, cx))
+            .child(Self::toggle("Polls, predictions and pins", "", s.chat_banners, |s, v| s.chat_banners = v, cx))
             .child(Self::toggle("Animated emotes", "", s.animate_emotes, |s, v| s.animate_emotes = v, cx))
             .child(Self::toggle("Link previews", "Contacts the linked site", s.link_previews, |s, v| s.link_previews = v, cx))
             .child(Self::toggle("Inline audio player", "For .mp3, .ogg and .wav links", s.inline_audio, |s, v| s.inline_audio = v, cx))

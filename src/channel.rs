@@ -36,6 +36,8 @@ pub struct ChannelState {
     pub my_role: RwLock<Option<crate::platforms::users::Role>>,
     /// Slow mode, followers only and so on.
     pub modes: RwLock<crate::platforms::moderation::ChatModes>,
+    /// The poll, prediction and pinned message up right now.
+    pub banners: RwLock<crate::banners::Banners>,
 }
 
 impl std::fmt::Debug for ChannelState {
@@ -53,6 +55,7 @@ impl ChannelState {
             badges: RwLock::new(HashMap::new()),
             my_role: RwLock::new(None),
             modes: RwLock::new(Default::default()),
+            banners: RwLock::new(Default::default()),
         })
     }
 

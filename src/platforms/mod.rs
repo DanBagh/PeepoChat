@@ -31,7 +31,10 @@ impl Drop for Connection {
 /// Connect to a channel's chat. Messages and status updates go to `tx`.
 pub fn connect(channel: Arc<ChannelState>, tx: UnboundedSender<ChatEvent>) -> Connection {
     match channel.key.platform {
-        Platform::Twitch => twitch::connect(channel, tx),
+        Platform::Twitch => {
+            crate::banners::watch(&channel);
+            twitch::connect(channel, tx)
+        }
         Platform::Kick => kick::connect(channel, tx),
         Platform::YouTube => youtube::connect(channel, tx),
         Platform::TikTok => tiktok::connect(channel, tx),

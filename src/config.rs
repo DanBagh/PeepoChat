@@ -43,7 +43,7 @@ pub fn set_user_note(platform: Platform, user_id: &str, note: &str) {
     save();
 }
 
-/// A saved arrangement of chats side by side.
+/// A saved arrangement of splits.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SavedLayout {
     pub name: String,
@@ -51,6 +51,12 @@ pub struct SavedLayout {
     pub rooms: Vec<String>,
     /// Relative widths, same order as `rooms`.
     pub weights: Vec<f32>,
+    /// Relative heights, for chats stacked in a column.
+    #[serde(default)]
+    pub heights: Vec<f32>,
+    /// Which ones sit below the one before them.
+    #[serde(default)]
+    pub below: Vec<bool>,
 }
 
 /// A room is one chat view; it can merge channels from several platforms.
@@ -66,6 +72,13 @@ pub struct SavedRoom {
     /// Notify when one of its channels goes live.
     #[serde(default = "yes")]
     pub live_alert: bool,
+}
+
+impl Folder {
+    /// The name it was given, or nothing. "Folder" is what older versions called every new one.
+    pub fn title(&self) -> &str {
+        if self.name == "Folder" { "" } else { &self.name }
+    }
 }
 
 /// A Discord-style folder of chats in the sidebar.
@@ -118,8 +131,12 @@ pub struct Settings {
     pub sort: RoomSort,
     /// Rooms shown side by side, as indices into `rooms`.
     pub panes: Vec<usize>,
-    /// Relative widths of the panes.
+    /// Relative widths of their columns.
     pub pane_weights: Vec<f32>,
+    /// Relative heights in their columns.
+    pub pane_heights: Vec<f32>,
+    /// Which ones sit below the one before them.
+    pub pane_below: Vec<bool>,
     /// Words that count as mentioning you in every chat, on any platform (credited to the active account there). Per-account words are on each account.
     pub mention_words: Vec<String>,
     /// Messages to colour (and optionally count as mentions).
@@ -132,6 +149,8 @@ pub struct Settings {
     pub anonymous_mode: bool,
     /// New messages push the chat up smoothly.
     pub smooth_chat: bool,
+    /// Show polls, predictions and pinned messages above the chat.
+    pub chat_banners: bool,
     /// A 7TV token is kept, for editing emote sets.
     pub seventv_connected: bool,
     /// The token itself, only where there is no credential store.
@@ -252,6 +271,8 @@ impl Default for Settings {
             sort: RoomSort::Custom,
             panes: Vec::new(),
             pane_weights: Vec::new(),
+            pane_heights: Vec::new(),
+            pane_below: Vec::new(),
             mention_words: Vec::new(),
             highlights: Vec::new(),
             commands: Vec::new(),
@@ -259,6 +280,7 @@ impl Default for Settings {
             streamer_mode: false,
             anonymous_mode: false,
             smooth_chat: true,
+            chat_banners: true,
             seventv_connected: false,
             seventv_token: String::new(),
             streamer_mode_obs: true,

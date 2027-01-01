@@ -201,6 +201,20 @@ pub enum EmoteProvider {
     Other(&'static str),
 }
 
+impl Serialize for EmoteProvider {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.label())
+    }
+}
+
+impl<'de> Deserialize<'de> for EmoteProvider {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use EmoteProvider::*;
+        let label = String::deserialize(d)?;
+        Ok([Twitch, Kick, SevenTv, Bttv, Ffz, YouTube, TikTok].into_iter().find(|p| p.label() == label).unwrap_or(Other("Other")))
+    }
+}
+
 impl EmoteProvider {
     pub fn label(self) -> &'static str {
         match self {
@@ -217,7 +231,7 @@ impl EmoteProvider {
 }
 
 /// Where an emote came from, shown in tooltips ("7TV Channel Emote").
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EmoteScope {
     Global,
     Channel,
@@ -225,7 +239,7 @@ pub enum EmoteScope {
     Native,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Emote {
     pub id: String,
     pub name: SharedString,
@@ -245,7 +259,7 @@ pub struct Emote {
     pub owner: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Badge {
     pub id: String,
     pub title: SharedString,
@@ -254,7 +268,7 @@ pub struct Badge {
     pub provider: EmoteProvider,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum PaintKind {
     Linear { angle: f32, repeat: bool },
     Radial { repeat: bool },
@@ -263,7 +277,7 @@ pub enum PaintKind {
 }
 
 /// A 7TV "paint": a gradient (or image) applied to a chatter's name.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Paint {
     pub id: String,
     pub name: SharedString,
@@ -275,12 +289,20 @@ pub struct Paint {
     pub shadows: Vec<PaintShadow>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PaintShadow {
     pub x: f32,
     pub y: f32,
     pub radius: f32,
     pub color: Rgba,
+}
+
+impl Author {
+    /// Someone known only by name.
+    pub fn named(platform: Platform, name: &str) -> Self {
+        let name = name.trim_start_matches('@').trim_end_matches([',', '.', ':', '!', '?']);
+        Self { platform, id: String::new(), login: name.to_lowercase(), display_name: name.to_string().into(), color: None, badges: Vec::new(), paint: None }
+    }
 }
 
 impl Paint {
@@ -346,7 +368,7 @@ impl Paint {
 // Messages
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Author {
     pub platform: Platform,
     pub id: String,
@@ -357,7 +379,7 @@ pub struct Author {
     pub paint: Option<Arc<Paint>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Segment {
     Text(SharedString),
     /// An emote, optionally with zero-width emotes stacked on top of it.
@@ -372,7 +394,7 @@ pub enum Segment {
     Cheer { emote: Arc<Emote>, bits: u32, color: Rgba },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum MessageKind {
     Chat,
     /// `/me` action — rendered in the user's colour.
@@ -385,7 +407,7 @@ pub enum MessageKind {
     System,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReplyRef {
     pub author: SharedString,
     pub text: SharedString,
@@ -394,7 +416,7 @@ pub struct ReplyRef {
     pub thread_id: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct ChatMessage {
     /// Platform message id (used for deletions and replies).
     pub id: String,

@@ -676,7 +676,7 @@ impl UserCard {
         };
         let room = self.room.clone();
         let menu_room = self.room.clone();
-        let on_menu: Rc<dyn Fn(Arc<ChatMessage>, Point<Pixels>, &mut Window, &mut App)> = Rc::new(move |m, at, window, cx| crate::ui::msg_menu::open(m, at, menu_room.clone(), window, cx));
+        let on_menu: Rc<dyn Fn(Arc<ChatMessage>, Point<Pixels>, &mut Window, &mut App)> = Rc::new(move |m, at, window, cx| crate::ui::msg_menu::open(m, at, menu_room.clone(), None, window, cx));
         let chat_font: SharedString = th().fonts.chat.clone().into();
         let all = messages.clone();
         let select = SelectList::new(format!("card-{}", cx.entity_id()), messages.iter(), Rc::new(move |a, b, _| select::between(all.iter(), a, b)));

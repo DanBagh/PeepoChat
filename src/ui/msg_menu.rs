@@ -27,11 +27,11 @@ thread_local! {
     static OPEN_SUB: std::cell::RefCell<Option<(String, String)>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Open the menu for `msg` at `at` in `window`, in a pop-up that can reach past the window.
-pub fn open(msg: Arc<ChatMessage>, at: Point<Pixels>, room: WeakEntity<Room>, window: &mut Window, cx: &mut App) {
+/// Open the menu for `msg` at `at` in `window`, in a pop-up that can reach past the window. `after_reply` is as in `RowCtx::on_reply`.
+pub fn open(msg: Arc<ChatMessage>, at: Point<Pixels>, room: WeakEntity<Room>, after_reply: Option<Rc<dyn Fn(&mut App)>>, window: &mut Window, cx: &mut App) {
     let close: Rc<dyn Fn(&mut App)> = Rc::new(crate::ui::popup::close_all);
     let selected = crate::ui::select::text();
-    crate::ui::popup::open(window, at, cx, move |place, window, cx| render(msg.clone(), selected.clone(), place.anchor, window.viewport_size().width, room.clone(), close.clone(), cx));
+    crate::ui::popup::open(window, at, cx, move |place, window, cx| render(msg.clone(), selected.clone(), place.anchor, window.viewport_size().width, room.clone(), after_reply.clone(), close.clone(), cx));
 }
 
 fn open_sub(msg: &ChatMessage) -> Option<String> {
@@ -229,9 +229,11 @@ fn edit_rows(e: &Emote, ei: usize, msg: &ChatMessage, room: &WeakEntity<Room>, c
 }
 
 /// The menu for `msg`, anchored at `at` (window coordinates).
-pub fn render(msg: Arc<ChatMessage>, selected: Option<String>, at: Point<Pixels>, viewport_w: Pixels, room: WeakEntity<Room>, close: Rc<dyn Fn(&mut App)>, cx: &App) -> AnyElement {
+pub fn render(msg: Arc<ChatMessage>, selected: Option<String>, at: Point<Pixels>, viewport_w: Pixels, room: WeakEntity<Room>, after_reply: Option<Rc<dyn Fn(&mut App)>>, close: Rc<dyn Fn(&mut App)>, cx: &App) -> AnyElement {
     let p = pal();
     let l = lay();
+    // On a page without a message box, where a command has nowhere to run.
+    let elsewhere = after_reply.is_some();
     let sep = || div().my_1().h(px(1.)).bg(c(p.border_soft));
     let mut body = div().flex().flex_col().p(px(4.)).min_w(px(200.));
     let open = open_sub(&msg);
@@ -315,11 +317,15 @@ pub fn render(msg: Arc<ChatMessage>, selected: Option<String>, at: Point<Pixels>
     body = body.child(item("mm-copy-full", "clipboard-list", "Copy full message".into(), false, Box::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(full.clone())))));
 
     if let Some(author) = msg.author.clone() {
-        if !msg.id.is_empty() {
+        let open_chat = room.upgrade().is_some();
+        if !msg.id.is_empty() && open_chat {
             let (target, room) = (msg.clone(), room.clone());
             body = body.child(item("mm-reply", "reply", "Reply to message".into(), false, Box::new(move |_, cx| {
                 let target = target.clone();
                 let _ = room.update(cx, |r, cx| r.start_reply(target, cx));
+                if let Some(after) = &after_reply {
+                    after(cx);
+                }
             })));
         }
         body = body.child(sep());
@@ -332,7 +338,7 @@ pub fn render(msg: Arc<ChatMessage>, selected: Option<String>, at: Point<Pixels>
         let name = author.display_name.to_string();
         body = body.child(item("mm-copy-name", "at-sign", "Copy username".into(), false, Box::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(name.clone())))));
 
-        if !commands.is_empty() {
+        if !commands.is_empty() && open_chat && !elsewhere {
             let rows = commands.into_iter().enumerate().map(|(i, command)| {
                 let (room, msg, author, chosen) = (room.clone(), msg.clone(), author.clone(), chosen.clone());
                 row(&format!("mm-cmd-{i}"), "terminal", command.trigger.clone(), false, close.clone(), move |_, cx| {

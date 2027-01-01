@@ -800,7 +800,8 @@ fn make_author(id: String, name: String, roles: Roles) -> Author {
     Author {
         platform: Platform::YouTube,
         login: name.trim_start_matches('@').to_lowercase(),
-        display_name: SharedString::from(name),
+        // Names are handles now; the @ only matters when mentioning someone.
+        display_name: SharedString::from(name.trim_start_matches('@').to_string()),
         id,
         color: Some(color),
         badges,
@@ -1704,7 +1705,7 @@ mod tests {
         let a = m.author.as_ref().unwrap();
         assert_eq!(a.id, "UCoF2IC3p2jcPjSm7sgFU9KQ");
         assert_eq!(a.login, "neps-y");
-        assert_eq!(a.display_name.as_ref(), "@NEPS-Y");
+        assert_eq!(a.display_name.as_ref(), "NEPS-Y");
         assert_eq!(a.badges[0].url, "builtin:youtube/moderator");
         assert_eq!(a.badges[1].url, "https://yt3.ggpht.com/Na3g=s32-c-k");
         assert_eq!(a.badges[1].title.as_ref(), "Member (1 month)");
@@ -1722,7 +1723,7 @@ mod tests {
         let gift = message(&evs[3]);
         assert_eq!(gift.system_text.as_ref().map(|s| s.to_string()).as_deref(), Some("Sent 50 NICKMERCS gift memberships"));
         let ga = gift.author.as_ref().unwrap();
-        assert_eq!((ga.id.as_str(), ga.display_name.as_ref()), ("UCWShQ5l6ZbEWH6d6K7Pf9Ew", "@Penniez21"));
+        assert_eq!((ga.id.as_str(), ga.display_name.as_ref()), ("UCWShQ5l6ZbEWH6d6K7Pf9Ew", "Penniez21"));
         assert_eq!(ga.badges[0].title.as_ref(), "Member (6 months)");
 
         let jewel = message(&evs[4]);
