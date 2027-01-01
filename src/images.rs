@@ -6,7 +6,7 @@
 //! from a single global clock at paint time. Every copy of an animated emote is
 //! therefore perfectly in sync, like Chatterino.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -22,8 +22,10 @@ use parking_lot::Mutex;
 /// Hard cap for a single decoded image (all frames, BGRA). Huge animated
 /// emotes are rejected rather than eating hundreds of MB.
 const MAX_DECODED_BYTES: usize = 96 * 1024 * 1024;
-/// Rough budget for the whole cache before least-recently-used eviction.
-const CACHE_BUDGET_BYTES: usize = 768 * 1024 * 1024;
+/// How much decoded pictures may take before the ones not seen for longest go. They come back from disk when needed.
+const CACHE_BUDGET_BYTES: usize = 160 * 1024 * 1024;
+/// Pictures seen this recently stay, even over the budget: they're probably on screen.
+const IN_USE: Duration = Duration::from_secs(15);
 
 pub struct Loaded {
     pub image: Arc<RenderImage>,
@@ -67,14 +69,16 @@ impl Loaded {
 
 enum Entry {
     Loading,
-    Ready(Arc<Loaded>),
+    /// With when it was last drawn.
+    Ready(Arc<Loaded>, Duration),
     Failed,
 }
 
 #[derive(Default)]
 struct Store {
     entries: HashMap<String, Entry>,
-    lru: VecDeque<String>,
+    /// Shapes of pictures that were dropped, so chat doesn't move when they come back.
+    aspects: HashMap<String, f32>,
     total_bytes: usize,
 }
 
@@ -142,17 +146,10 @@ pub fn get(url: &str) -> Option<Arc<Loaded>> {
         return None;
     }
     let mut s = store().lock();
-    match s.entries.get(url) {
-        Some(Entry::Ready(l)) => {
-            let l = l.clone();
-            // Cheap LRU touch: only reorder occasionally-used entries.
-            if let Some(pos) = s.lru.iter().rposition(|u| u == url) {
-                if pos + 64 < s.lru.len() {
-                    let u = s.lru.remove(pos).unwrap();
-                    s.lru.push_back(u);
-                }
-            }
-            Some(l)
+    match s.entries.get_mut(url) {
+        Some(Entry::Ready(l, seen)) => {
+            *seen = elapsed();
+            Some(l.clone())
         }
         Some(Entry::Loading) | Some(Entry::Failed) => None,
         None => {
@@ -171,9 +168,9 @@ fn start_load(url: String) {
         match result {
             Ok(loaded) => {
                 s.total_bytes += loaded.bytes;
-                s.lru.push_back(url.clone());
-                s.entries.insert(url, Entry::Ready(Arc::new(loaded)));
-                evict(&mut s);
+                s.aspects.remove(&url);
+                s.entries.insert(url, Entry::Ready(Arc::new(loaded), elapsed()));
+                evict(&mut s, elapsed());
             }
             Err(err) => {
                 log::debug!("image {url} failed: {err:#}");
@@ -185,13 +182,36 @@ fn start_load(url: String) {
     });
 }
 
-fn evict(s: &mut Store) {
-    while s.total_bytes > CACHE_BUDGET_BYTES {
-        let Some(url) = s.lru.pop_front() else { break };
-        if let Some(Entry::Ready(l)) = s.entries.remove(&url) {
+/// The budget, or `PEEPOCHAT_DEV_IMAGE_MB` to try a smaller one.
+fn budget() -> usize {
+    static B: OnceLock<usize> = OnceLock::new();
+    *B.get_or_init(|| std::env::var("PEEPOCHAT_DEV_IMAGE_MB").ok().and_then(|v| v.parse::<usize>().ok()).map_or(CACHE_BUDGET_BYTES, |mb| mb << 20))
+}
+
+fn evict(s: &mut Store, now: Duration) {
+    if s.total_bytes <= budget() {
+        return;
+    }
+    let mut old: Vec<(Duration, String)> = s
+        .entries
+        .iter()
+        .filter_map(|(url, e)| match e {
+            Entry::Ready(_, seen) if now.saturating_sub(*seen) > IN_USE => Some((*seen, url.clone())),
+            _ => None,
+        })
+        .collect();
+    old.sort();
+    // A bit further than needed, so it isn't done again for every picture.
+    for (_, url) in old {
+        if s.total_bytes <= budget() / 10 * 9 {
+            break;
+        }
+        if let Some(Entry::Ready(l, _)) = s.entries.remove(&url) {
             s.total_bytes = s.total_bytes.saturating_sub(l.bytes);
+            s.aspects.insert(url, l.aspect());
         }
     }
+    log::debug!("images: {} kept, {} MB", s.entries.len(), s.total_bytes >> 20);
 }
 
 /// Whether to keep a picture for next time: emotes, badges, paints and avatars, not stream previews, which change, or pictures people link.
@@ -417,9 +437,36 @@ pub fn paint(url: &str, bounds: Bounds<Pixels>, radius: f32, window: &mut Window
 /// Logical (1x) width for an image displayed at `height`, using the decoded
 /// aspect when available and `fallback_aspect` otherwise.
 pub fn width_for(url: &str, height: f32, fallback_aspect: f32) -> f32 {
-    let aspect = match store().lock().entries.get(url) {
-        Some(Entry::Ready(l)) => l.aspect(),
-        _ => fallback_aspect,
+    let s = store().lock();
+    let aspect = match s.entries.get(url) {
+        Some(Entry::Ready(l, _)) => l.aspect(),
+        _ => s.aspects.get(url).copied().unwrap_or(fallback_aspect),
     };
     (height * aspect).max(1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drops_pictures_not_seen_for_longest() {
+        let mut s = Store::default();
+        let secs = Duration::from_secs;
+        for (url, seen) in [("old", 10), ("older", 5), ("newer", 50), ("shown", 99)] {
+            let image = Arc::new(RenderImage::new(Vec::new()));
+            let bytes = CACHE_BUDGET_BYTES / 3;
+            s.total_bytes += bytes;
+            s.entries.insert(url.into(), Entry::Ready(Arc::new(Loaded { image, frame_ends: Vec::new(), total_ms: 0, width: 20, height: 10, bytes }), secs(seen)));
+        }
+        evict(&mut s, secs(100));
+        let mut left: Vec<&str> = s.entries.keys().map(String::as_str).collect();
+        left.sort();
+        assert_eq!(left, ["newer", "shown"]);
+        assert_eq!(s.aspects["older"], 2.);
+        // What's on screen stays, whatever it takes.
+        s.total_bytes *= 10;
+        evict(&mut s, secs(51));
+        assert_eq!(s.entries.len(), 2);
+    }
 }
