@@ -16,11 +16,43 @@ use crate::platforms::moderation::Mode;
 use crate::ui::message::{RowCtx, render_dated};
 use crate::ui::emote_edit::EmoteEdit;
 use crate::ui::chatters::ChattersPanel;
-use crate::ui::mod_panel::ModPanel;
+use crate::ui::mentions::MentionsPage;
+use crate::ui::mod_panel::{ModPanel, ModPanelEvent};
 use crate::ui::room::Room;
 use crate::ui::select::{self, SelectList};
 use crate::ui::theme::*;
 use crate::ui::widgets::{self, RichTip, TipIcon, TipRow, TooltipContent, TooltipView, icon, icon_button, platform_glyph};
+
+/// Mentions being dragged from its button (or its split's header) onto a pane.
+#[derive(Clone)]
+pub struct DraggedMentions;
+
+impl Render for DraggedMentions {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        drag_chip(icon("at-sign", 18., pal().accent), "Mentions".into())
+    }
+}
+
+/// What follows the mouse while dragging.
+fn drag_chip(picture: impl IntoElement, name: SharedString) -> gpui_kit::Div {
+    let p = pal();
+    div()
+        // Drawn outside the window's tree, so it needs its own font.
+        .font_family(SharedString::from(th().fonts.ui.clone()))
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .py_1()
+        .rounded(px(lay().radius))
+        .bg(c(p.elevated_2))
+        .border_1()
+        .border_color(c(p.accent))
+        .shadow_lg()
+        .opacity(0.92)
+        .child(picture)
+        .child(div().text_size(px(13.)).text_color(c(p.text)).child(name))
+}
 
 /// A chat being dragged from the sidebar (or a split header) onto a pane.
 #[derive(Clone)]
@@ -32,23 +64,8 @@ pub struct DraggedRoom {
 
 impl Render for DraggedRoom {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let p = pal();
-        div()
-            // Drawn outside the window's tree, so it needs its own font.
-            .font_family(SharedString::from(th().fonts.ui.clone()))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .rounded(px(lay().radius))
-            .bg(c(p.elevated_2))
-            .border_1()
-            .border_color(c(p.accent))
-            .shadow_lg()
-            .opacity(0.92)
-            .when_some(self.avatar.clone(), |d, url| d.child(crate::images::remote_image(url, 22., 22., 11.)))
-            .child(div().text_size(px(13.)).text_color(c(p.text)).child(self.name.clone()))
+        let picture = div().children(self.avatar.clone().map(|url| crate::images::remote_image(url, 22., 22., 11.)));
+        drag_chip(picture, self.name.clone().into())
     }
 }
 
@@ -64,6 +81,10 @@ pub enum DropSide {
 pub enum PaneEvent {
     /// A chat was dropped on this pane.
     Drop { room: usize, side: DropSide },
+    /// Mentions was dropped on this pane.
+    DropMentions(DropSide),
+    /// Something needs permissions the sign-in on this platform doesn't have yet.
+    SignInAgain(Platform),
     Focus,
     /// The disabled message box was clicked: show the sign-in menu here.
     SignIn(gpui_kit::Point<gpui_kit::Pixels>),
@@ -77,6 +98,8 @@ impl EventEmitter<PaneEvent> for Pane {}
 
 pub struct Pane {
     pub room: Option<Entity<Room>>,
+    /// Shows Mentions instead of a chat.
+    pub mentions: Option<(Entity<MentionsPage>, Subscription)>,
     composer: Entity<InputState>,
     /// Suggestions for the word being typed (`:emo` for emotes, `@na` for chatters).
     suggest: Option<Suggest>,
@@ -103,6 +126,7 @@ pub struct Pane {
     header_menu: Option<(HeaderMenu, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// Open moderator panel, and where its button is.
     mod_panel: Option<(Entity<ModPanel>, gpui_kit::Point<gpui_kit::Pixels>)>,
+    mod_panel_sub: Option<Subscription>,
     /// Open list of who's in the chat, and where.
     chatters: Option<(Entity<ChattersPanel>, gpui_kit::Point<gpui_kit::Pixels>)>,
     /// Asking for an emote's name, and where.
@@ -281,6 +305,8 @@ impl Pane {
             picker: None,
             header_menu: None,
             mod_panel: None,
+            mod_panel_sub: None,
+            mentions: None,
             chatters: None,
             emote_edit: None,
             glide: Default::default(),
@@ -301,7 +327,13 @@ impl Pane {
         this
     }
 
+    pub fn set_mentions(&mut self, page: (Entity<MentionsPage>, Subscription), cx: &mut Context<Self>) {
+        self.set_room(None, cx);
+        self.mentions = Some(page);
+    }
+
     pub fn set_room(&mut self, room: Option<Entity<Room>>, cx: &mut Context<Self>) {
+        self.mentions = None;
         if self.room != room {
             self.leave_thread(cx);
         }
@@ -742,6 +774,14 @@ impl Pane {
     fn open_mod_panel(&mut self, phrase: &str, at: gpui_kit::Point<gpui_kit::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room) = self.room.clone() else { return };
         self.mod_panel = ModPanel::open(&room, phrase, window, cx).map(|m| (m, at));
+        self.mod_panel_sub = self.mod_panel.as_ref().map(|(m, _)| {
+            cx.subscribe(m, |this, _, ev: &ModPanelEvent, cx| {
+                let ModPanelEvent::SignInAgain(platform) = ev;
+                cx.emit(PaneEvent::SignInAgain(*platform));
+                this.mod_panel = None;
+                cx.notify();
+            })
+        });
         if self.mod_panel.is_none() {
             room.update(cx, |r, cx| r.note("You don't moderate this chat.", cx));
         }
@@ -1631,7 +1671,7 @@ impl Pane {
                 }
                 _ => {}
             });
-            self.search = Some(ChatSearch { input, results: Rc::new(Vec::new()), list: ListState::new(0, ListAlignment::Bottom, px(400.)), seen: usize::MAX, thread: None, _sub: sub });
+            self.search = Some(ChatSearch { input, results: Rc::new(Vec::new()), list: ListState::new(0, ListAlignment::Bottom, px(400.)), seen: usize::MAX, scroll: gpui_kit::ScrollHandle::new(), thread: None, _sub: sub });
         }
         if self.search.as_ref().is_some_and(|s| s.thread.is_some()) {
             self.drop_reply(cx);
@@ -1674,7 +1714,7 @@ impl Pane {
         }
     }
 
-    /// Show the conversation `msg` is part of in place of the chat, and answer it with what's typed.
+    /// Show the conversation `msg` is part of over the end of the chat, and answer it with what's typed.
     fn open_thread(&mut self, msg: std::sync::Arc<crate::model::ChatMessage>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room) = self.room.clone() else { return };
         let (root, all) = room.read(cx).thread(&msg);
@@ -1686,6 +1726,8 @@ impl Pane {
         room.update(cx, |r, cx| r.start_reply(target, cx));
         if let Some(s) = &mut self.search {
             s.thread = Some((root, format!("Conversation with @{with}").into()));
+            s.results = Rc::new(Vec::new());
+            s.scroll = gpui_kit::ScrollHandle::new();
             s.seen = usize::MAX;
         }
         self.focus_composer(window, cx);
@@ -1725,6 +1767,10 @@ impl Pane {
             None => room.search(&s.input.read(cx).value()),
         };
         let follow = s.list.logical_scroll_top().item_ix + 30 >= s.results.len();
+        // Keep up with new messages, unless you've scrolled up.
+        if s.thread.is_some() && results.len() != s.results.len() && (s.results.is_empty() || s.scroll.max_offset().y + s.scroll.offset().y < px(30.)) {
+            s.scroll.scroll_to_bottom();
+        }
         s.results = Rc::new(results);
         s.list.reset(s.results.len());
         if follow {
@@ -1732,15 +1778,14 @@ impl Pane {
         }
     }
 
-    fn render_search(&mut self, room_entity: &Entity<Room>, cx: &mut Context<Self>) -> Option<(AnyElement, Option<AnyElement>)> {
+    /// The open conversation, above the message box and only as tall as it needs.
+    fn render_thread(&mut self, room_entity: &Entity<Room>, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.refresh_search(cx);
         let s = self.search.as_ref()?;
+        let title = s.thread.as_ref()?.1.clone();
         let p = pal();
-        let thread = s.thread.as_ref().map(|t| t.1.clone());
-        let query_empty = thread.is_none() && s.input.read(cx).value().trim().is_empty();
         let n = s.results.len();
-        let bar = if let Some(title) = thread.clone() {
-            div()
+        let bar = div()
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1756,9 +1801,72 @@ impl Pane {
                 .child(icon_button("thread-close", "x", 14.).tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Back (Esc)".into()), cx)).on_click(cx.listener(|this, _, window, cx| {
                     this.close_search(cx);
                     this.focus_composer(window, cx);
-                })))
-        } else {
+                })));
+        let rows: Vec<AnyElement> = (0..n).map(|ix| self.render_hit(s, room_entity, ix, cx)).collect();
+        Some(
             div()
+                .id("thread")
+                .absolute()
+                .left(px(6.))
+                .right(px(6.))
+                .bottom(px(6.))
+                .max_h(gpui_kit::relative(0.7))
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .occlude()
+                .bg(c(p.bg))
+                .border_1()
+                .border_color(c(p.border))
+                .rounded(px(lay().radius))
+                .shadow_lg()
+                .child(bar)
+                .child(
+                    div()
+                        .id("thread-messages")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&s.scroll)
+                        .py_1()
+                        .when(n == 0, |d| d.p_3().text_size(px(13.)).text_color(c(p.muted)).child("No longer loaded."))
+                        .children(rows),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// A found message. Clicking it shows it in the chat.
+    fn render_hit(&self, s: &ChatSearch, room_entity: &Entity<Room>, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(msg) = s.results.get(ix).cloned() else { return div().into_any_element() };
+        let ctx = RowCtx {
+            room: room_entity.downgrade(),
+            settings: config::config().read().settings.clone(),
+            multi_platform: room_entity.read(cx).platforms().len() > 1,
+            layout: lay(),
+            chat_font: th().fonts.chat.clone().into(),
+            on_menu: None,
+            flash: None,
+            tint_mentions: true,
+            select: None,
+            on_reply: None,
+        };
+        let m2 = msg.clone();
+        div()
+            .id(("search-hit", ix))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| this.jump_to(m2.clone(), window, cx)))
+            .child(render_dated(&msg, s.results[..ix].iter().rev(), ix, &ctx, |_| {}))
+            .into_any_element()
+    }
+
+    fn render_search(&mut self, room_entity: &Entity<Room>, cx: &mut Context<Self>) -> Option<(AnyElement, Option<AnyElement>)> {
+        self.refresh_search(cx);
+        let s = self.search.as_ref().filter(|s| s.thread.is_none())?;
+        let p = pal();
+        let query_empty = s.input.read(cx).value().trim().is_empty();
+        let n = s.results.len();
+        let bar = div()
             .flex()
             .flex_none()
             .items_center()
@@ -1786,33 +1894,16 @@ impl Pane {
             .child(icon_button("search-close", "x", 14.).tooltip(|_, cx| TooltipView::build(TooltipContent::Text("Close (Esc)".into()), cx)).on_click(cx.listener(|this, _, window, cx| {
                 this.close_search(cx);
                 this.focus_composer(window, cx);
-            })))
-        };
+            })));
         if query_empty {
             return Some((bar.into_any_element(), None));
         }
-        let results = s.results.clone();
-        let room = room_entity.read(cx);
-        let multi = room.platforms().len() > 1;
-        let weak = room_entity.downgrade();
-        let chat_font: SharedString = th().fonts.chat.clone().into();
-        let me = cx.entity().downgrade();
-        let body = if results.is_empty() {
-            div().flex_1().flex().items_center().justify_center().text_color(c(p.muted)).text_size(px(13.)).child(if thread.is_some() { "No longer loaded." } else { "No matches in the loaded messages." }).into_any_element()
+        let (me, room) = (cx.entity().downgrade(), room_entity.clone());
+        let body = if n == 0 {
+            div().flex_1().flex().items_center().justify_center().text_color(c(p.muted)).text_size(px(13.)).child("No matches in the loaded messages.").into_any_element()
         } else {
-            list(s.list.clone(), move |ix, _, _| {
-                let Some(msg) = results.get(ix).cloned() else { return div().into_any_element() };
-                let ctx = RowCtx { room: weak.clone(), settings: config::config().read().settings.clone(), multi_platform: multi, layout: lay(), chat_font: chat_font.clone(), on_menu: None, flash: None, tint_mentions: true, select: None, on_reply: None };
-                let me = me.clone();
-                let m2 = msg.clone();
-                div()
-                    .id(("search-hit", ix))
-                    .cursor_pointer()
-                    .on_click(move |_, window, cx| {
-                        let _ = me.update(cx, |this, cx| this.jump_to(m2.clone(), window, cx));
-                    })
-                    .child(render_dated(&msg, results[..ix].iter().rev(), ix, &ctx, |_| {}))
-                    .into_any_element()
+            list(s.list.clone(), move |ix, _, cx| {
+                me.update(cx, |this, cx| this.search.as_ref().map(|s| this.render_hit(s, &room, ix, cx))).ok().flatten().unwrap_or_else(|| div().into_any_element())
             })
             .size_full()
             .into_any_element()
@@ -2321,7 +2412,9 @@ impl Render for Pane {
         let body: Vec<AnyElement> = match self.room.clone() {
             Some(room) => {
                 let header = self.render_header(&room, cx);
+                let thread = self.render_thread(&room, cx);
                 let chat = match self.render_search(&room, cx) {
+                    _ if thread.is_some() => vec![div().relative().flex().flex_col().flex_1().min_h_0().child(self.render_chat(&room, cx)).children(thread).into_any_element()],
                     // Searching: the bar, then the matches in place of the chat.
                     Some((bar, Some(results))) => vec![bar, results],
                     Some((bar, None)) => vec![bar, self.render_chat(&room, cx)],
@@ -2346,11 +2439,28 @@ impl Render for Pane {
                 v.push(self.render_composer(&room, cx));
                 v
             }
-            None => vec![self.render_picker(cx)],
+            None => match &self.mentions {
+                Some((page, _)) => {
+                    let split = crate::ui::mentions::Split { compact: self.compact, closable: self.closable, footer: self.gutter > 0. || self.gutter_right > 0., gutter_top: self.gutter_top };
+                    page.update(cx, |p, _| p.split = Some(split));
+                    vec![div().flex().flex_1().min_h_0().w_full().child(page.clone()).into_any_element()]
+                }
+                None => vec![self.render_picker(cx)],
+            },
         };
         let dragging = cx.has_active_drag() && !crate::ui::RESIZING.load(std::sync::atomic::Ordering::Relaxed);
         let p = pal();
         let zone = |id: &'static str, side: DropSide, cx: &mut Context<Self>| {
+            let lit = move |s: gpui_kit::StyleRefinement| {
+                let s = s.bg(c(p.accent_soft));
+                match side {
+                    DropSide::Left => s.border_l_4().border_color(c(p.accent)),
+                    DropSide::Right => s.border_r_4().border_color(c(p.accent)),
+                    DropSide::Top => s.border_t_4().border_color(c(p.accent)),
+                    DropSide::Bottom => s.border_b_4().border_color(c(p.accent)),
+                    DropSide::Center => s.border_2().border_color(c(p.accent)),
+                }
+            };
             div()
                 .id(id)
                 .map(|d| match side {
@@ -2358,16 +2468,9 @@ impl Render for Pane {
                     DropSide::Top | DropSide::Bottom => d.w_full().h(gpui_kit::relative(0.27)),
                     DropSide::Center => d.w_full().flex_1(),
                 })
-                .drag_over::<DraggedRoom>(move |s, _, _, _| {
-                    let s = s.bg(c(p.accent_soft));
-                    match side {
-                        DropSide::Left => s.border_l_4().border_color(c(p.accent)),
-                        DropSide::Right => s.border_r_4().border_color(c(p.accent)),
-                        DropSide::Top => s.border_t_4().border_color(c(p.accent)),
-                        DropSide::Bottom => s.border_b_4().border_color(c(p.accent)),
-                        DropSide::Center => s.border_2().border_color(c(p.accent)),
-                    }
-                })
+                .drag_over::<DraggedRoom>(move |s, _, _, _| lit(s))
+                .drag_over::<DraggedMentions>(move |s, _, _, _| lit(s))
+                .on_drop(cx.listener(move |_, _: &DraggedMentions, _, cx| cx.emit(PaneEvent::DropMentions(side))))
                 .on_drop(cx.listener(move |_, d: &DraggedRoom, _, cx| cx.emit(PaneEvent::Drop { room: d.ix, side })))
         };
         let overlay = dragging.then(|| {
@@ -2473,6 +2576,8 @@ struct ChatSearch {
     list: ListState,
     /// Chat state the results were computed for (usize::MAX: query changed).
     seen: usize,
+    /// Scrolling of the thread.
+    scroll: gpui_kit::ScrollHandle,
     /// Showing a reply thread (its first message's id, and a title) instead of search results.
     thread: Option<(String, SharedString)>,
     _sub: Subscription,
