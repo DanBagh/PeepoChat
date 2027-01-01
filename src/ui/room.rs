@@ -988,7 +988,7 @@ impl Room {
             let res = crate::rt::run(async move {
                 crate::emotes::edit::apply(set, ch.id, ch.name, ch.edit).await?;
                 if !config::config().read().settings.seventv_live_updates {
-                    let _ = crate::emotes::seventv::load_channel(state).await;
+                    let _ = crate::emotes::seventv::load_channel(state, crate::cache::From::Network).await;
                 }
                 Ok(())
             })

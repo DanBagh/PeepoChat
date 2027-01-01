@@ -1,4 +1,5 @@
 //! Twitch native emotes and badges.
+use crate::cache::{self, From};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -29,21 +30,21 @@ pub(crate) fn parse_badges(v: &Value) -> HashMap<String, Arc<Badge>> {
     out
 }
 
-pub async fn load_global_badges() -> anyhow::Result<()> {
-    let v: Value = crate::rt::get_json("https://api.ivr.fi/v2/twitch/badges/global").await?;
+pub async fn load_global_badges(from: From) -> anyhow::Result<()> {
+    let v = cache::json("https://api.ivr.fi/v2/twitch/badges/global", from).await?.unwrap_or_default();
     let badges = parse_badges(&v);
     log::info!("twitch: loaded {} global badges", badges.len());
     crate::emotes::global().write().twitch_badges = badges;
     Ok(())
 }
 
-pub async fn load_channel_badges(channel: Arc<ChannelState>) -> anyhow::Result<()> {
+pub async fn load_channel_badges(channel: Arc<ChannelState>, from: From) -> anyhow::Result<()> {
     let login = channel.info.read().login.clone();
     if login.is_empty() {
         return Ok(());
     }
     let url = format!("https://api.ivr.fi/v2/twitch/badges/channel?login={}", login.to_ascii_lowercase());
-    let v: Value = crate::rt::get_json(&url).await?;
+    let v = cache::json(&url, from).await?.unwrap_or_default();
     let badges = parse_badges(&v);
     channel.badges.write().extend(badges);
     Ok(())

@@ -1,4 +1,5 @@
 //! FrankerFaceZ emotes (via BetterTTV's cached FFZ API).
+use crate::cache::{self, From};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -52,8 +53,8 @@ fn parse_list(v: &Value, scope: EmoteScope) -> HashMap<String, Arc<Emote>> {
         .unwrap_or_default()
 }
 
-pub async fn load_global() -> anyhow::Result<()> {
-    let v: Value = crate::rt::get_json("https://api.betterttv.net/3/cached/frankerfacez/emotes/global").await?;
+pub async fn load_global(from: From) -> anyhow::Result<()> {
+    let v = cache::json("https://api.betterttv.net/3/cached/frankerfacez/emotes/global", from).await?.unwrap_or_default();
     let map = parse_list(&v, EmoteScope::Global);
     log::info!("ffz: loaded {} global emotes", map.len());
     crate::emotes::global().write().ffz = map;
@@ -61,17 +62,9 @@ pub async fn load_global() -> anyhow::Result<()> {
 }
 
 /// Twitch channels only.
-pub async fn load_channel(channel: Arc<ChannelState>) -> anyhow::Result<()> {
+pub async fn load_channel(channel: Arc<ChannelState>, from: From) -> anyhow::Result<()> {
     let url = format!("https://api.betterttv.net/3/cached/frankerfacez/users/twitch/{}", channel.key.id);
-    let resp = crate::rt::http().get(&url).send().await?;
-    let map = if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        HashMap::new()
-    } else {
-        if !resp.status().is_success() {
-            anyhow::bail!("GET {url} -> {}", resp.status());
-        }
-        parse_list(&resp.json::<Value>().await?, EmoteScope::Channel)
-    };
+    let map = cache::json(&url, from).await?.map(|v| parse_list(&v, EmoteScope::Channel)).unwrap_or_default();
     channel.emotes.write().ffz = map;
     Ok(())
 }

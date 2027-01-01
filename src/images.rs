@@ -192,13 +192,51 @@ fn evict(s: &mut Store) {
     }
 }
 
+/// Whether to keep a picture for next time: emotes, badges, paints and avatars, not stream previews, which change, or pictures people link.
+fn is_kept(url: &str) -> bool {
+    const HOSTS: &[&str] = &["cdn.7tv.app", "cdn.betterttv.net", "cdn.frankerfacez.com", "static-cdn.jtvnw.net", "files.kick.com", "d3aqoihi2n8ty8.cloudfront.net", "yt3.ggpht.com", "yt3.googleusercontent.com"];
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    let host = rest.split('/').next().unwrap_or_default();
+    !rest.contains("/previews-ttv/") && !rest.contains("thumbnail") && (HOSTS.contains(&host) || rest.contains("badge"))
+}
+
 async fn fetch_and_decode(url: &str) -> anyhow::Result<Loaded> {
-    let resp = crate::rt::http().get(url).send().await?;
-    if !resp.status().is_success() {
-        anyhow::bail!("HTTP {}", resp.status());
+    let kept = is_kept(url);
+    if kept {
+        let key = url.to_string();
+        let saved = tokio::task::spawn_blocking(move || {
+            let result = decode(crate::cache::read(&key)?);
+            if result.is_err() {
+                crate::cache::forget(&key);
+            }
+            result.ok()
+        });
+        if let Ok(Some(loaded)) = saved.await {
+            return Ok(loaded);
+        }
     }
-    let bytes = resp.bytes().await?.to_vec();
-    tokio::task::spawn_blocking(move || decode(bytes)).await?
+    let bytes = match download(url).await {
+        Ok(b) => b,
+        // Once more after a hiccup, or the picture stays missing until a restart.
+        Err(err) if err.downcast_ref::<reqwest::Error>().is_some_and(|e| e.status().is_none_or(|s| s.is_server_error() || s.as_u16() == 429)) => {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            download(url).await?
+        }
+        Err(err) => return Err(err),
+    };
+    let key = url.to_string();
+    tokio::task::spawn_blocking(move || {
+        let loaded = decode(bytes.clone())?;
+        if kept {
+            crate::cache::write(&key, &bytes);
+        }
+        Ok(loaded)
+    })
+    .await?
+}
+
+async fn download(url: &str) -> anyhow::Result<Vec<u8>> {
+    Ok(crate::rt::http().get(url).send().await?.error_for_status()?.bytes().await?.to_vec())
 }
 
 /// Colours across an image, left to right, as gradient stops: how image
@@ -261,6 +299,12 @@ pub fn colour_stops(url: &str) -> Option<Arc<Vec<(f32, gpui_kit::Rgba)>>> {
     let stops = Arc::new(stops);
     cache.lock().insert(url.to_string(), stops.clone());
     Some(stops)
+}
+
+#[test]
+fn keeps_emotes_not_previews() {
+    assert!(is_kept("https://cdn.7tv.app/emote/x/2x.webp") && is_kept("https://www.badgehq.xyz/badges/v1/a-2x.webp"));
+    assert!(!is_kept("https://static-cdn.jtvnw.net/previews-ttv/live_user_x-440x248.jpg") && !is_kept("https://i.imgur.com/a.png"));
 }
 
 fn sniff(bytes: &[u8]) -> Option<ImageFormat> {

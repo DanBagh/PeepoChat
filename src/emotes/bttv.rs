@@ -1,4 +1,5 @@
 //! BetterTTV emotes.
+use crate::cache::{self, From};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -51,8 +52,8 @@ fn parse_list(v: Option<&Value>, scope: EmoteScope, out: &mut HashMap<String, Ar
     }
 }
 
-pub async fn load_global() -> anyhow::Result<()> {
-    let v: Value = crate::rt::get_json("https://api.betterttv.net/3/cached/emotes/global").await?;
+pub async fn load_global(from: From) -> anyhow::Result<()> {
+    let v = cache::json("https://api.betterttv.net/3/cached/emotes/global", from).await?.unwrap_or_default();
     let mut map = HashMap::new();
     parse_list(Some(&v), EmoteScope::Global, &mut map);
     log::info!("bttv: loaded {} global emotes", map.len());
@@ -61,15 +62,10 @@ pub async fn load_global() -> anyhow::Result<()> {
 }
 
 /// Twitch channels only.
-pub async fn load_channel(channel: Arc<ChannelState>) -> anyhow::Result<()> {
+pub async fn load_channel(channel: Arc<ChannelState>, from: From) -> anyhow::Result<()> {
     let url = format!("https://api.betterttv.net/3/cached/users/twitch/{}", channel.key.id);
-    let resp = crate::rt::http().get(&url).send().await?;
     let mut map = HashMap::new();
-    if resp.status() != reqwest::StatusCode::NOT_FOUND {
-        if !resp.status().is_success() {
-            anyhow::bail!("GET {url} -> {}", resp.status());
-        }
-        let v: Value = resp.json().await?;
+    if let Some(v) = cache::json(&url, from).await? {
         // Shared emotes first so the channel's own emotes win on conflicts.
         parse_list(v.get("sharedEmotes"), EmoteScope::Channel, &mut map);
         parse_list(v.get("channelEmotes"), EmoteScope::Channel, &mut map);

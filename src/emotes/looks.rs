@@ -49,6 +49,70 @@ pub fn ask(platform: Platform, user_id: &str) {
     }
 }
 
+/// How many people are kept for next time.
+const KEPT: usize = 20_000;
+const SAVED: &str = "7tv looks";
+
+/// Who wore what last time. They're still asked about, as it may have changed.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Saved {
+    paints: Vec<Arc<Paint>>,
+    badges: Vec<Arc<Badge>>,
+    people: Vec<(Platform, String, Option<String>, Option<String>)>,
+}
+
+/// People shown as they looked last time, until asked about.
+static FROM_LAST_TIME: Mutex<Option<HashSet<Who>>> = Mutex::new(None);
+
+pub fn load_saved() {
+    let Some(saved) = crate::cache::read(SAVED).and_then(|d| serde_json::from_slice::<Saved>(&d).ok()) else { return };
+    let mut cos = super::cosmetics().write();
+    for p in saved.paints {
+        cos.paints.entry(p.id.clone()).or_insert(p);
+    }
+    for b in saved.badges {
+        cos.badges.entry(b.id.clone()).or_insert(b);
+    }
+    let mut from_last = HashSet::new();
+    for (platform, id, paint, badge) in saved.people {
+        let who = (platform, id);
+        // Someone already seen this time.
+        if cos.user_paint.contains_key(&who) || cos.user_badge.contains_key(&who) {
+            continue;
+        }
+        if let Some(p) = paint {
+            cos.user_paint.insert(who.clone(), p);
+        }
+        if let Some(b) = badge {
+            cos.user_badge.insert(who.clone(), b);
+        }
+        from_last.insert(who);
+    }
+    *FROM_LAST_TIME.lock() = Some(from_last);
+}
+
+fn save() {
+    let saved = {
+        let cos = super::cosmetics().read();
+        let mut who: HashSet<&Who> = cos.user_paint.keys().chain(cos.user_badge.keys()).collect();
+        if who.len() > KEPT {
+            // The ones from this time matter most.
+            let last = FROM_LAST_TIME.lock();
+            who.retain(|w| !last.as_ref().is_some_and(|l| l.contains(*w)));
+        }
+        let people: Vec<_> = who.into_iter().take(KEPT).map(|w| (w.0, w.1.clone(), cos.user_paint.get(w).cloned(), cos.user_badge.get(w).cloned())).collect();
+        let used: HashSet<&String> = people.iter().flat_map(|p| p.2.iter().chain(p.3.iter())).collect();
+        Saved {
+            paints: cos.paints.iter().filter(|(id, _)| used.contains(id)).map(|(_, p)| p.clone()).collect(),
+            badges: cos.badges.iter().filter(|(id, _)| used.contains(id)).map(|(_, b)| b.clone()).collect(),
+            people,
+        }
+    };
+    if let Ok(data) = serde_json::to_vec(&saved) {
+        crate::cache::write(SAVED, &data);
+    }
+}
+
 /// The next people to ask about; stops the worker when there are none.
 fn next() -> Option<Vec<Who>> {
     let mut lock = QUEUE.lock();
@@ -60,6 +124,8 @@ fn next() -> Option<Vec<Who>> {
 
 async fn run() {
     let mut wait = 1;
+    // Kept now and then, as nothing says when the app closes.
+    static LAST_SAVE: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     loop {
         tokio::time::sleep(Duration::from_secs(wait)).await;
         let Some(people) = next() else { return };
@@ -67,6 +133,17 @@ async fn run() {
             Ok(()) => {
                 wait = 1;
                 crate::rt::request_redraw();
+                let due = {
+                    let mut last = LAST_SAVE.lock();
+                    let due = last.is_none_or(|t| t.elapsed() > Duration::from_secs(60));
+                    if due {
+                        *last = Some(std::time::Instant::now());
+                    }
+                    due
+                };
+                if due {
+                    let _ = tokio::task::spawn_blocking(save).await;
+                }
             }
             Err(err) => {
                 log::debug!("7tv looks: {err:#}");
@@ -120,7 +197,12 @@ async fn fetch(people: &[Who]) -> anyhow::Result<()> {
         cos.badges.entry(b.id.clone()).or_insert_with(|| Arc::new(b));
     }
     // What the EventAPI said meanwhile is newer.
+    let mut from_last = FROM_LAST_TIME.lock();
     for (who, paint, badge) in worn {
+        if from_last.as_mut().is_some_and(|l| l.remove(&who)) {
+            cos.user_paint.remove(&who);
+            cos.user_badge.remove(&who);
+        }
         if let Some(id) = paint {
             cos.user_paint.entry(who.clone()).or_insert(id);
         }
