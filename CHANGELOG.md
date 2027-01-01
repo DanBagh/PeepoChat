@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0-preview.12] - 2027-01-01
+
 ### Added
 
 - Drag the Mentions button onto a chat to keep mentions open in a split of their own.
@@ -226,7 +228,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - First preview of PeepoChat: Twitch, Kick, YouTube and TikTok chats in one app for Windows, macOS and Linux.
 
-[Unreleased]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.11...HEAD
+[Unreleased]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.12...HEAD
+[0.1.0-preview.12]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.11...v0.1.0-preview.12
 [0.1.0-preview.11]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.10...v0.1.0-preview.11
 [0.1.0-preview.10]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.9...v0.1.0-preview.10
 [0.1.0-preview.9]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.8...v0.1.0-preview.9
