@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A folder goes away when taking a chat out of it leaves only one behind.
 - Mentions keep their links, emotes, badges and replies after a restart, also from chats you've closed, and have the same right-click menu as chat.
 - Replying puts the cursor in the message box.
+- The sidebar is as wide as the longest name when it lists names.
 - New folders have no name until you give them one.
 - YouTube names show without the @.
 - The moderator panel's tooltips say what each button does.

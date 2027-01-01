@@ -1551,6 +1551,26 @@ impl Workspace {
     }
 
     /// Moves the sidebar's shown width toward `target`, easing over a short slide.
+    /// Make the sidebar as wide as the longest name in it, within reason.
+    /// Every name is measured as if live and unread, so the width only changes with the names themselves.
+    fn fit_names(&self, window: &Window, cx: &App) {
+        let size = px(lay().ui_font_size - 0.5);
+        let mut font = gpui_kit::font(SharedString::from(th().fonts.ui.clone()));
+        font.weight = FontWeight::SEMIBOLD;
+        let measure = |text: &str| {
+            let run = gpui_kit::TextRun { len: text.len(), font: font.clone(), color: gpui_kit::black(), background_color: None, underline: None, strikethrough: None };
+            f32::from(window.text_system().shape_line(SharedString::from(text.to_string()), size, &[run], None).width)
+        };
+        // Beside the name: a room's live dot and pin, a folder's icon.
+        let rooms = self.rooms.iter().map(|r| r.read(cx)).map(|r| measure(&r.name) + 12. + if r.pinned { 15. } else { 0. });
+        let folders = config::config().read().folders.iter().map(|f| measure(f.title()) + 19.).collect::<Vec<_>>();
+        let widest = rooms.chain(folders).fold(0., f32::max);
+        // 26: the space around each row and the sidebar's edge.
+        let most = (f32::from(window.viewport_size().width) * 0.4).clamp(NAMES_MIN, 220.);
+        let width = (widest.ceil() + 26.).clamp(NAMES_MIN, most);
+        NAMES_WIDTH.store(width.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+
     fn animate_sidebar(&mut self, target: f32, window: &mut Window) -> f32 {
         if (self.sidebar_shown - target).abs() > 0.5 && self.sidebar_anim.is_none_or(|(_, _, to)| to != target) {
             self.sidebar_anim = Some((crate::rt::Instant::now(), self.sidebar_shown, target));
@@ -2809,6 +2829,9 @@ impl Render for Workspace {
         let t = th();
 
         let width = f32::from(window.viewport_size().width);
+        if by_name() && !side().horizontal() {
+            self.fit_names(window, cx);
+        }
         let full_sidebar = bar_size();
         let target = if config::config().read().settings.sidebar_expanded { full_sidebar } else { 0. };
         let sidebar_w = self.animate_sidebar(target, window);
@@ -3190,13 +3213,19 @@ fn by_name() -> bool {
     config::config().read().settings.sidebar_names
 }
 
+/// Narrowest a list of names gets, so the buttons around it still fit.
+const NAMES_MIN: f32 = 84.;
+
+/// How wide the sidebar is when it lists names: see `Workspace::fit_names`.
+static NAMES_WIDTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(132f32.to_bits());
+
 /// The sidebar's width, or its height along the top or bottom.
 fn bar_size() -> f32 {
     let compact = lay().sidebar_compact_width;
     match (by_name(), side().horizontal()) {
         (false, _) => compact,
         (true, true) => compact.min(44.),
-        (true, false) => 132.,
+        (true, false) => f32::from_bits(NAMES_WIDTH.load(std::sync::atomic::Ordering::Relaxed)),
     }
 }
 
