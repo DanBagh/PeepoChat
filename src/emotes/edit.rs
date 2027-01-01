@@ -46,6 +46,12 @@ async fn gql(token: &str, query: &str, variables: Value) -> anyhow::Result<Value
     }
 }
 
+/// Ask 7TV something as the connected account.
+pub(super) async fn ask(query: &str, variables: Value) -> anyhow::Result<Value> {
+    let Some(token) = crate::secrets::seventv() else { anyhow::bail!("Connect 7TV first") };
+    gql(&token, query, variables).await
+}
+
 /// `LOAD_ERROR emote set not found` → `emote set not found`.
 fn error_of(v: &Value) -> Option<String> {
     let m = v.pointer("/errors/0/message")?.as_str().unwrap_or("7TV refused it");

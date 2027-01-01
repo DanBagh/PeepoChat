@@ -13,6 +13,7 @@ pub mod looks;
 pub mod news;
 pub mod seventv;
 pub mod twitch;
+pub mod wardrobe;
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};

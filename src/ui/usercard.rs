@@ -386,7 +386,7 @@ impl UserCard {
                         .on_click(move |_, _, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy_name.clone())))
                         .child(author.display_name.clone()),
                 )
-                .children(author.badges.iter().map(|b| widgets::builtin_badge(&b.url, 16.).unwrap_or_else(|| crate::images::remote_image(b.url.clone(), 16., 16., 2.).into_any_element())))
+                .children(crate::emotes::badges::of(author).iter().enumerate().map(|(i, b)| crate::ui::message::badge_image(b, ("uc-badge", i), 16.)))
                 .when_some(live, |d, lv| {
                     d.child(
                         div()
