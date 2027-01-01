@@ -1,5 +1,6 @@
 //! 7TV: global/channel emote sets, linked accounts, cosmetics, EventAPI.
 
+use crate::cache::{self, From};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
@@ -236,7 +237,7 @@ pub fn send_presence(channel: ChannelKey) {
         let id = match cached {
             Some(id) => id,
             None => {
-                let id = match fetch_user(channel.platform, &me.user_id).await {
+                let id = match fetch_user(channel.platform, &me.user_id, From::Network).await {
                     Ok(user) => user.and_then(|u| u.get("user").and_then(|u| str_of(u, "id")).map(str::to_string)),
                     Err(err) => {
                         log::debug!("7tv presence: user lookup failed: {err:#}");
@@ -258,16 +259,9 @@ pub fn send_presence(channel: ChannelKey) {
 }
 
 /// GET a 7TV user by platform id. `Ok(None)` when they have no 7TV account.
-async fn fetch_user(platform: Platform, id: &str) -> anyhow::Result<Option<Value>> {
+async fn fetch_user(platform: Platform, id: &str, from: From) -> anyhow::Result<Option<Value>> {
     let url = format!("{API}/users/{}/{}", platform.seventv_slug(), id);
-    let resp = crate::rt::http().get(&url).send().await?;
-    if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None);
-    }
-    if !resp.status().is_success() {
-        anyhow::bail!("GET {url} -> {}", resp.status());
-    }
-    Ok(Some(resp.json::<Value>().await?))
+    cache::json(&url, from).await
 }
 
 /// Fetch an emote set's emotes by id.
@@ -277,8 +271,9 @@ pub(crate) async fn fetch_emote_set(set_id: &str, scope: EmoteScope) -> anyhow::
 }
 
 /// Load the 7TV global emote set into `emotes::global().seventv`.
-pub async fn load_global() -> anyhow::Result<()> {
-    let emotes = fetch_emote_set("global", EmoteScope::Global).await?;
+pub async fn load_global(from: From) -> anyhow::Result<()> {
+    let v = cache::json(&format!("{API}/emote-sets/global"), from).await?.unwrap_or_default();
+    let emotes = parse_emote_list(v.get("emotes"), EmoteScope::Global);
     log::info!("7tv: loaded {} global emotes", emotes.len());
     crate::emotes::global().write().seventv = emotes;
     Ok(())
@@ -287,8 +282,8 @@ pub async fn load_global() -> anyhow::Result<()> {
 /// Load the channel's active 7TV emote set (works for Twitch, Kick and
 /// YouTube channel ids) into `channel.emotes` (seventv, seventv_set_id,
 /// seventv_user_id).
-pub async fn load_channel(channel: Arc<ChannelState>) -> anyhow::Result<()> {
-    let Some(user) = fetch_user(channel.key.platform, &channel.key.id).await? else {
+pub async fn load_channel(channel: Arc<ChannelState>, from: From) -> anyhow::Result<()> {
+    let Some(user) = fetch_user(channel.key.platform, &channel.key.id, from).await? else {
         let mut e = channel.emotes.write();
         e.seventv.clear();
         e.seventv_set_id = None;
@@ -335,7 +330,7 @@ pub struct LinkedAccount {
 /// Accounts on other platforms linked to the same 7TV profile as
 /// `(platform, id)`. Includes the queried account itself.
 pub async fn linked_accounts(platform: Platform, id: &str) -> anyhow::Result<Vec<LinkedAccount>> {
-    let Some(user) = fetch_user(platform, id).await? else {
+    let Some(user) = fetch_user(platform, id, From::Network).await? else {
         return Ok(Vec::new());
     };
     Ok(parse_connections(user.get("user").and_then(|u| u.get("connections"))))
@@ -783,7 +778,7 @@ pub mod events {
         for (channel, txs) in live_channels(|c| c.emotes.read().seventv_user_id.as_deref() == Some(&user_id)) {
             crate::rt::spawn(async move {
                 let before = channel.emotes.read().seventv_set_id.clone();
-                if let Err(err) = super::load_channel(channel.clone()).await {
+                if let Err(err) = super::load_channel(channel.clone(), crate::cache::From::Network).await {
                     log::warn!("7tv: reload after user.update failed: {err:#}");
                     return;
                 }
@@ -1032,11 +1027,11 @@ mod tests {
                     platform, id: id.into(), login: login.into(), display_name: login.into(), avatar_url: None,
                     kick_chatroom_id: None, kick_channel_id: None, live: None, last_title: None,
                 });
-                load_channel(ch.clone()).await.unwrap();
+                load_channel(ch.clone(), crate::cache::From::Network).await.unwrap();
                 if platform == Platform::Twitch {
-                    crate::emotes::bttv::load_channel(ch.clone()).await.unwrap();
-                    crate::emotes::ffz::load_channel(ch.clone()).await.unwrap();
-                    crate::emotes::twitch::load_channel_badges(ch.clone()).await.unwrap();
+                    crate::emotes::bttv::load_channel(ch.clone(), crate::cache::From::Network).await.unwrap();
+                    crate::emotes::ffz::load_channel(ch.clone(), crate::cache::From::Network).await.unwrap();
+                    crate::emotes::twitch::load_channel_badges(ch.clone(), crate::cache::From::Network).await.unwrap();
                 }
                 let e = ch.emotes.read();
                 println!("{platform:?} {id}: 7tv {} set {:?} user {:?} bttv {} ffz {} badges {}",
@@ -1061,7 +1056,7 @@ mod tests {
                 platform: Platform::Twitch, id: "71092938".into(), login: "xqc".into(), display_name: "xQc".into(),
                 avatar_url: None, kick_chatroom_id: None, kick_channel_id: None, live: None, last_title: None,
             });
-            load_channel(ch.clone()).await.unwrap();
+            load_channel(ch.clone(), crate::cache::From::Network).await.unwrap();
             let (tx, _rx) = futures::channel::mpsc::unbounded();
             events::subscribe_channel(ch.clone(), tx.clone());
             events::subscribe_channel(ch.clone(), tx);

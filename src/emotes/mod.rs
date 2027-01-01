@@ -15,6 +15,7 @@ pub mod seventv;
 pub mod twitch;
 pub mod wardrobe;
 
+use crate::cache::From;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
@@ -300,13 +301,16 @@ fn announce_loaded(channel: &ChannelState, tx: &EventSender) {
 
 /// Load global emotes/badges from every provider. Safe to call once at start.
 pub async fn load_globals() {
-    let (a, b, c, d, e) = futures::join!(
-        seventv::load_global(),
-        bttv::load_global(),
-        ffz::load_global(),
-        twitch::load_global_badges(),
-        badges::load(),
-    );
+    // What was there last time first, as it's mostly the same.
+    let saved = From::Saved;
+    let _ = futures::join!(seventv::load_global(saved), bttv::load_global(saved), ffz::load_global(saved), twitch::load_global_badges(saved));
+    for (channel, tx) in &WAITING.lock().1 {
+        let _ = tx.unbounded_send(ChatEvent::EmotesLoaded { channel: channel.clone() });
+    }
+    looks::load_saved();
+    crate::rt::request_redraw();
+    let new = From::Network;
+    let (a, b, c, d, e) = futures::join!(seventv::load_global(new), bttv::load_global(new), ffz::load_global(new), twitch::load_global_badges(new), badges::load());
     for (name, res) in [("7tv", a), ("bttv", b), ("ffz", c), ("twitch badges", d), ("ffz/bttv badges", e)] {
         if let Err(err) = res {
             log::warn!("failed to load global {name}: {err:#}");
@@ -330,29 +334,10 @@ pub async fn load_channel(channel: Arc<ChannelState>, tx: futures::channel::mpsc
         announce_loaded(&channel, &tx);
         return;
     }
-    let seventv_fut = seventv::load_channel(channel.clone());
-    let bttv_fut = async {
-        if platform == Platform::Twitch { bttv::load_channel(channel.clone()).await } else { Ok(()) }
-    };
-    let ffz_fut = async {
-        if platform == Platform::Twitch { ffz::load_channel(channel.clone()).await } else { Ok(()) }
-    };
-    let badges_fut = async {
-        match platform {
-            Platform::Twitch => twitch::load_channel_badges(channel.clone()).await,
-            Platform::Kick => crate::platforms::kick::load_emotes(channel.clone()).await,
-            Platform::YouTube | Platform::TikTok => Ok(()),
-        }
-    };
-    let cheer_fut = async {
-        if platform == Platform::Twitch { cheer::load(&channel.key.id).await } else { Ok(()) }
-    };
-    let (a, b, c, d, e) = futures::join!(seventv_fut, bttv_fut, ffz_fut, badges_fut, cheer_fut);
-    for (name, res) in [("7tv", a), ("bttv", b), ("ffz", c), ("badges/kick emotes", d), ("cheermotes", e)] {
-        if let Err(err) = res {
-            log::warn!("failed to load {name} for {:?}: {err:#}", channel.key);
-        }
-    }
+    // Last time's lists first, so nothing waits for the network.
+    load_lists(&channel, From::Saved).await;
+    announce_loaded(&channel, &tx);
+    load_lists(&channel, From::Network).await;
     announce_loaded(&channel, &tx);
     // The EventAPI carries both live emote changes and cosmetics (paints,
     // badges); either setting needs it.
@@ -361,4 +346,32 @@ pub async fn load_channel(channel: Arc<ChannelState>, tx: futures::channel::mpsc
         seventv::events::subscribe_channel(channel.clone(), tx);
     }
     crate::rt::request_redraw();
+}
+
+async fn load_lists(channel: &Arc<ChannelState>, from: From) {
+    let platform = channel.key.platform;
+    let seventv_fut = seventv::load_channel(channel.clone(), from);
+    let bttv_fut = async {
+        if platform == Platform::Twitch { bttv::load_channel(channel.clone(), from).await } else { Ok(()) }
+    };
+    let ffz_fut = async {
+        if platform == Platform::Twitch { ffz::load_channel(channel.clone(), from).await } else { Ok(()) }
+    };
+    let badges_fut = async {
+        match platform {
+            Platform::Twitch => twitch::load_channel_badges(channel.clone(), from).await,
+            Platform::Kick => crate::platforms::kick::load_emotes(channel.clone(), from).await,
+            Platform::YouTube | Platform::TikTok => Ok(()),
+        }
+    };
+    let cheer_fut = async {
+        if platform == Platform::Twitch && from == From::Network { cheer::load(&channel.key.id).await } else { Ok(()) }
+    };
+    let (a, b, c, d, e) = futures::join!(seventv_fut, bttv_fut, ffz_fut, badges_fut, cheer_fut);
+    for (name, res) in [("7tv", a), ("bttv", b), ("ffz", c), ("badges/kick emotes", d), ("cheermotes", e)] {
+        // Not having a copy from last time is normal.
+        if let (Err(err), From::Network) = (res, from) {
+            log::warn!("failed to load {name} for {:?}: {err:#}", channel.key);
+        }
+    }
 }

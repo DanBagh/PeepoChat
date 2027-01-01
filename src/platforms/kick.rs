@@ -227,15 +227,11 @@ fn kick_emote(id: &str, name: &str) -> Arc<Emote> {
 
 /// Kick's emote sets for a channel (its own, Global, Emojis), for the picker,
 /// autocomplete and turning typed names into Kick emote tokens when sending.
-pub async fn load_emotes(channel: Arc<ChannelState>) -> anyhow::Result<()> {
+pub async fn load_emotes(channel: Arc<ChannelState>, from: crate::cache::From) -> anyhow::Result<()> {
     let slug = channel.info.read().login.clone();
-    let resp = crate::rt::http()
-        .get(crate::rt::kick_url(format!("https://kick.com/emotes/{slug}")))
-        .browser_ua()
-        .header("Accept", "application/json")
-        .send()
-        .await?;
-    let v: Value = serde_json::from_str(&resp.text().await?)?;
+    let url = crate::rt::kick_url(format!("https://kick.com/emotes/{slug}"));
+    let request = crate::rt::http().get(&url).browser_ua().header("Accept", "application/json");
+    let v = crate::cache::json_of(request, &url, from).await?.unwrap_or_default();
     let display = channel.info.read().display_name.clone();
     let mut sets = Vec::new();
     for set in v.as_array().into_iter().flatten() {

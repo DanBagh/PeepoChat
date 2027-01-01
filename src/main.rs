@@ -9,6 +9,7 @@ mod audio;
 mod auth;
 mod background;
 mod banners;
+mod cache;
 mod changelog;
 mod channel;
 mod chatters;

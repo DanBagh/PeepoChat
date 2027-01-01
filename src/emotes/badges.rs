@@ -1,5 +1,6 @@
 //! Badges people get from chat apps and extensions (FrankerFaceZ, BetterTTV, Chatterino, Homies and many more), shown on Twitch chatters. BadgeHQ collects them; without it, FFZ's and BTTV's own lists still work.
 
+use crate::cache::{self, From};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -169,7 +170,8 @@ pub fn background(badge: &Badge) -> Option<u32> {
 }
 
 pub async fn load() -> anyhow::Result<()> {
-    let seen = refresh(HashMap::new()).await;
+    let saved = crate::rt::spawn(async { load_saved() }).await.unwrap_or_default();
+    let seen = refresh(saved).await;
     if !store().read().lists.contains_key(&Feed::Third) {
         load_direct().await;
     }
@@ -183,6 +185,23 @@ pub async fn load() -> anyhow::Result<()> {
         }
     });
     Ok(())
+}
+
+/// What the versions of the kept lists are kept under.
+const VERSIONS: &str = "badgehq versions";
+
+/// Use the lists kept from last time, and say which versions they are.
+fn load_saved() -> HashMap<&'static str, String> {
+    let versions: HashMap<String, String> = crate::cache::read(VERSIONS).and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    let mut seen = HashMap::new();
+    for (feed, name, path) in Feed::HOSTED {
+        let Some(version) = versions.get(name) else { continue };
+        let Some(v) = crate::cache::read(&format!("{API}/{path}")).and_then(|d| serde_json::from_slice::<Value>(&d).ok()) else { continue };
+        store().write().take(feed, &v);
+        seen.insert(name, version.clone());
+    }
+    crate::rt::request_redraw();
+    seen
 }
 
 /// Fetch the lists that changed since `seen`, and return the versions we have now.
@@ -199,8 +218,9 @@ async fn refresh(mut seen: HashMap<&'static str, String>) -> HashMap<&'static st
         (seen.get(name) != Some(&version)).then_some((*feed, *name, *path, version))
     });
     let loads = changed.map(|(feed, name, path, version)| async move {
-        match crate::rt::get_json::<Value>(&format!("{API}/{path}")).await {
-            Ok(v) => {
+        match cache::json(&format!("{API}/{path}"), From::Network).await {
+            Ok(None) => None,
+            Ok(Some(v)) => {
                 store().write().take(feed, &v);
                 Some((name, version))
             }
@@ -211,10 +231,12 @@ async fn refresh(mut seen: HashMap<&'static str, String>) -> HashMap<&'static st
         }
     });
     let loaded: Vec<_> = futures::future::join_all(loads).await.into_iter().flatten().collect();
-    if !loaded.is_empty() {
+    let changed = !loaded.is_empty();
+    seen.extend(loaded);
+    if changed {
+        crate::cache::write(VERSIONS, &serde_json::to_vec(&seen).unwrap_or_default());
         crate::rt::request_redraw();
     }
-    seen.extend(loaded);
     seen
 }
 

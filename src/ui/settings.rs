@@ -1588,7 +1588,7 @@ impl SettingsPanel {
     }
 
     fn page_news(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        use crate::emotes::news::{self, Kind};
+        use crate::emotes::news;
         if news::stale() {
             self.load_news(cx);
         }
@@ -1603,9 +1603,15 @@ impl SettingsPanel {
                 div().flex().items_center().justify_between().child(page_title("Cosmetic news", "")).child(button("news-check", if loading { "Checking…" } else { "Check now" }, false).on_click(cx.listener(|this, _, _, cx| this.load_news(cx)))),
             )
             .children(found.failed.iter().map(|f| div().text_size(px(12.)).text_color(c(p.danger)).child(format!("Couldn't read {f}"))))
-            .children(found.items.iter().map(|i| {
+            .children(found.items.iter().enumerate().map(|(n, i)| {
                 let base = gpui_kit::rgba(p.text);
                 div()
+                    .id(("news", n))
+                    .when_some(i.link.clone(), |d, link| {
+                        d.cursor_pointer().hover(|s| s.bg(c(p.hover))).on_click(move |_, _, _| {
+                            let _ = open::that(&link);
+                        })
+                    })
                     .flex()
                     .items_center()
                     .gap_3()
@@ -1614,7 +1620,7 @@ impl SettingsPanel {
                     .rounded(px(8.))
                     .bg(c(p.elevated))
                     .child(div().flex_none().w(px(32.)).flex().justify_center().child(match &i.image {
-                        Some(url) => crate::images::remote_image(url.clone(), crate::images::width_for(url, 28., 1.).min(32.), 28., 0.).into_any_element(),
+                        Some(url) => crate::images::lazy_image(url.clone(), crate::images::width_for(url, 28., 1.).min(32.), 28.).into_any_element(),
                         None => icon("paintbrush", 18., p.muted).into_any_element(),
                     }))
                     .child(
@@ -1630,7 +1636,6 @@ impl SettingsPanel {
                         div().flex_none().flex().flex_col().items_end().text_size(px(11.5)).text_color(c(p.muted)).child(i.kind.label()).child(i.at.format("%-d %b %Y").to_string()),
                     )
             }))
-            .when(!found.items.is_empty() && !found.items.iter().any(|i| i.kind == Kind::TwitchBadge), |d| d.child(note("New Twitch badges show here from now on.")))
     }
 }
 
