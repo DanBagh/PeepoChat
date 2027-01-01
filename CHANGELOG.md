@@ -9,6 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Streamers' names wear their 7TV paint in the chat's header, in the cards you get by hovering, and in the sidebar when it lists names.
+- Badges from Chatterino, Homies, BadgeHQ and two dozen more apps, each of which can be turned off in Settings > Badges.
+- Pick the 7TV paint and badge you wear in Settings > 7TV, and your BadgeHQ badge in Settings > Badges.
 
 ### Changed
 

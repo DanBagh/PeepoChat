@@ -127,12 +127,8 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
         });
     let mut name_color = c(pal().text);
     if let Some(author) = &msg.author {
-        for (bi, badge) in author.badges.iter().enumerate() {
+        for (bi, badge) in crate::emotes::badges::of(author).iter().enumerate() {
             row = row.child(render_badge(badge, ix, bi));
-        }
-        // Like paints, a 7TV badge often comes in after the message.
-        if let Some(badge) = crate::emotes::seventv_badge_for(author.platform, &author.id).filter(|b| !author.badges.iter().any(|a| a.url == b.url)) {
-            row = row.child(render_badge(&badge, ix, author.badges.len()));
         }
         name_color = name_color_of(author).into();
         if !names_author {
@@ -443,11 +439,15 @@ pub fn render_message(msg: &Arc<ChatMessage>, ix: usize, ctx: &RowCtx) -> AnyEle
 }
 
 fn render_badge(badge: &Arc<crate::model::Badge>, ix: usize, bi: usize) -> AnyElement {
+    badge_image(badge, ("badge", ix * 64 + bi), lay().badge_size)
+}
+
+/// A badge's picture, with its name on hover.
+pub fn badge_image(badge: &Arc<crate::model::Badge>, id: impl Into<gpui_kit::ElementId>, size: f32) -> AnyElement {
     let b = badge.clone();
-    let inner: AnyElement = builtin_badge(&badge.url, lay().badge_size)
-        .unwrap_or_else(|| crate::images::remote_image(badge.url.clone(), lay().badge_size, lay().badge_size, 2.).into_any_element());
+    let inner: AnyElement = builtin_badge(&badge.url, size).unwrap_or_else(|| crate::images::remote_image(badge.url.clone(), size, size, 2.).into_any_element());
     div()
-        .id(("badge", ix * 64 + bi))
+        .id(id)
         .flex_none()
         .when_some(crate::emotes::badges::background(badge), |d, bg| d.bg(c(bg)).rounded(px(2.)))
         .child(inner)

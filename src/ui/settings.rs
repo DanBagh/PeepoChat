@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use crate::auth::{self, DeviceCodePrompt};
 use crate::config::{self, Settings};
+use crate::emotes::wardrobe;
 use crate::model::Platform;
 use crate::sounds::{Alert, Sound};
 use crate::ui::theme::*;
@@ -30,13 +31,14 @@ pub enum Page {
     Mentions,
     Highlights,
     Ignored,
+    Badges,
     SevenTv,
     News,
     About,
 }
 
 impl Page {
-    const ALL: [Page; 9] = [Page::Accounts, Page::Appearance, Page::Chat, Page::Mentions, Page::Highlights, Page::Ignored, Page::SevenTv, Page::News, Page::About];
+    const ALL: [Page; 10] = [Page::Accounts, Page::Appearance, Page::Chat, Page::Mentions, Page::Highlights, Page::Ignored, Page::Badges, Page::SevenTv, Page::News, Page::About];
 
     fn label(self) -> &'static str {
         match self {
@@ -46,6 +48,7 @@ impl Page {
             Page::Mentions => "Mentions",
             Page::Highlights => "Highlights",
             Page::Ignored => "Ignored",
+            Page::Badges => "Badges",
             Page::SevenTv => "7TV",
             Page::News => "Cosmetic news",
             Page::About => "About",
@@ -60,6 +63,7 @@ impl Page {
             Page::Mentions => "at-sign",
             Page::Highlights => "highlighter",
             Page::Ignored => "eye-off",
+            Page::Badges => "badge-check",
             Page::SevenTv => "sparkles",
             Page::News => "newspaper",
             Page::About => "info",
@@ -109,6 +113,12 @@ pub struct SettingsPanel {
     checking: bool,
     /// Connecting 7TV: under way, or why it failed.
     seventv_note: Option<String>,
+    /// Your own 7TV and BadgeHQ looks: what you own, or why it couldn't be read. None until asked.
+    looks: Option<Result<wardrobe::SevenTv, String>>,
+    own_badges: Option<Result<wardrobe::BadgeHq, String>>,
+    /// Reading or changing those.
+    looks_task: Option<Task<()>>,
+    own_badges_task: Option<Task<()>>,
     /// Reading the cosmetic news.
     news_task: Option<Task<()>>,
     update_task: Option<Task<()>>,
@@ -170,6 +180,10 @@ impl SettingsPanel {
             update_note: None,
             checking: false,
             seventv_note: None,
+            looks: None,
+            own_badges: None,
+            looks_task: None,
+            own_badges_task: None,
             news_task: None,
             update_task: None,
         };
@@ -1182,8 +1196,171 @@ impl SettingsPanel {
             .child(page_title("7TV", ""))
             .child(Self::toggle("Name paints", "Also lets others see yours", s.seventv_paints, |s, v| s.seventv_paints = v, cx))
             .child(Self::toggle("Live emote updates", "", s.seventv_live_updates, |s, v| s.seventv_live_updates = v, cx))
+            .children(s.seventv_connected.then(|| self.seventv_looks(cx)))
             .child(section("Emote sets"))
             .child(self.seventv_account(s.seventv_connected, cx))
+    }
+
+    /// Pick the paint and badge you wear on 7TV.
+    fn seventv_looks(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        use wardrobe::Piece;
+        if self.looks.is_none() && self.looks_task.is_none() {
+            self.change_looks(wardrobe::seventv(), cx);
+        }
+        let p = pal();
+        let busy = self.looks_task.is_some();
+        let (own, error) = match &self.looks {
+            Some(Ok(own)) => (own.clone(), None),
+            Some(Err(err)) => (Default::default(), Some(err.clone())),
+            None => Default::default(),
+        };
+        let base = gpui_kit::rgba(p.text);
+        let wear = |piece: Piece, id: Option<String>| {
+            let own = own.clone();
+            cx.listener(move |this, _, _, cx| {
+                if this.looks_task.is_none() {
+                    this.change_looks(own.clone().wear(piece, id.clone()), cx);
+                }
+            })
+        };
+        let none = |id: &'static str, piece: Piece, on: bool| pill(id, "None", on).on_click(wear(piece, None));
+        let paints = own.paints.iter().enumerate().map(|(i, paint)| {
+            let on = own.paint.as_ref() == Some(&paint.id);
+            pill(("own-paint", i), "", on).font_weight(FontWeight::BOLD).child(crate::ui::message::painted(paint.name.clone(), base, Some(paint.clone()))).on_click(wear(Piece::Paint, Some(paint.id.clone())))
+        });
+        let badges = own.badges.iter().enumerate().map(|(i, b)| {
+            let on = own.badge.as_ref() == Some(&b.id);
+            pill(("own-badge", i), "", on).child(crate::ui::message::badge_image(b, ("own-badge-img", i), 20.)).on_click(wear(Piece::Badge, Some(b.id.clone())))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(busy, |d| d.opacity(0.6))
+            .children(error.map(|e| div().text_size(px(12.)).text_color(c(p.danger)).child(e)))
+            .when(!own.paints.is_empty(), |d| d.child(section("Your paint")).child(div().flex().flex_wrap().gap_1p5().child(none("own-paint-none", Piece::Paint, own.paint.is_none())).children(paints)))
+            .when(!own.badges.is_empty(), |d| d.child(section("Your badge")).child(div().flex().flex_wrap().gap_1p5().child(none("own-badge-none", Piece::Badge, own.badge.is_none())).children(badges)))
+    }
+
+    /// Read or change your 7TV looks. What you had stays on screen if it fails.
+    fn change_looks(&mut self, work: impl Future<Output = anyhow::Result<wardrobe::SevenTv>> + Send + 'static, cx: &mut Context<Self>) {
+        self.looks_task = Some(cx.spawn(async move |this, cx| {
+            let res = crate::rt::run(work).await;
+            let _ = this.update(cx, |this, cx| {
+                this.looks_task = None;
+                match (res, &this.looks) {
+                    (Err(err), Some(Ok(_))) => this.seventv_note = Some(format!("{err:#}")),
+                    (res, _) => {
+                        this.seventv_note = None;
+                        this.looks = Some(res.map_err(|e| format!("{e:#}")));
+                    }
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    fn page_badges(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let s = config::config().read().settings.clone();
+        let sources = crate::emotes::badges::sources().into_iter().enumerate().map(|(i, source)| {
+            let on = !s.badges_off.iter().any(|o| o == source.id);
+            pill(("badge-source", i), source.name, on).on_click(move |_, _, cx| {
+                {
+                    let off = &mut config::config().write().settings.badges_off;
+                    off.retain(|o| o != source.id);
+                    if on {
+                        off.push(source.id.to_string());
+                    }
+                }
+                config::save();
+                cx.refresh_windows();
+            })
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(page_title("Badges", ""))
+            .child(Self::toggle("Badges from other apps", "Collected by BadgeHQ", s.third_party_badges, |s, v| s.third_party_badges = v, cx))
+            .when(s.third_party_badges, |d| d.child(div().flex().flex_wrap().gap_1p5().px_3().pb_2().children(sources)))
+            .children(config::account(Platform::Twitch).map(|_| self.badgehq_badge(s.badgehq_allowed, cx)))
+    }
+
+    /// Pick the badge you wear on BadgeHQ.
+    fn badgehq_badge(&mut self, allowed: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.own_badges.is_none() && self.own_badges_task.is_none() {
+            self.change_own_badge(wardrobe::badgehq(), cx);
+        }
+        let p = pal();
+        let (own, error) = match &self.own_badges {
+            Some(Ok(own)) => (own.clone(), None),
+            Some(Err(err)) => (Default::default(), Some(err.clone())),
+            None => Default::default(),
+        };
+        let wear = |id: Option<String>| {
+            cx.listener(move |this, _, _, cx| {
+                if allowed && this.own_badges_task.is_none() {
+                    this.change_own_badge(wardrobe::wear_badgehq(id.clone()), cx);
+                }
+            })
+        };
+        let badges = own.owned.iter().enumerate().map(|(i, b)| {
+            let tip: SharedString = b.title.clone().into();
+            pill(("bhq", i), "", own.selected.as_ref() == Some(&b.id))
+                .child(crate::images::remote_image(b.image.clone(), 20., 20., 2.))
+                .tooltip(move |_, cx| crate::ui::widgets::TooltipView::build(crate::ui::widgets::TooltipContent::Text(tip.clone()), cx))
+                .on_click(wear(Some(b.id.clone())))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(section("Your BadgeHQ badge"))
+            .children(error.map(|e| div().text_size(px(12.)).text_color(c(p.danger)).child(e)))
+            .map(|d| {
+                if own.owned.is_empty() {
+                    let none = matches!(self.own_badges, Some(Ok(_)));
+                    return d.when(none, |d| d.child(div().flex().items_center().gap_3().child(note("You have none yet.")).child(button("bhq-get", "Get one", false).on_click(|_, _, _| {
+                        let _ = open::that("https://www.badgehq.xyz");
+                    }))));
+                }
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_1p5()
+                        .when(!allowed || self.own_badges_task.is_some(), |d| d.opacity(0.6))
+                        .child(pill("bhq-none", "None", own.selected.is_none()).on_click(wear(None)))
+                        .children(badges),
+                )
+                .when(!allowed, |d| {
+                    d.child(
+                        card()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(c(p.muted)).child("To change it, BadgeHQ gets your Twitch sign-in to check that it's you. It says it doesn't keep it."))
+                            .child(button("bhq-allow", "Allow", true).on_click(cx.listener(|_, _, _, cx| {
+                                config::config().write().settings.badgehq_allowed = true;
+                                config::save();
+                                cx.notify();
+                            }))),
+                    )
+                })
+            })
+    }
+
+    fn change_own_badge(&mut self, work: impl Future<Output = anyhow::Result<wardrobe::BadgeHq>> + Send + 'static, cx: &mut Context<Self>) {
+        self.own_badges_task = Some(cx.spawn(async move |this, cx| {
+            let res = crate::rt::run(work).await;
+            let _ = this.update(cx, |this, cx| {
+                this.own_badges_task = None;
+                this.own_badges = Some(res.map_err(|e| format!("{e:#}")));
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     /// Connecting the 7TV account that emote sets are edited with.
@@ -1207,6 +1384,7 @@ impl SettingsPanel {
             .child(if connected {
                 div().flex().child(button("seventv-off", "Disconnect", false).on_click(cx.listener(|this, _, _, cx| {
                     crate::emotes::edit::disconnect();
+                    this.looks = None;
                     this.seventv_note = None;
                     cx.notify();
                 })))
@@ -1341,6 +1519,7 @@ impl Render for SettingsPanel {
             Page::Mentions => self.page_mentions(cx).into_any_element(),
             Page::Highlights => self.page_highlights(window, cx).into_any_element(),
             Page::Ignored => self.page_ignored(cx).into_any_element(),
+            Page::Badges => self.page_badges(cx).into_any_element(),
             Page::SevenTv => self.page_seventv(cx).into_any_element(),
             Page::News => self.page_news(cx).into_any_element(),
             Page::About => self.page_about(cx).into_any_element(),

@@ -197,6 +197,8 @@ pub enum EmoteProvider {
     Ffz,
     YouTube,
     TikTok,
+    /// A chat app or extension with badges, by its name.
+    Other(&'static str),
 }
 
 impl EmoteProvider {
@@ -209,6 +211,7 @@ impl EmoteProvider {
             EmoteProvider::Ffz => "FrankerFaceZ",
             EmoteProvider::YouTube => "YouTube",
             EmoteProvider::TikTok => "TikTok",
+            EmoteProvider::Other(name) => name,
         }
     }
 }

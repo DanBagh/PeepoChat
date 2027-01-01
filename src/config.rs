@@ -97,6 +97,12 @@ pub struct Settings {
     pub inline_audio: bool,
     pub seventv_paints: bool,
     pub seventv_live_updates: bool,
+    /// Badges from chat apps and extensions.
+    pub third_party_badges: bool,
+    /// The badge sources left out, by id.
+    pub badges_off: Vec<String>,
+    /// BadgeHQ may check your Twitch sign-in when you change your badge there.
+    pub badgehq_allowed: bool,
     pub max_messages: usize,
     pub emote_scale: f32,
     pub sidebar_expanded: bool,
@@ -231,6 +237,9 @@ impl Default for Settings {
             inline_audio: true,
             seventv_paints: true,
             seventv_live_updates: true,
+            third_party_badges: true,
+            badges_off: Vec::new(),
+            badgehq_allowed: false,
             max_messages: 1000,
             emote_scale: 1.0,
             sidebar_expanded: true,
