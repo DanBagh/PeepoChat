@@ -25,3 +25,22 @@ pub fn set_seventv(token: Option<&str>) {
     }
     crate::config::save();
 }
+
+/// An account's sign-in for channel points.
+pub fn points(user_id: &str) -> Option<String> {
+    crate::config::config().read().settings.points_tokens.get(user_id).cloned()
+}
+
+/// Keep an account's sign-in for channel points, or forget it.
+pub fn set_points(user_id: &str, token: Option<&str>) {
+    {
+        let s = &mut crate::config::config().write().settings;
+        s.points_accounts.retain(|a| a != user_id);
+        s.points_tokens.remove(user_id);
+        if let Some(t) = token {
+            s.points_accounts.push(user_id.into());
+            s.points_tokens.insert(user_id.into(), t.into());
+        }
+    }
+    crate::config::save();
+}

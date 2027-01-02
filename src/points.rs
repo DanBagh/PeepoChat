@@ -64,7 +64,7 @@ pub enum Login {
 
 static LOGIN: RwLock<Login> = RwLock::new(Login::Idle);
 /// The sign-in going on, to stop it.
-static WORK: RwLock<Option<tokio::task::AbortHandle>> = RwLock::new(None);
+static WORK: RwLock<Option<crate::rt::AbortHandle>> = RwLock::new(None);
 /// Balances by channel id, for the account they belong to.
 static BALANCES: RwLock<Option<(String, HashMap<String, u64>)>> = RwLock::new(None);
 
@@ -153,11 +153,11 @@ async fn sign_in() -> anyhow::Result<()> {
         bail!("Twitch gave no code: {}", dev.get("message").and_then(Value::as_str).unwrap_or("no reason given"));
     }
     let every = Duration::from_secs(dev.get("interval").and_then(Value::as_u64).unwrap_or(5).max(1));
-    let until = tokio::time::Instant::now() + Duration::from_secs(dev.get("expires_in").and_then(Value::as_u64).unwrap_or(1800).min(1800));
+    let until = crate::rt::Instant::now() + Duration::from_secs(dev.get("expires_in").and_then(Value::as_u64).unwrap_or(1800).min(1800));
     set_login(Login::Code { code, url });
     let token = loop {
-        tokio::time::sleep(every).await;
-        if tokio::time::Instant::now() > until {
+        crate::rt::sleep(every).await;
+        if crate::rt::Instant::now() > until {
             bail!("The code ran out");
         }
         let form = [("client_id", TV_CLIENT_ID), ("scopes", SCOPES), ("device_code", device.as_str()), ("grant_type", "urn:ietf:params:oauth:grant-type:device_code")];

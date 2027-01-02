@@ -162,7 +162,7 @@ impl PointsPanel {
     }
 
     fn open_twitch(&self) {
-        let _ = open::that(format!("https://www.twitch.tv/popout/{}/chat", self.channel.info().login));
+        crate::rt::open_url(&format!("https://www.twitch.tv/popout/{}/chat", self.channel.info().login));
     }
 
     fn render_connect(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -196,7 +196,7 @@ impl PointsPanel {
                             .flex()
                             .gap_2()
                             .child(button("points-open", "Open Twitch", true).on_click(move |_, _, _| {
-                                let _ = open::that(&url);
+                                crate::rt::open_url(&url);
                             }))
                             .child(button("points-cancel", "Cancel", false).on_click(cx.listener(|_, _, _, cx| {
                                 points::cancel_login();

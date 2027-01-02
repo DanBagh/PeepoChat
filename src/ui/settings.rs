@@ -20,6 +20,7 @@ use crate::sounds::{Alert, Sound};
 use crate::ui::theme::*;
 use crate::ui::theme_editor::{ThemeEditor, ThemeEditorEvent};
 use crate::ui::widgets::{pill, button, icon, platform_glyph};
+#[cfg(not(target_family = "wasm"))]
 use crate::upload::Host;
 
 pub enum SettingsEvent {
@@ -90,6 +91,7 @@ const INDEX: &[(Page, &str, &str)] = &[
     (Page::Chat, "Platform icons", "merged"),
     (Page::Chat, "Smooth chat", "animation scroll glide"),
     (Page::Chat, "Send the same message twice", "identical duplicate repeat filter bypass spam 30 seconds"),
+    #[cfg(not(target_family = "wasm"))]
     (Page::Chat, "Pasted images and videos", "upload paste clipboard picture screenshot catbox litterbox zipline host link token"),
     (Page::Chat, "Dim older messages", "history fade grey gray recent"),
     (Page::Chat, "Polls, predictions and pins", "banner pinned"),
@@ -201,7 +203,9 @@ pub struct SettingsPanel {
     ignored_phrases: Entity<InputState>,
     quiet_users: Entity<InputState>,
     /// Your own upload host: address, form field and where the link is. Then where your Zipline is.
+    #[cfg(not(target_family = "wasm"))]
     upload_host: [Entity<InputState>; 4],
+    #[cfg(not(target_family = "wasm"))]
     upload_note: Option<String>,
     _subs: Vec<Subscription>,
     _task: Option<Task<()>>,
@@ -250,9 +254,15 @@ impl SettingsPanel {
         let ignored_users = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. nightbot, streamelements").default_value(users));
         let ignored_phrases = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. spoiler, !gamble").default_value(phrases));
         let quiet_users = cx.new(|cx| InputState::new(window, cx).placeholder("e.g. nightbot, streamelements").default_value(quiet));
+        #[cfg(not(target_family = "wasm"))]
         let to = config::config().read().settings.uploads.clone();
+        #[cfg(not(target_family = "wasm"))]
         let upload_host = [("https://example.com/upload", to.url), ("file", to.field), ("{data.link}", to.link), ("zipline.example.com", to.zipline)].map(|(hint, value)| cx.new(|cx| InputState::new(window, cx).placeholder(hint).default_value(value)));
-        for input in [&ignored_users, &ignored_phrases, &quiet_users].into_iter().chain(&upload_host) {
+        #[cfg(not(target_family = "wasm"))]
+        let own_host = &upload_host;
+        #[cfg(target_family = "wasm")]
+        let own_host: [&Entity<InputState>; 0] = [];
+        for input in [&ignored_users, &ignored_phrases, &quiet_users].into_iter().chain(own_host) {
             subs.push(cx.subscribe(input, |this, _, ev: &InputEvent, cx| {
                 if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. } | InputEvent::Change) {
                     this.save_inputs(cx);
@@ -290,7 +300,9 @@ impl SettingsPanel {
             ignored_users,
             ignored_phrases,
             quiet_users,
+            #[cfg(not(target_family = "wasm"))]
             upload_host,
+            #[cfg(not(target_family = "wasm"))]
             upload_note: None,
             _subs: subs,
             _task: None,
@@ -339,12 +351,16 @@ impl SettingsPanel {
         let per_account: Vec<((Platform, String), Vec<String>)> = self.account_words.iter().map(|(k, i)| (k.clone(), split_words(&i.read(cx).value()))).collect();
         let ignored_users = split_words(&self.ignored_users.read(cx).value());
         let quiet_users = split_words(&self.quiet_users.read(cx).value());
+        #[cfg(not(target_family = "wasm"))]
         let upload_host = self.upload_host.each_ref().map(|i| i.read(cx).value().trim().to_string());
         let ignored_phrases: Vec<String> = self.ignored_phrases.read(cx).value().split(',').map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect();
         {
             let mut cfg = config::config().write();
             cfg.settings.mention_words = words;
-            [cfg.settings.uploads.url, cfg.settings.uploads.field, cfg.settings.uploads.link, cfg.settings.uploads.zipline] = upload_host;
+            #[cfg(not(target_family = "wasm"))]
+            {
+                [cfg.settings.uploads.url, cfg.settings.uploads.field, cfg.settings.uploads.link, cfg.settings.uploads.zipline] = upload_host;
+            }
             if cfg.settings.ignored_users != ignored_users || cfg.settings.ignored_phrases != ignored_phrases || cfg.settings.quiet_users != quiet_users {
                 cfg.settings.quiet_users = quiet_users;
                 cfg.settings.ignored_users = ignored_users;
@@ -922,22 +938,7 @@ impl SettingsPanel {
             ))
             .child(Self::toggle("Streamer mode", "Hides link previews, stream images and notifications", s.streamer_mode, |s, v| s.streamer_mode = v, cx))
             .child(Self::toggle("Send the same message twice", "Twitch blocks repeats within 30 seconds", s.allow_repeats, |s, v| s.allow_repeats = v, cx))
-            .child(Self::choice(
-                "uploads",
-                "Pasted images and videos",
-                "Uploaded, with the link put in the message box",
-                vec![(Host::Off, "Off"), (Host::Catbox, "Catbox"), (Host::Litterbox, "Litterbox, for 3 days"), (Host::Zipline, "Zipline"), (Host::Custom, "Your own host")],
-                s.uploads.host,
-                |s, v| s.uploads.host = v,
-                cx,
-            ))
-            .when(s.uploads.host == Host::Custom, |d| {
-                let labels = ["Address", "Form field", "Link in the answer (empty if it is the answer)"];
-                d.child(card().flex().flex_col().gap_2().children(labels.into_iter().zip(&self.upload_host).map(|(label, input)| labelled(label, Input::new(input)))).child(labelled("Token, if it needs one", self.upload_token(&s.uploads, cx))))
-            })
-            .when(s.uploads.host == Host::Zipline, |d| {
-                d.child(card().flex().flex_col().gap_2().child(labelled("Address", Input::new(&self.upload_host[3]))).child(labelled("Token, from your user menu in Zipline", self.upload_token(&s.uploads, cx))))
-            })
+            .map(|d| self.upload_rows(d, &s, cx))
             .child(Self::toggle("Anonymous mode", "Keeps you out of the viewer list on Twitch", s.anonymous_mode, |s, v| s.anonymous_mode = v, cx))
             // A web page can't see other programs.
             .when(!WEB, |d| d.child(Self::toggle("Streamer mode while OBS runs", "", s.streamer_mode_obs, |s, v| s.streamer_mode_obs = v, cx)))
@@ -1749,7 +1750,35 @@ impl SettingsPanel {
         cx.notify();
     }
 
+    /// Where pasted files go. A page can't send them anywhere.
+    #[cfg(target_family = "wasm")]
+    fn upload_rows(&self, d: gpui_kit::Div, _: &config::Settings, _: &mut Context<Self>) -> gpui_kit::Div {
+        d
+    }
+
+    /// Where pasted files go.
+    #[cfg(not(target_family = "wasm"))]
+    fn upload_rows(&self, d: gpui_kit::Div, s: &config::Settings, cx: &mut Context<Self>) -> gpui_kit::Div {
+        d.child(Self::choice(
+                "uploads",
+                "Pasted images and videos",
+                "Uploaded, with the link put in the message box",
+                vec![(Host::Off, "Off"), (Host::Catbox, "Catbox"), (Host::Litterbox, "Litterbox, for 3 days"), (Host::Zipline, "Zipline"), (Host::Custom, "Your own host")],
+                s.uploads.host,
+                |s, v| s.uploads.host = v,
+                cx,
+            ))
+            .when(s.uploads.host == Host::Custom, |d| {
+                let labels = ["Address", "Form field", "Link in the answer (empty if it is the answer)"];
+                d.child(card().flex().flex_col().gap_2().children(labels.into_iter().zip(&self.upload_host).map(|(label, input)| labelled(label, Input::new(input)))).child(labelled("Token, if it needs one", self.upload_token(&s.uploads, cx))))
+            })
+            .when(s.uploads.host == Host::Zipline, |d| {
+                d.child(card().flex().flex_col().gap_2().child(labelled("Address", Input::new(&self.upload_host[3]))).child(labelled("Token, from your user menu in Zipline", self.upload_token(&s.uploads, cx))))
+            })
+    }
+
     /// The token of the chosen upload host: paste one, or take it away.
+    #[cfg(not(target_family = "wasm"))]
     fn upload_token(&self, to: &crate::upload::Uploads, cx: &mut Context<Self>) -> impl IntoElement {
         let row = div().flex().items_center().gap_2();
         let row = if to.has_token() {

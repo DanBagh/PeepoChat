@@ -34,6 +34,8 @@ thread_local! {
     /// A card asked for in the browser, where it opens inside the page: the
     /// workspace picks it up at its next render (see `ui::Workspace`).
     static REQUEST: std::cell::RefCell<Option<(WeakEntity<Room>, Author, Point<Pixels>)>> = const { std::cell::RefCell::new(None) };
+    /// The unban requests that card is for.
+    static ASKING: std::cell::RefCell<Option<Requests>> = const { std::cell::RefCell::new(None) };
 }
 
 /// The card asked for since the last call, with where it was asked for.
@@ -46,6 +48,12 @@ pub fn take_request() -> Option<(WeakEntity<Room>, Author, Point<Pixels>)> {
 /// single window, so there the card opens inside the page.
 #[cfg(target_family = "wasm")]
 pub fn open_user_card(room: WeakEntity<Room>, author: Author, _from: &Window, at: Point<Pixels>, cx: &mut App) {
+    open(room, author, None, _from, at, cx);
+}
+
+#[cfg(target_family = "wasm")]
+fn open(room: WeakEntity<Room>, author: Author, requests: Option<Requests>, _from: &Window, at: Point<Pixels>, cx: &mut App) {
+    ASKING.with(|r| *r.borrow_mut() = requests);
     REQUEST.with(|r| *r.borrow_mut() = Some((room, author, at)));
     cx.refresh_windows();
 }
@@ -58,7 +66,11 @@ pub fn card_size(room: &WeakEntity<Room>, author: &Author, cx: &App) -> gpui_kit
         author.id = "?".into();
     }
     let moderate = room.upgrade().is_some_and(|r| r.read(cx).mod_access(&author, Role::of(&author)) != ModAccess::Hidden);
-    gpui_kit::size(px(380.), px(if moderate { 500. } else { 440. }))
+    #[cfg(target_family = "wasm")]
+    let more = if ASKING.with(|r| r.borrow().is_some()) { 90. } else { 0. };
+    #[cfg(not(target_family = "wasm"))]
+    let more = 0.;
+    gpui_kit::size(px(380.), px(more + if moderate { 500. } else { 440. }))
 }
 
 /// Open a user card window around `at` (in `from`'s coordinates).
@@ -85,6 +97,7 @@ fn requester(channel: &ChannelKey, r: &UnbanRequest) -> Author {
     Author { platform: channel.platform, id: r.user_id.clone(), login: r.login.clone(), display_name: r.name.clone().into(), color: None, badges: Vec::new(), paint: None }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn open(room: WeakEntity<Room>, author: Author, requests: Option<Requests>, from: &Window, at: Point<Pixels>, cx: &mut App) {
     let mut size = card_size(&room, &author, cx);
     if requests.is_some() {
@@ -241,6 +254,9 @@ impl UserCard {
             role: Role::of(&author),
             editing: None,
             confirm_block: false,
+            #[cfg(target_family = "wasm")]
+            requests: ASKING.with(|r| r.borrow_mut().take()),
+            #[cfg(not(target_family = "wasm"))]
             requests: None,
             room,
             author,
