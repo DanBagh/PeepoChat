@@ -6,10 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0-preview.13] - 2027-01-01
+
 ### Added
 
 - Channel points: your balance is next to the message box on Twitch, and clicking it opens the channel's rewards to redeem. This takes one extra sign-in, which Twitch doesn't officially support.
-- Paste an image or video into the message box to upload it. You see its progress, and its link is put in the message box. Choose the host (Catbox, Litterbox, your Zipline or any other of your own), or turn it off, in Settings > Chat.
+- In the desktop app, paste an image or video into the message box to upload it. You see its progress, and its link is put in the message box. Choose the host (Catbox, Litterbox, your Zipline or any other of your own), or turn it off, in Settings > Chat.
 - Click an unban request to see that person's messages in the chat, including when they were banned. Answer there and go on to the next one.
 - Timeouts and bans show among the older messages on a user card.
 - Scrolling with the middle mouse button works everywhere, not only in chats.
@@ -240,7 +242,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - First preview of PeepoChat: Twitch, Kick, YouTube and TikTok chats in one app for Windows, macOS and Linux.
 
-[Unreleased]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.12...HEAD
+[Unreleased]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.13...HEAD
+[0.1.0-preview.13]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.12...v0.1.0-preview.13
 [0.1.0-preview.12]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.11...v0.1.0-preview.12
 [0.1.0-preview.11]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.10...v0.1.0-preview.11
 [0.1.0-preview.10]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.9...v0.1.0-preview.10
