@@ -3520,9 +3520,8 @@ fn blur_on_click(ev: &gpui_kit::MouseDownEvent, window: &mut Window, cx: &mut Ap
     }
 }
 
-/// Whether the main window has focus (whisper notifications only show when it doesn't).
 /// Whether the user is in one of the app's windows.
 pub fn in_front(cx: &mut App) -> bool {
     // A window that can't be asked is busy handling input, so it is in front.
-    !crate::background::hidden() && cx.active_window().is_some_and(|w| w.update(cx, |_, window, _| window.is_window_active()).unwrap_or(true))
+    !crate::background::hidden() && (popup::has_keyboard(cx) || cx.active_window().is_some_and(|w| w.update(cx, |_, window, _| window.is_window_active()).unwrap_or(true)))
 }
