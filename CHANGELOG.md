@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.1.0-preview.14] - 2027-01-02
+
+### Fixed
+
+- On a Mac, adding a channel, the emote picker and the channel search no longer close as soon as they open.
+
 ## [0.1.0-preview.13] - 2027-01-01
 
 ### Added
@@ -242,7 +248,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - First preview of PeepoChat: Twitch, Kick, YouTube and TikTok chats in one app for Windows, macOS and Linux.
 
-[Unreleased]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.13...HEAD
+[Unreleased]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.14...HEAD
+[0.1.0-preview.14]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.13...v0.1.0-preview.14
 [0.1.0-preview.13]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.12...v0.1.0-preview.13
 [0.1.0-preview.12]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.11...v0.1.0-preview.12
 [0.1.0-preview.11]: https://github.com/DanBagh/PeepoChat/compare/v0.1.0-preview.10...v0.1.0-preview.11
