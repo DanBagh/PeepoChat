@@ -78,6 +78,14 @@ fn is_popup(window: AnyWindowHandle) -> bool {
     OPEN.with(|o| o.borrow().iter().any(|p| p.popup == window && p.inline.is_none()))
 }
 
+/// Whether a pop-up's window has the keyboard. Asks the pop-ups themselves, as
+/// `App::active_window` leaves out panels on macOS.
+pub fn has_keyboard(cx: &mut App) -> bool {
+    let popups: Vec<_> = OPEN.with(|o| o.borrow().iter().filter(|p| p.inline.is_none()).map(|p| p.popup).collect());
+    // One that can't be asked is busy handling input.
+    popups.into_iter().any(|p| p.update(cx, |_, window, _| window.is_window_active()).unwrap_or(true))
+}
+
 /// Show a menu at `at` (in `owner`'s coordinates), closing any other pop-up.
 pub fn open(owner: &Window, at: Point<Pixels>, cx: &mut App, content: impl Fn(Place, &mut Window, &mut App) -> AnyElement + 'static) {
     open_with(owner, at, Options::default(), cx, content);
@@ -166,10 +174,11 @@ pub fn close_all(cx: &mut App) {
 
 fn close_now(cx: &mut App) {
     ESCAPE.with(|e| e.borrow_mut().take());
+    // A pop-up that took the keyboard gives it back to its window.
+    let had_keyboard = has_keyboard(cx);
     let open = OPEN.with(|o| std::mem::take(&mut *o.borrow_mut()));
     let Some(first) = open.first() else { return };
-    // A clicked pop-up took activation (Windows): give it back to its window.
-    let refocus = cx.active_window().is_some_and(|w| open.iter().any(|p| p.popup == w && p.inline.is_none())).then_some(first.owner);
+    let refocus = had_keyboard.then_some(first.owner);
     for p in open {
         if p.inline.is_some() {
             let _ = p.owner.update(cx, |_, window, _| window.refresh());
@@ -194,7 +203,7 @@ pub fn owner_deactivated(cx: &mut App) {
         // Activation moves between windows in two steps; let both land.
         cx.background_executor().timer(Duration::from_millis(120)).await;
         let _ = cx.update(|cx| {
-            if !cx.active_window().is_some_and(is_popup) {
+            if !has_keyboard(cx) {
                 close_now(cx);
             }
         });
